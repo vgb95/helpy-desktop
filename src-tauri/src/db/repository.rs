@@ -1,0 +1,1086 @@
+use std::str::FromStr;
+
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde_json::Value;
+
+use crate::db::Database;
+use crate::domain::{
+    Connector, DispatchLog, DispatchStatus, Meeting, MeetingSearchResult, MeetingStateMachine,
+    MeetingStatus, Speaker, TranscriptSegment,
+};
+use crate::error::{HelpyError, HelpyResult};
+
+const INTERRUPTED_SHUTDOWN_ERROR: &str = "Interrupted by unexpected application shutdown";
+
+/// Repository encapsulating all SQLite persistence and FTS5 indexing operations.
+#[derive(Clone, Debug)]
+pub struct MeetingRepository {
+    db: Database,
+}
+
+impl MeetingRepository {
+    pub fn new(db: &Database) -> Self {
+        Self { db: db.clone() }
+    }
+
+    /// Creates a new meeting in `IDLE` status and indexes it in `meetings_fts`.
+    pub fn create_meeting(
+        &self,
+        id: &str,
+        title: Option<&str>,
+        started_at: i64,
+    ) -> HelpyResult<Meeting> {
+        if id.trim().is_empty() {
+            return Err(HelpyError::Validation(
+                "meeting id cannot be empty".to_string(),
+            ));
+        }
+
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        let created_at = Utc::now().timestamp();
+
+        tx.execute(
+            "INSERT INTO meetings (
+                id, title, status, last_valid_status, last_error,
+                started_at, ended_at, manual_notes, insights_json, created_at
+            ) VALUES (?1, ?2, ?3, NULL, NULL, ?4, NULL, '', NULL, ?5)",
+            params![
+                id,
+                title,
+                MeetingStatus::Idle.as_str(),
+                started_at,
+                created_at
+            ],
+        )?;
+
+        sync_meeting_fts_conn(&tx, id)?;
+        let meeting = fetch_meeting_conn(&tx, id)?;
+        tx.commit()?;
+        Ok(meeting)
+    }
+
+    /// Fetches a single meeting by ID.
+    pub fn get_meeting(&self, id: &str) -> HelpyResult<Meeting> {
+        let conn = self.db.lock_conn()?;
+        fetch_meeting_conn(&conn, id)
+    }
+
+    /// Lists all meetings ordered newest-first by start time.
+    pub fn list_meetings(&self) -> HelpyResult<Vec<Meeting>> {
+        let conn = self.db.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, title, status, last_valid_status, last_error,
+                    started_at, ended_at, COALESCE(manual_notes, ''), insights_json, created_at
+             FROM meetings
+             ORDER BY started_at DESC, created_at DESC",
+        )?;
+        let rows = stmt.query_map([], map_meeting_row)?;
+        let mut meetings = Vec::new();
+        for row in rows {
+            meetings.push(row?);
+        }
+        Ok(meetings)
+    }
+
+    /// Updates a meeting's title and refreshes its FTS5 index entry.
+    pub fn update_meeting_title(&self, id: &str, title: Option<&str>) -> HelpyResult<Meeting> {
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE meetings SET title = ?1 WHERE id = ?2",
+            params![title, id],
+        )?;
+        if changed == 0 {
+            return Err(HelpyError::NotFound(format!("meeting {id}")));
+        }
+        sync_meeting_fts_conn(&tx, id)?;
+        let meeting = fetch_meeting_conn(&tx, id)?;
+        tx.commit()?;
+        Ok(meeting)
+    }
+
+    /// Updates a meeting's manual Markdown notes and refreshes its FTS5 index entry.
+    pub fn update_manual_notes(&self, id: &str, manual_notes: &str) -> HelpyResult<Meeting> {
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE meetings SET manual_notes = ?1 WHERE id = ?2",
+            params![manual_notes, id],
+        )?;
+        if changed == 0 {
+            return Err(HelpyError::NotFound(format!("meeting {id}")));
+        }
+        sync_meeting_fts_conn(&tx, id)?;
+        let meeting = fetch_meeting_conn(&tx, id)?;
+        tx.commit()?;
+        Ok(meeting)
+    }
+
+    /// Validates and persists a lifecycle transition for the given meeting.
+    pub fn transition_meeting_status(
+        &self,
+        id: &str,
+        target: MeetingStatus,
+    ) -> HelpyResult<Meeting> {
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        let current = fetch_meeting_conn(&tx, id)?;
+        let mut sm = MeetingStateMachine::from_parts(
+            current.status,
+            current.last_valid_status,
+            current.last_error.clone(),
+        )?;
+        let next_status = sm.transition_to(target)?;
+
+        let ended_at = if matches!(
+            (current.status, next_status),
+            (
+                MeetingStatus::Recording,
+                MeetingStatus::FinalizingTranscript
+            ) | (_, MeetingStatus::Completed)
+        ) {
+            Some(current.ended_at.unwrap_or_else(|| Utc::now().timestamp()))
+        } else {
+            current.ended_at
+        };
+
+        tx.execute(
+            "UPDATE meetings
+             SET status = ?1,
+                 last_valid_status = ?2,
+                 last_error = ?3,
+                 ended_at = ?4
+             WHERE id = ?5",
+            params![
+                sm.status().as_str(),
+                sm.last_valid_status().map(|s| s.as_str()),
+                sm.last_error(),
+                ended_at,
+                id
+            ],
+        )?;
+        let updated = fetch_meeting_conn(&tx, id)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Transitions an active meeting to `FAILED`, recording `last_valid_status` and `last_error`.
+    pub fn fail_meeting(&self, id: &str, error_message: &str) -> HelpyResult<Meeting> {
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        let current = fetch_meeting_conn(&tx, id)?;
+        let mut sm = MeetingStateMachine::from_parts(
+            current.status,
+            current.last_valid_status,
+            current.last_error.clone(),
+        )?;
+        sm.fail(error_message)?;
+
+        tx.execute(
+            "UPDATE meetings
+             SET status = ?1,
+                 last_valid_status = ?2,
+                 last_error = ?3
+             WHERE id = ?4",
+            params![
+                sm.status().as_str(),
+                sm.last_valid_status().map(|s| s.as_str()),
+                sm.last_error(),
+                id
+            ],
+        )?;
+        let updated = fetch_meeting_conn(&tx, id)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Retries a `FAILED` meeting by restoring its recorded `last_valid_status`.
+    pub fn retry_meeting(&self, id: &str) -> HelpyResult<Meeting> {
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        let current = fetch_meeting_conn(&tx, id)?;
+        let mut sm = MeetingStateMachine::from_parts(
+            current.status,
+            current.last_valid_status,
+            current.last_error.clone(),
+        )?;
+        sm.retry()?;
+
+        tx.execute(
+            "UPDATE meetings
+             SET status = ?1,
+                 last_valid_status = NULL,
+                 last_error = NULL
+             WHERE id = ?2",
+            params![sm.status().as_str(), id],
+        )?;
+        let updated = fetch_meeting_conn(&tx, id)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Stores validated structured insights JSON and refreshes the FTS5 index.
+    pub fn set_insights_json(&self, id: &str, insights_json: &str) -> HelpyResult<Meeting> {
+        serde_json::from_str::<Value>(insights_json)
+            .map_err(|e| HelpyError::Validation(format!("invalid insights JSON: {e}")))?;
+
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE meetings SET insights_json = ?1 WHERE id = ?2",
+            params![insights_json, id],
+        )?;
+        if changed == 0 {
+            return Err(HelpyError::NotFound(format!("meeting {id}")));
+        }
+        sync_meeting_fts_conn(&tx, id)?;
+        let updated = fetch_meeting_conn(&tx, id)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Deletes a meeting, its FTS5 entry, and cascading segments/dispatch logs.
+    pub fn delete_meeting(&self, id: &str) -> HelpyResult<()> {
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM meetings_fts WHERE meeting_id = ?1", params![id])?;
+        let changed = tx.execute("DELETE FROM meetings WHERE id = ?1", params![id])?;
+        if changed == 0 {
+            return Err(HelpyError::NotFound(format!("meeting {id}")));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Marks in-flight meetings interrupted by an unexpected shutdown as `FAILED`.
+    pub fn recover_interrupted_meetings(&self) -> HelpyResult<Vec<Meeting>> {
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+
+        let interrupted_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM meetings
+                 WHERE status IN (
+                     'RECORDING',
+                     'FINALIZING_TRANSCRIPT',
+                     'GENERATING_INSIGHTS',
+                     'DISPATCHING'
+                 )
+                 ORDER BY started_at ASC, created_at ASC",
+            )?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let mut ids = Vec::new();
+            for row in rows {
+                ids.push(row?);
+            }
+            ids
+        };
+
+        let mut recovered = Vec::with_capacity(interrupted_ids.len());
+        for id in interrupted_ids {
+            let current = fetch_meeting_conn(&tx, &id)?;
+            if current.status.is_interrupted_on_startup() {
+                let mut sm = MeetingStateMachine::from_parts(
+                    current.status,
+                    current.last_valid_status,
+                    current.last_error.clone(),
+                )?;
+                sm.fail(INTERRUPTED_SHUTDOWN_ERROR)?;
+                tx.execute(
+                    "UPDATE meetings
+                     SET status = ?1,
+                         last_valid_status = ?2,
+                         last_error = ?3
+                     WHERE id = ?4",
+                    params![
+                        sm.status().as_str(),
+                        sm.last_valid_status().map(|s| s.as_str()),
+                        sm.last_error(),
+                        id
+                    ],
+                )?;
+                recovered.push(fetch_meeting_conn(&tx, &id)?);
+            }
+        }
+
+        tx.commit()?;
+        Ok(recovered)
+    }
+
+    /// Appends a diarized transcript segment to a meeting and updates the FTS5 index.
+    pub fn append_transcript_segment(
+        &self,
+        meeting_id: &str,
+        speaker: Speaker,
+        start_ms: i64,
+        end_ms: i64,
+        text: &str,
+    ) -> HelpyResult<TranscriptSegment> {
+        if start_ms < 0 || end_ms < start_ms {
+            return Err(HelpyError::Validation(format!(
+                "invalid segment time range: {start_ms}..{end_ms}"
+            )));
+        }
+
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO transcript_segments (meeting_id, speaker, start_ms, end_ms, text)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![meeting_id, speaker.as_str(), start_ms, end_ms, text],
+        )?;
+        let segment_id = tx.last_insert_rowid();
+        sync_meeting_fts_conn(&tx, meeting_id)?;
+        tx.commit()?;
+
+        Ok(TranscriptSegment {
+            id: segment_id,
+            meeting_id: meeting_id.to_string(),
+            speaker,
+            start_ms,
+            end_ms,
+            text: text.to_string(),
+        })
+    }
+
+    /// Lists transcript segments for a meeting in chronological order.
+    pub fn list_transcript_segments(&self, meeting_id: &str) -> HelpyResult<Vec<TranscriptSegment>> {
+        let conn = self.db.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, meeting_id, speaker, start_ms, end_ms, text
+             FROM transcript_segments
+             WHERE meeting_id = ?1
+             ORDER BY start_ms ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![meeting_id], map_segment_row)?;
+        let mut segments = Vec::new();
+        for row in rows {
+            segments.push(row?);
+        }
+        Ok(segments)
+    }
+
+    /// Rebuilds the FTS5 search index row for a specific meeting.
+    pub fn sync_meeting_fts(&self, meeting_id: &str) -> HelpyResult<()> {
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        sync_meeting_fts_conn(&tx, meeting_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Searches meetings across title, manual notes, insights, and transcript using SQLite FTS5.
+    pub fn search_meetings_fts(&self, query: &str) -> HelpyResult<Vec<MeetingSearchResult>> {
+        let Some(fts_query) = build_fts5_query(query) else {
+            return Ok(Vec::new());
+        };
+
+        let conn = self.db.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT m.id, m.title, m.status, m.last_valid_status, m.last_error,
+                    m.started_at, m.ended_at, COALESCE(m.manual_notes, ''), m.insights_json, m.created_at,
+                    snippet(meetings_fts, -1, '[', ']', '...', 16) AS match_snippet,
+                    bm25(meetings_fts, 2.0, 1.5, 1.2, 1.0) AS rank
+             FROM meetings_fts
+             JOIN meetings m ON m.id = meetings_fts.meeting_id
+             WHERE meetings_fts MATCH ?1
+             ORDER BY rank ASC, m.started_at DESC",
+        )?;
+        let rows = stmt.query_map(params![fts_query], |row| {
+            let meeting = map_meeting_row(row)?;
+            let snippet: String = row.get(10)?;
+            let rank: f64 = row.get(11)?;
+            Ok(MeetingSearchResult {
+                meeting,
+                snippet,
+                rank,
+            })
+        })?;
+
+        let mut results = Vec::new();
+        for row in rows {
+            results.push(row?);
+        }
+        Ok(results)
+    }
+
+    /// Inserts or updates a connector configuration (non-secret fields only).
+    pub fn upsert_connector(&self, connector: &Connector) -> HelpyResult<Connector> {
+        if connector.id.trim().is_empty() {
+            return Err(HelpyError::Validation(
+                "connector id cannot be empty".to_string(),
+            ));
+        }
+        serde_json::from_str::<Value>(&connector.config_json)
+            .map_err(|e| HelpyError::Validation(format!("invalid connector config JSON: {e}")))?;
+
+        let conn = self.db.lock_conn()?;
+        conn.execute(
+            "INSERT INTO connectors (id, type, name, config_json, enabled, auto_dispatch)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                 type = excluded.type,
+                 name = excluded.name,
+                 config_json = excluded.config_json,
+                 enabled = excluded.enabled,
+                 auto_dispatch = excluded.auto_dispatch",
+            params![
+                connector.id,
+                connector.connector_type,
+                connector.name,
+                connector.config_json,
+                i64::from(connector.enabled),
+                i64::from(connector.auto_dispatch)
+            ],
+        )?;
+        fetch_connector_conn(&conn, &connector.id)
+    }
+
+    /// Fetches a connector by ID.
+    pub fn get_connector(&self, id: &str) -> HelpyResult<Connector> {
+        let conn = self.db.lock_conn()?;
+        fetch_connector_conn(&conn, id)
+    }
+
+    /// Lists all configured connectors ordered by name.
+    pub fn list_connectors(&self) -> HelpyResult<Vec<Connector>> {
+        let conn = self.db.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, type, name, config_json, COALESCE(enabled, 1), COALESCE(auto_dispatch, 0)
+             FROM connectors
+             ORDER BY name ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], map_connector_row)?;
+        let mut connectors = Vec::new();
+        for row in rows {
+            connectors.push(row?);
+        }
+        Ok(connectors)
+    }
+
+    /// Deletes a connector by ID.
+    pub fn delete_connector(&self, id: &str) -> HelpyResult<()> {
+        let conn = self.db.lock_conn()?;
+        let changed = conn.execute("DELETE FROM connectors WHERE id = ?1", params![id])?;
+        if changed == 0 {
+            return Err(HelpyError::NotFound(format!("connector {id}")));
+        }
+        Ok(())
+    }
+
+    /// Inserts a `PENDING` dispatch log guarded by a unique `idempotency_key`.
+    pub fn insert_pending_dispatch(
+        &self,
+        id: &str,
+        meeting_id: &str,
+        connector_id: &str,
+        idempotency_key: &str,
+    ) -> HelpyResult<DispatchLog> {
+        if id.trim().is_empty() || idempotency_key.trim().is_empty() {
+            return Err(HelpyError::Validation(
+                "dispatch id and idempotency_key cannot be empty".to_string(),
+            ));
+        }
+        let conn = self.db.lock_conn()?;
+        conn.execute(
+            "INSERT INTO dispatch_logs (
+                id, meeting_id, connector_id, idempotency_key, status, error_message, sent_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL)",
+            params![
+                id,
+                meeting_id,
+                connector_id,
+                idempotency_key,
+                DispatchStatus::Pending.as_str()
+            ],
+        )?;
+        fetch_dispatch_log_conn(&conn, id)
+    }
+
+    /// Marks a dispatch log entry as `SENT`.
+    pub fn mark_dispatch_sent(&self, id: &str, sent_at: i64) -> HelpyResult<DispatchLog> {
+        let conn = self.db.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE dispatch_logs
+             SET status = ?1, error_message = NULL, sent_at = ?2
+             WHERE id = ?3",
+            params![DispatchStatus::Sent.as_str(), sent_at, id],
+        )?;
+        if changed == 0 {
+            return Err(HelpyError::NotFound(format!("dispatch_log {id}")));
+        }
+        fetch_dispatch_log_conn(&conn, id)
+    }
+
+    /// Marks a dispatch log entry as `FAILED` with an error message.
+    pub fn mark_dispatch_failed(&self, id: &str, error_message: &str) -> HelpyResult<DispatchLog> {
+        let conn = self.db.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE dispatch_logs
+             SET status = ?1, error_message = ?2
+             WHERE id = ?3",
+            params![DispatchStatus::Failed.as_str(), error_message, id],
+        )?;
+        if changed == 0 {
+            return Err(HelpyError::NotFound(format!("dispatch_log {id}")));
+        }
+        fetch_dispatch_log_conn(&conn, id)
+    }
+
+    /// Looks up a dispatch log by its unique idempotency key.
+    pub fn find_dispatch_by_idempotency_key(
+        &self,
+        idempotency_key: &str,
+    ) -> HelpyResult<Option<DispatchLog>> {
+        let conn = self.db.lock_conn()?;
+        conn.query_row(
+            "SELECT id, meeting_id, connector_id, idempotency_key, status, error_message, sent_at
+             FROM dispatch_logs
+             WHERE idempotency_key = ?1",
+            params![idempotency_key],
+            map_dispatch_log_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// Lists dispatch logs for a specific meeting.
+    pub fn list_dispatch_logs(&self, meeting_id: &str) -> HelpyResult<Vec<DispatchLog>> {
+        let conn = self.db.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, meeting_id, connector_id, idempotency_key, status, error_message, sent_at
+             FROM dispatch_logs
+             WHERE meeting_id = ?1
+             ORDER BY rowid ASC",
+        )?;
+        let rows = stmt.query_map(params![meeting_id], map_dispatch_log_row)?;
+        let mut logs = Vec::new();
+        for row in rows {
+            logs.push(row?);
+        }
+        Ok(logs)
+    }
+
+    /// Reads a non-sensitive JSON setting from `app_settings`.
+    pub fn get_setting(&self, key: &str) -> HelpyResult<Option<String>> {
+        let conn = self.db.lock_conn()?;
+        conn.query_row(
+            "SELECT value_json FROM app_settings WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// Stores a non-sensitive JSON setting in `app_settings`.
+    pub fn set_setting(&self, key: &str, value_json: &str) -> HelpyResult<()> {
+        if key.trim().is_empty() {
+            return Err(HelpyError::Validation(
+                "setting key cannot be empty".to_string(),
+            ));
+        }
+        serde_json::from_str::<Value>(value_json)
+            .map_err(|e| HelpyError::Validation(format!("invalid setting JSON: {e}")))?;
+
+        let conn = self.db.lock_conn()?;
+        conn.execute(
+            "INSERT INTO app_settings (key, value_json)
+             VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![key, value_json],
+        )?;
+        Ok(())
+    }
+}
+
+fn fetch_meeting_conn(conn: &Connection, id: &str) -> HelpyResult<Meeting> {
+    conn.query_row(
+        "SELECT id, title, status, last_valid_status, last_error,
+                started_at, ended_at, COALESCE(manual_notes, ''), insights_json, created_at
+         FROM meetings
+         WHERE id = ?1",
+        params![id],
+        map_meeting_row,
+    )
+    .optional()?
+    .ok_or_else(|| HelpyError::NotFound(format!("meeting {id}")))
+}
+
+fn fetch_connector_conn(conn: &Connection, id: &str) -> HelpyResult<Connector> {
+    conn.query_row(
+        "SELECT id, type, name, config_json, COALESCE(enabled, 1), COALESCE(auto_dispatch, 0)
+         FROM connectors
+         WHERE id = ?1",
+        params![id],
+        map_connector_row,
+    )
+    .optional()?
+    .ok_or_else(|| HelpyError::NotFound(format!("connector {id}")))
+}
+
+fn fetch_dispatch_log_conn(conn: &Connection, id: &str) -> HelpyResult<DispatchLog> {
+    conn.query_row(
+        "SELECT id, meeting_id, connector_id, idempotency_key, status, error_message, sent_at
+         FROM dispatch_logs
+         WHERE id = ?1",
+        params![id],
+        map_dispatch_log_row,
+    )
+    .optional()?
+    .ok_or_else(|| HelpyError::NotFound(format!("dispatch_log {id}")))
+}
+
+fn sync_meeting_fts_conn(conn: &Connection, meeting_id: &str) -> HelpyResult<()> {
+    let row: Option<(Option<String>, String, Option<String>)> = conn
+        .query_row(
+            "SELECT title, COALESCE(manual_notes, ''), insights_json
+             FROM meetings
+             WHERE id = ?1",
+            params![meeting_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+
+    let Some((title, manual_notes, insights_json)) = row else {
+        return Err(HelpyError::NotFound(format!("meeting {meeting_id}")));
+    };
+
+    let mut seg_stmt = conn.prepare(
+        "SELECT text FROM transcript_segments
+         WHERE meeting_id = ?1
+         ORDER BY start_ms ASC, id ASC",
+    )?;
+    let seg_rows = seg_stmt.query_map(params![meeting_id], |r| r.get::<_, String>(0))?;
+    let mut transcript_parts = Vec::new();
+    for seg in seg_rows {
+        transcript_parts.push(seg?);
+    }
+    let transcript_text = transcript_parts.join("\n");
+    let insights_text = insights_json
+        .as_deref()
+        .map(extract_insights_searchable_text)
+        .unwrap_or_default();
+
+    conn.execute(
+        "DELETE FROM meetings_fts WHERE meeting_id = ?1",
+        params![meeting_id],
+    )?;
+    conn.execute(
+        "INSERT INTO meetings_fts (meeting_id, title, manual_notes, insights_text, transcript_text)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            meeting_id,
+            title.unwrap_or_default(),
+            manual_notes,
+            insights_text,
+            transcript_text
+        ],
+    )?;
+
+    Ok(())
+}
+
+fn extract_insights_searchable_text(insights_json: &str) -> String {
+    fn collect(val: &Value, out: &mut Vec<String>) {
+        match val {
+            Value::String(s) => {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_string());
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    collect(item, out);
+                }
+            }
+            Value::Object(map) => {
+                for v in map.values() {
+                    collect(v, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    match serde_json::from_str::<Value>(insights_json) {
+        Ok(val) => {
+            let mut out = Vec::new();
+            collect(&val, &mut out);
+            out.join(" ")
+        }
+        Err(_) => insights_json.to_string(),
+    }
+}
+
+fn build_fts5_query(raw: &str) -> Option<String> {
+    let tokens: Vec<String> = raw
+        .split_whitespace()
+        .filter(|tok| tok.chars().any(char::is_alphanumeric))
+        .map(|tok| {
+            let escaped = tok.replace('"', "\"\"");
+            format!("\"{escaped}\"*")
+        })
+        .collect();
+
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens.join(" "))
+    }
+}
+
+fn map_meeting_row(row: &Row<'_>) -> rusqlite::Result<Meeting> {
+    let status_str: String = row.get(2)?;
+    let last_valid_str: Option<String> = row.get(3)?;
+    let status = MeetingStatus::from_str(&status_str).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+    let last_valid_status = last_valid_str
+        .map(|s| {
+            MeetingStatus::from_str(&s).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    3,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })
+        })
+        .transpose()?;
+
+    Ok(Meeting {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        status,
+        last_valid_status,
+        last_error: row.get(4)?,
+        started_at: row.get(5)?,
+        ended_at: row.get(6)?,
+        manual_notes: row.get(7)?,
+        insights_json: row.get(8)?,
+        created_at: row.get(9)?,
+    })
+}
+
+fn map_segment_row(row: &Row<'_>) -> rusqlite::Result<TranscriptSegment> {
+    let speaker_str: String = row.get(2)?;
+    let speaker = Speaker::from_str(&speaker_str).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+
+    Ok(TranscriptSegment {
+        id: row.get(0)?,
+        meeting_id: row.get(1)?,
+        speaker,
+        start_ms: row.get(3)?,
+        end_ms: row.get(4)?,
+        text: row.get(5)?,
+    })
+}
+
+fn map_connector_row(row: &Row<'_>) -> rusqlite::Result<Connector> {
+    let enabled_int: i64 = row.get(4)?;
+    let auto_dispatch_int: i64 = row.get(5)?;
+    Ok(Connector {
+        id: row.get(0)?,
+        connector_type: row.get(1)?,
+        name: row.get(2)?,
+        config_json: row.get(3)?,
+        enabled: enabled_int != 0,
+        auto_dispatch: auto_dispatch_int != 0,
+    })
+}
+
+fn map_dispatch_log_row(row: &Row<'_>) -> rusqlite::Result<DispatchLog> {
+    let status_str: String = row.get(4)?;
+    let status = DispatchStatus::from_str(&status_str).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+
+    Ok(DispatchLog {
+        id: row.get(0)?,
+        meeting_id: row.get(1)?,
+        connector_id: row.get(2)?,
+        idempotency_key: row.get(3)?,
+        status,
+        error_message: row.get(5)?,
+        sent_at: row.get(6)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::migrations::{current_schema_version, run_migrations, LATEST_SCHEMA_VERSION};
+    use tempfile::tempdir;
+
+    #[test]
+    fn phase1_sqlite_migrations_are_idempotent_and_enforce_constraints() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("helpy_test.db");
+        let db = Database::open(&db_path).unwrap();
+
+        {
+            let mut conn = db.lock_conn().unwrap();
+            assert_eq!(
+                current_schema_version(&conn).unwrap(),
+                LATEST_SCHEMA_VERSION
+            );
+            // Running migrations repeatedly must be idempotent
+            run_migrations(&mut conn).unwrap();
+            run_migrations(&mut conn).unwrap();
+            assert_eq!(
+                current_schema_version(&conn).unwrap(),
+                LATEST_SCHEMA_VERSION
+            );
+
+            // Verify WAL mode on file-backed DB and foreign_keys ON
+            let journal_mode: String = conn
+                .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(journal_mode.to_lowercase(), "wal");
+
+            let fk_enabled: i64 = conn
+                .query_row("PRAGMA foreign_keys;", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(fk_enabled, 1);
+        }
+
+        let repo = db.repository();
+        let meeting = repo
+            .create_meeting("mtg-1", Some("Architecture Sync"), 1_700_000_000)
+            .unwrap();
+        assert_eq!(meeting.status, MeetingStatus::Idle);
+
+        // Invalid speaker rejected by SQLite CHECK constraint
+        {
+            let conn = db.lock_conn().unwrap();
+            let err = conn
+                .execute(
+                    "INSERT INTO transcript_segments (meeting_id, speaker, start_ms, end_ms, text)
+                     VALUES ('mtg-1', 'bot', 0, 1000, 'hello')",
+                    [],
+                )
+                .unwrap_err();
+            assert!(err.to_string().contains("CHECK constraint failed"));
+        }
+
+        // Valid segments and connector setup
+        repo.append_transcript_segment("mtg-1", Speaker::Me, 0, 1500, "Let us review the schema")
+            .unwrap();
+        repo.upsert_connector(&Connector {
+            id: "conn-webhook".to_string(),
+            connector_type: "webhook".to_string(),
+            name: "Local Webhook".to_string(),
+            config_json: r#"{"url":"https://example.invalid/hook"}"#.to_string(),
+            enabled: true,
+            auto_dispatch: false,
+        })
+        .unwrap();
+
+        // Invalid dispatch status rejected by CHECK constraint
+        {
+            let conn = db.lock_conn().unwrap();
+            let err = conn
+                .execute(
+                    "INSERT INTO dispatch_logs (id, meeting_id, connector_id, idempotency_key, status)
+                     VALUES ('d-bad', 'mtg-1', 'conn-webhook', 'key-bad', 'UNKNOWN')",
+                    [],
+                )
+                .unwrap_err();
+            assert!(err.to_string().contains("CHECK constraint failed"));
+        }
+
+        // Unique idempotency_key enforcement
+        repo.insert_pending_dispatch("d-1", "mtg-1", "conn-webhook", "idem-1")
+            .unwrap();
+        let dup_err = repo
+            .insert_pending_dispatch("d-2", "mtg-1", "conn-webhook", "idem-1")
+            .unwrap_err();
+        assert!(matches!(dup_err, HelpyError::Database(_)));
+
+        let sent = repo.mark_dispatch_sent("d-1", 1_700_000_123).unwrap();
+        assert_eq!(sent.status, DispatchStatus::Sent);
+        assert_eq!(sent.sent_at, Some(1_700_000_123));
+
+        // Cascade delete removes transcript_segments and dispatch_logs
+        repo.delete_meeting("mtg-1").unwrap();
+        assert!(repo.list_transcript_segments("mtg-1").unwrap().is_empty());
+        assert!(repo.list_dispatch_logs("mtg-1").unwrap().is_empty());
+        assert!(repo
+            .find_dispatch_by_idempotency_key("idem-1")
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn phase1_fts5_search_indexes_title_notes_transcript_and_insights() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+
+        repo.create_meeting("mtg-alpha", Some("Quarterly Budget Sync"), 1_700_000_100)
+            .unwrap();
+        repo.update_manual_notes(
+            "mtg-alpha",
+            "Prioritize kubernetes migration before Q4 freeze",
+        )
+        .unwrap();
+        repo.append_transcript_segment(
+            "mtg-alpha",
+            Speaker::Others,
+            1000,
+            4500,
+            "Telemetry latency dropped after switching buffers",
+        )
+        .unwrap();
+        repo.set_insights_json(
+            "mtg-alpha",
+            r#"{
+                "title": "Quarterly Budget Sync",
+                "executive_summary": "Approved infrastructure allocation and security audit",
+                "key_decisions": ["Adopt deterministic gate runner"],
+                "action_items": [{"task": "Publish incident runbook", "owner": "me"}]
+            }"#,
+        )
+        .unwrap();
+
+        repo.create_meeting("mtg-beta", Some("Coffee Chat"), 1_700_000_200)
+            .unwrap();
+        repo.update_manual_notes("mtg-beta", "Discussed espresso beans")
+            .unwrap();
+
+        // Match via title
+        let title_hits = repo.search_meetings_fts("Budget").unwrap();
+        assert_eq!(title_hits.len(), 1);
+        assert_eq!(title_hits[0].meeting.id, "mtg-alpha");
+        assert!(!title_hits[0].snippet.is_empty());
+
+        // Match via manual_notes
+        let notes_hits = repo.search_meetings_fts("kubernetes").unwrap();
+        assert_eq!(notes_hits.len(), 1);
+        assert_eq!(notes_hits[0].meeting.id, "mtg-alpha");
+
+        // Match via transcript_segments
+        let transcript_hits = repo.search_meetings_fts("Telemetry").unwrap();
+        assert_eq!(transcript_hits.len(), 1);
+        assert_eq!(transcript_hits[0].meeting.id, "mtg-alpha");
+
+        // Match via insights_json
+        let insights_hits = repo.search_meetings_fts("runbook").unwrap();
+        assert_eq!(insights_hits.len(), 1);
+        assert_eq!(insights_hits[0].meeting.id, "mtg-alpha");
+
+        // Empty or punctuation-only query safely returns no hits
+        assert!(repo.search_meetings_fts("   ").unwrap().is_empty());
+        assert!(repo.search_meetings_fts("---").unwrap().is_empty());
+    }
+
+    #[test]
+    fn phase1_startup_crash_recovery_moves_interrupted_meetings_to_failed() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+
+        // 1. RECORDING -> interrupted -> FAILED (last_valid_status = RECORDING)
+        repo.create_meeting("m-rec", Some("Recording Crash"), 100)
+            .unwrap();
+        repo.transition_meeting_status("m-rec", MeetingStatus::Recording)
+            .unwrap();
+
+        // 2. FINALIZING_TRANSCRIPT -> interrupted -> FAILED
+        repo.create_meeting("m-fin", Some("Finalizing Crash"), 200)
+            .unwrap();
+        repo.transition_meeting_status("m-fin", MeetingStatus::Recording)
+            .unwrap();
+        repo.transition_meeting_status("m-fin", MeetingStatus::FinalizingTranscript)
+            .unwrap();
+
+        // 3. GENERATING_INSIGHTS -> interrupted -> FAILED
+        repo.create_meeting("m-ins", Some("Insights Crash"), 300)
+            .unwrap();
+        repo.transition_meeting_status("m-ins", MeetingStatus::Recording)
+            .unwrap();
+        repo.transition_meeting_status("m-ins", MeetingStatus::FinalizingTranscript)
+            .unwrap();
+        repo.transition_meeting_status("m-ins", MeetingStatus::GeneratingInsights)
+            .unwrap();
+
+        // 4. DISPATCHING -> interrupted -> FAILED
+        repo.create_meeting("m-dsp", Some("Dispatch Crash"), 400)
+            .unwrap();
+        repo.transition_meeting_status("m-dsp", MeetingStatus::Recording)
+            .unwrap();
+        repo.transition_meeting_status("m-dsp", MeetingStatus::FinalizingTranscript)
+            .unwrap();
+        repo.transition_meeting_status("m-dsp", MeetingStatus::GeneratingInsights)
+            .unwrap();
+        repo.transition_meeting_status("m-dsp", MeetingStatus::ReadyForReview)
+            .unwrap();
+        repo.transition_meeting_status("m-dsp", MeetingStatus::Dispatching)
+            .unwrap();
+
+        // 5. READY_FOR_REVIEW, IDLE, COMPLETED must remain untouched
+        repo.create_meeting("m-idle", Some("Idle Meeting"), 500)
+            .unwrap();
+
+        repo.create_meeting("m-rev", Some("Review Ready"), 600)
+            .unwrap();
+        repo.transition_meeting_status("m-rev", MeetingStatus::Recording)
+            .unwrap();
+        repo.transition_meeting_status("m-rev", MeetingStatus::FinalizingTranscript)
+            .unwrap();
+        repo.transition_meeting_status("m-rev", MeetingStatus::GeneratingInsights)
+            .unwrap();
+        repo.transition_meeting_status("m-rev", MeetingStatus::ReadyForReview)
+            .unwrap();
+
+        repo.create_meeting("m-done", Some("Completed Meeting"), 700)
+            .unwrap();
+        repo.transition_meeting_status("m-done", MeetingStatus::Recording)
+            .unwrap();
+        repo.transition_meeting_status("m-done", MeetingStatus::FinalizingTranscript)
+            .unwrap();
+        repo.transition_meeting_status("m-done", MeetingStatus::GeneratingInsights)
+            .unwrap();
+        repo.transition_meeting_status("m-done", MeetingStatus::ReadyForReview)
+            .unwrap();
+        repo.transition_meeting_status("m-done", MeetingStatus::Dispatching)
+            .unwrap();
+        repo.transition_meeting_status("m-done", MeetingStatus::Completed)
+            .unwrap();
+
+        let recovered = repo.recover_interrupted_meetings().unwrap();
+        assert_eq!(recovered.len(), 4);
+
+        let expected = [
+            ("m-rec", MeetingStatus::Recording),
+            ("m-fin", MeetingStatus::FinalizingTranscript),
+            ("m-ins", MeetingStatus::GeneratingInsights),
+            ("m-dsp", MeetingStatus::Dispatching),
+        ];
+        for (id, prev) in expected {
+            let m = repo.get_meeting(id).unwrap();
+            assert_eq!(m.status, MeetingStatus::Failed);
+            assert_eq!(m.last_valid_status, Some(prev));
+            assert_eq!(m.last_error.as_deref(), Some(INTERRUPTED_SHUTDOWN_ERROR));
+
+            // Verify retry restores the exact previous state
+            let retried = repo.retry_meeting(id).unwrap();
+            assert_eq!(retried.status, prev);
+            assert_eq!(retried.last_valid_status, None);
+            assert_eq!(retried.last_error, None);
+        }
+
+        assert_eq!(repo.get_meeting("m-idle").unwrap().status, MeetingStatus::Idle);
+        assert_eq!(
+            repo.get_meeting("m-rev").unwrap().status,
+            MeetingStatus::ReadyForReview
+        );
+        assert_eq!(
+            repo.get_meeting("m-done").unwrap().status,
+            MeetingStatus::Completed
+        );
+    }
+}
