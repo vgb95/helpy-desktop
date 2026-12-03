@@ -1,6 +1,8 @@
+pub mod audio;
 pub mod db;
 pub mod domain;
 pub mod error;
+pub mod inference;
 
 /// Entry point for the Tauri v2 desktop application.
 pub fn run() {
