@@ -7,9 +7,10 @@ dist/
 src-tauri/target/
 .toolchain/
 .workflow/.lock
-.workflow/evidence/*.tmp
-.workflow/approvals/*.tmp
-.workflow/memory/*.tmp
+.workflow/evidence/
+.workflow/execution/
+.workflow/memory/
+.workflow/approvals/
 *.db
 *.db-shm
 *.db-wal
