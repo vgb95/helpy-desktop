@@ -78,7 +78,8 @@ npm run build       # Production frontend bundle to dist/
 ```bash
 cargo check --manifest-path src-tauri/Cargo.toml --tests --offline
 cargo test --manifest-path src-tauri/Cargo.toml --offline
-npx tauri dev       # Launch desktop window + system tray (requires platform audio permissions)
+npm run desktop:dev   # Launch desktop window + system tray in dev mode
+npm run desktop:build # Build native macOS .app and .dmg bundles
 ```
 
 ---

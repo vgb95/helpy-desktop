@@ -10,7 +10,6 @@ src-tauri/target/
 .workflow/evidence/
 .workflow/execution/
 .workflow/memory/
-.workflow/approvals/
 *.db
 *.db-shm
 *.db-wal
