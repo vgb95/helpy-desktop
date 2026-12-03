@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.tsbuildinfo
+.DS_Store
+node_modules/
+dist/
+src-tauri/target/
+.toolchain/
+.workflow/.lock
+.workflow/evidence/*.tmp
+.workflow/approvals/*.tmp
+.workflow/memory/*.tmp
+*.db
+*.db-shm
+*.db-wal

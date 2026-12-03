@@ -1,0 +1,203 @@
+{
+  "allowed_executables": [
+    "python3",
+    "python"
+  ],
+  "gates": {
+    "G0": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "integrity"
+      ],
+      "artifacts": [
+        ".git",
+        "AGENTS.md",
+        "scripts/check_ci.py"
+      ],
+      "cwd": ".",
+      "description": "Repository integrity, secret scan, and English-only check",
+      "requires": [],
+      "timeout_seconds": 60
+    },
+    "G1": {
+      "argv": [
+        "python3",
+        "/Users/valentin/Code/autonomous-software-factory/scripts/validate_workflow.py",
+        "--root",
+        ".",
+        "--config"
+      ],
+      "artifacts": [
+        ".workflow/config.json"
+      ],
+      "cwd": ".",
+      "description": "ASF configuration validation",
+      "requires": [],
+      "timeout_seconds": 60
+    },
+    "G12": {
+      "argv": [
+        "python3",
+        "/Users/valentin/Code/autonomous-software-factory/scripts/verify.py",
+        "--root",
+        ".",
+        "--all"
+      ],
+      "artifacts": [
+        ".workflow"
+      ],
+      "cwd": ".",
+      "description": "Full ASF deterministic verification",
+      "requires": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "P5"
+      ],
+      "timeout_seconds": 120
+    },
+    "G2": {
+      "argv": [
+        "python3",
+        "/Users/valentin/Code/autonomous-software-factory/scripts/validate_workflow.py",
+        "--root",
+        ".",
+        "--dag"
+      ],
+      "artifacts": [
+        ".workflow/state.json",
+        ".workflow/tasks.json"
+      ],
+      "cwd": ".",
+      "description": "ASF workflow and task DAG validation",
+      "requires": [],
+      "timeout_seconds": 60
+    },
+    "G3": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "compile"
+      ],
+      "artifacts": [
+        "scripts",
+        "src",
+        "src-tauri/src"
+      ],
+      "cwd": ".",
+      "description": "Python, Rust, and TypeScript static compilation check",
+      "requires": [
+        "G0"
+      ],
+      "timeout_seconds": 540
+    },
+    "G4": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "test_all"
+      ],
+      "artifacts": [
+        "src",
+        "src-tauri"
+      ],
+      "cwd": ".",
+      "description": "Full Rust and React unit/integration test suite",
+      "requires": [
+        "G3"
+      ],
+      "timeout_seconds": 540
+    },
+    "P1": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "phase1"
+      ],
+      "artifacts": [
+        "src-tauri/Cargo.toml",
+        "src-tauri/src/db/migrations.rs",
+        "src-tauri/src/domain/state_machine.rs"
+      ],
+      "cwd": ".",
+      "description": "Phase 1: Tauri v2 skeleton, SQLite FTS5 schema, and meeting state machine tests",
+      "requires": [
+        "G0"
+      ],
+      "timeout_seconds": 540
+    },
+    "P2": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "phase2"
+      ],
+      "artifacts": [
+        "src-tauri/src/audio/mod.rs",
+        "src-tauri/src/inference/mod.rs"
+      ],
+      "cwd": ".",
+      "description": "Phase 2: AudioCapturer, Silero VAD, and local Whisper STT tests",
+      "requires": [
+        "P1"
+      ],
+      "timeout_seconds": 540
+    },
+    "P3": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "phase3"
+      ],
+      "artifacts": [
+        "src-tauri/src/llm/mod.rs",
+        "src-tauri/src/llm/schema.rs"
+      ],
+      "cwd": ".",
+      "description": "Phase 3: Lazy LLM engine, strict JSON schema, and keep_alive=0 tests",
+      "requires": [
+        "P2"
+      ],
+      "timeout_seconds": 540
+    },
+    "P4": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "phase4"
+      ],
+      "artifacts": [
+        "src-tauri/src/secrets/mod.rs",
+        "src-tauri/src/connectors/mod.rs"
+      ],
+      "cwd": ".",
+      "description": "Phase 4: DeliveryConnector, Keychain SecretStore, and idempotency tests",
+      "requires": [
+        "P3"
+      ],
+      "timeout_seconds": 540
+    },
+    "P5": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "phase5"
+      ],
+      "artifacts": [
+        "src/App.tsx",
+        "src-tauri/src/commands.rs",
+        "src-tauri/tests/e2e_pipeline.rs"
+      ],
+      "cwd": ".",
+      "description": "Phase 5: React 19 4-view UI, Tauri IPC, E2E WAV pipeline, and 30m memory budget tests",
+      "requires": [
+        "P4"
+      ],
+      "timeout_seconds": 540
+    }
+  },
+  "max_timeout_seconds": 600,
+  "schema_version": 1
+}
