@@ -529,6 +529,21 @@ impl MeetingRepository {
         fetch_dispatch_log_conn(&conn, id)
     }
 
+    /// Resets an existing dispatch log entry back to `PENDING` for forced re-dispatch or retry.
+    pub fn reset_dispatch_to_pending(&self, id: &str) -> HelpyResult<DispatchLog> {
+        let conn = self.db.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE dispatch_logs
+             SET status = ?1, error_message = NULL, sent_at = NULL
+             WHERE id = ?2",
+            params![DispatchStatus::Pending.as_str(), id],
+        )?;
+        if changed == 0 {
+            return Err(HelpyError::NotFound(format!("dispatch_log {id}")));
+        }
+        fetch_dispatch_log_conn(&conn, id)
+    }
+
     /// Looks up a dispatch log by its unique idempotency key.
     pub fn find_dispatch_by_idempotency_key(
         &self,

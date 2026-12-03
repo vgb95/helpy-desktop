@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod connectors;
 pub mod db;
 pub mod domain;
 pub mod error;
