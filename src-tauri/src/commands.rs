@@ -1,0 +1,1372 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+use uuid::Uuid;
+
+use crate::audio::wav::{read_wav_as_16khz_mono, WavFileAudioCapturer};
+use crate::audio::{compute_rms, AudioCapturer, AudioLevels, PlatformAudioCapturer};
+use crate::connectors::{
+    ConnectorFactory, DispatchManager, DispatchReceipt, MeetingExportPayload,
+};
+use crate::db::repository::MeetingRepository;
+use crate::db::Database;
+use crate::domain::{
+    Connector, DispatchLog, Meeting, MeetingSearchResult, MeetingStatus, TranscriptSegment,
+};
+use crate::error::{HelpyError, HelpyResult};
+use crate::inference::{
+    AudioInferencePipeline, DeterministicMockStt, SileroOnnxVad, SpeechChunkerConfig, SttEngine,
+    WhisperBackend, WhisperLocalStt, WhisperModelVariant,
+};
+use crate::llm::schema::{
+    validate_insights, MeetingInsights, MeetingLanguage,
+};
+use crate::llm::{
+    InsightsEngine, LlmBackend, LlmConfig, DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL,
+};
+use crate::secrets::SecretStore;
+
+pub const APP_SETTINGS_KEY: &str = "app_settings";
+const ACTION_CHECKS_KEY_PREFIX: &str = "meeting_action_checks:";
+
+pub const EVENT_MEETING_STATE_CHANGED: &str = "meeting:state_changed";
+pub const EVENT_AUDIO_LEVELS: &str = "audio:levels";
+pub const EVENT_TRANSCRIPT_SEGMENT: &str = "transcript:segment";
+pub const EVENT_DISPATCH_UPDATED: &str = "dispatch:updated";
+
+/// Supported quantized Whisper model choices in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum SttModelOption {
+    #[default]
+    #[serde(rename = "large-v3-turbo-q5")]
+    LargeV3TurboQ5,
+    #[serde(rename = "small-q5")]
+    SmallQ5,
+}
+
+impl From<SttModelOption> for WhisperModelVariant {
+    fn from(value: SttModelOption) -> Self {
+        match value {
+            SttModelOption::LargeV3TurboQ5 => WhisperModelVariant::LargeV3TurboQ5,
+            SttModelOption::SmallQ5 => WhisperModelVariant::SmallQ5,
+        }
+    }
+}
+
+/// Supported local/mock STT backend choices in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SttBackendOption {
+    #[default]
+    WhisperCpp,
+    MlxWhisper,
+    Mock,
+}
+
+/// Supported LLM provider backend choices in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmBackendOption {
+    #[default]
+    Ollama,
+    LlamaServer,
+    Remote,
+}
+
+/// Non-sensitive application settings persisted in SQLite `app_settings`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub stt_model: SttModelOption,
+    pub stt_backend: SttBackendOption,
+    pub llm_backend: LlmBackendOption,
+    pub llm_base_url: String,
+    pub llm_model: String,
+    pub byok_secret_key: Option<String>,
+    pub vad_model_path: Option<String>,
+    pub whisper_binary_path: Option<String>,
+    pub whisper_model_path: Option<String>,
+    pub auto_dispatch_enabled: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            stt_model: SttModelOption::LargeV3TurboQ5,
+            stt_backend: SttBackendOption::WhisperCpp,
+            llm_backend: LlmBackendOption::Ollama,
+            llm_base_url: DEFAULT_OLLAMA_BASE_URL.to_string(),
+            llm_model: DEFAULT_OLLAMA_MODEL.to_string(),
+            byok_secret_key: None,
+            vad_model_path: None,
+            whisper_binary_path: None,
+            whisper_model_path: None,
+            auto_dispatch_enabled: true,
+        }
+    }
+}
+
+impl AppSettings {
+    /// Converts non-sensitive UI settings into an `LlmConfig` (secret key name only).
+    pub fn to_llm_config(&self) -> LlmConfig {
+        let base_url = if self.llm_base_url.trim().is_empty() {
+            DEFAULT_OLLAMA_BASE_URL.to_string()
+        } else {
+            self.llm_base_url.trim().to_string()
+        };
+        let model = if self.llm_model.trim().is_empty() {
+            DEFAULT_OLLAMA_MODEL.to_string()
+        } else {
+            self.llm_model.trim().to_string()
+        };
+        let backend = match self.llm_backend {
+            LlmBackendOption::Ollama => LlmBackend::Ollama,
+            LlmBackendOption::LlamaServer => LlmBackend::LlamaServer,
+            LlmBackendOption::Remote => LlmBackend::OpenAiCompatibleRemote,
+        };
+        let byok_secret_key = self
+            .byok_secret_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        LlmConfig {
+            backend,
+            base_url,
+            model,
+            byok_secret_key,
+            max_retries: 2,
+            timeout_secs: 120,
+        }
+    }
+}
+
+/// Complete meeting view returned to the UI.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeetingDetail {
+    pub meeting: Meeting,
+    pub segments: Vec<TranscriptSegment>,
+    pub dispatch_logs: Vec<DispatchLog>,
+    pub action_checks: Vec<bool>,
+}
+
+/// Initial state snapshot hydrated on frontend boot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSnapshot {
+    pub meetings: Vec<Meeting>,
+    pub active_meeting: Option<MeetingDetail>,
+    pub connectors: Vec<Connector>,
+    pub settings: AppSettings,
+    pub audio_levels: AudioLevels,
+    pub is_recording: bool,
+}
+
+/// Diagnostic payload returned by `test_audio_capture`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioDiagnosticReport {
+    pub mic_available: bool,
+    pub mic_device_name: Option<String>,
+    pub system_audio_supported: bool,
+    pub fixture_available: bool,
+    pub levels: AudioLevels,
+    pub message: String,
+}
+
+/// Event payload emitted on `dispatch:updated`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DispatchUpdatedEvent {
+    pub meeting_id: String,
+    pub dispatch_logs: Vec<DispatchLog>,
+    pub receipt: Option<DispatchReceipt>,
+}
+
+/// Handle to a currently running recording pipeline and its background event monitor.
+pub struct ActiveRecordingHandle {
+    pub meeting_id: String,
+    pub pipeline: Arc<Mutex<Option<AudioInferencePipeline>>>,
+    pub monitor_stop: Arc<AtomicBool>,
+    pub monitor_thread: Option<JoinHandle<()>>,
+}
+
+/// Shared Tauri application state managed across commands and tray handlers.
+pub struct AppState {
+    pub db_path: PathBuf,
+    pub db: Mutex<Database>,
+    pub secrets: Arc<dyn SecretStore>,
+    pub active_recording: Arc<Mutex<Option<ActiveRecordingHandle>>>,
+    pub app_handle: AppHandle,
+}
+
+impl AppState {
+    pub fn new(
+        db_path: PathBuf,
+        db: Database,
+        secrets: Arc<dyn SecretStore>,
+        app_handle: AppHandle,
+    ) -> Self {
+        Self {
+            db_path,
+            db: Mutex::new(db),
+            secrets,
+            active_recording: Arc::new(Mutex::new(None)),
+            app_handle,
+        }
+    }
+
+    /// Clones a `MeetingRepository` handle without holding the outer `Mutex<Database>` lock.
+    pub fn repo(&self) -> HelpyResult<MeetingRepository> {
+        let guard = self
+            .db
+            .lock()
+            .map_err(|_| HelpyError::Validation("database state lock poisoned".to_string()))?;
+        Ok(guard.repository())
+    }
+}
+
+/// Returns the current workspace snapshot (meetings, active meeting detail, connectors, settings, levels).
+#[tauri::command]
+pub async fn get_app_snapshot(state: State<'_, AppState>) -> HelpyResult<AppSnapshot> {
+    let repo = state.repo()?;
+    let active_arc = Arc::clone(&state.active_recording);
+
+    let (active_id, audio_levels, is_recording) = {
+        let guard = active_arc
+            .lock()
+            .map_err(|_| HelpyError::Inference("active recording lock poisoned".to_string()))?;
+        match guard.as_ref() {
+            Some(handle) => {
+                let levels = handle
+                    .pipeline
+                    .lock()
+                    .ok()
+                    .and_then(|p| p.as_ref().map(AudioInferencePipeline::levels))
+                    .unwrap_or_default();
+                (Some(handle.meeting_id.clone()), levels, true)
+            }
+            None => (None, AudioLevels::default(), false),
+        }
+    };
+
+    let meetings = repo.list_meetings()?;
+    let target_id = active_id.or_else(|| meetings.first().map(|m| m.id.clone()));
+    let active_meeting = match target_id {
+        Some(ref id) => Some(load_meeting_detail(&repo, id)?),
+        None => None,
+    };
+    let connectors = repo.list_connectors()?;
+    let settings = load_settings_from_repo(&repo)?;
+
+    Ok(AppSnapshot {
+        meetings,
+        active_meeting,
+        connectors,
+        settings,
+        audio_levels,
+        is_recording,
+    })
+}
+
+/// Starts a new meeting capture session (`IDLE -> RECORDING`).
+#[tauri::command]
+pub async fn start_meeting(
+    state: State<'_, AppState>,
+    title: Option<String>,
+    use_fixture_audio: Option<bool>,
+) -> HelpyResult<MeetingDetail> {
+    let repo = state.repo()?;
+    let active_arc = Arc::clone(&state.active_recording);
+    let app_handle = state.app_handle.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        start_meeting_sync(
+            &repo,
+            &active_arc,
+            Some(&app_handle),
+            title,
+            use_fixture_audio.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| HelpyError::Inference(format!("start_meeting worker failed: {e}")))?
+}
+
+/// Stops active recording (`RECORDING -> FINALIZING_TRANSCRIPT -> GENERATING_INSIGHTS -> READY_FOR_REVIEW`),
+/// unloads STT, runs lazy LLM, and optionally auto-dispatches enabled `auto_dispatch` connectors.
+#[tauri::command]
+pub async fn stop_meeting(
+    state: State<'_, AppState>,
+    meeting_id: Option<String>,
+) -> HelpyResult<MeetingDetail> {
+    let repo = state.repo()?;
+    let secrets = Arc::clone(&state.secrets);
+    let active_arc = Arc::clone(&state.active_recording);
+    let app_handle = state.app_handle.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        stop_meeting_sync(&repo, &secrets, &active_arc, Some(&app_handle), meeting_id)
+    })
+    .await
+    .map_err(|e| HelpyError::Inference(format!("stop_meeting worker failed: {e}")))?
+}
+
+/// Recovers a `FAILED` meeting from its `last_valid_status` and resumes processing.
+#[tauri::command]
+pub async fn retry_meeting(
+    state: State<'_, AppState>,
+    meeting_id: String,
+) -> HelpyResult<MeetingDetail> {
+    let repo = state.repo()?;
+    let secrets = Arc::clone(&state.secrets);
+    let app_handle = state.app_handle.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        retry_meeting_sync(&repo, &secrets, Some(&app_handle), &meeting_id)
+    })
+    .await
+    .map_err(|e| HelpyError::Inference(format!("retry_meeting worker failed: {e}")))?
+}
+
+/// Updates manual Markdown notes concurrently during `RECORDING` or `READY_FOR_REVIEW`.
+#[tauri::command]
+pub async fn update_manual_notes(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    manual_notes: String,
+) -> HelpyResult<Meeting> {
+    let repo = state.repo()?;
+    repo.update_manual_notes(&meeting_id, &manual_notes)
+}
+
+/// Saves edited structured insights and optional action-item checkbox states.
+#[tauri::command]
+pub async fn update_insights(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    insights: MeetingInsights,
+    action_checks: Option<Vec<bool>>,
+) -> HelpyResult<MeetingDetail> {
+    let repo = state.repo()?;
+    update_insights_sync(&repo, &meeting_id, insights, action_checks)
+}
+
+/// Lists all persisted meetings ordered newest-first.
+#[tauri::command]
+pub async fn list_meetings(state: State<'_, AppState>) -> HelpyResult<Vec<Meeting>> {
+    let repo = state.repo()?;
+    repo.list_meetings()
+}
+
+/// Searches meetings across titles, manual notes, insights, and transcripts via SQLite FTS5.
+#[tauri::command]
+pub async fn search_meetings(
+    state: State<'_, AppState>,
+    query: String,
+) -> HelpyResult<Vec<MeetingSearchResult>> {
+    let repo = state.repo()?;
+    if query.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    repo.search_meetings_fts(&query)
+}
+
+/// Loads full meeting metadata, diarized transcript segments, dispatch logs, and action checks.
+#[tauri::command]
+pub async fn get_meeting_detail(
+    state: State<'_, AppState>,
+    meeting_id: String,
+) -> HelpyResult<MeetingDetail> {
+    let repo = state.repo()?;
+    load_meeting_detail(&repo, &meeting_id)
+}
+
+/// Inserts or updates a non-sensitive connector configuration.
+#[tauri::command]
+pub async fn save_connector(
+    state: State<'_, AppState>,
+    connector: Connector,
+) -> HelpyResult<Connector> {
+    let repo = state.repo()?;
+    let secrets = Arc::clone(&state.secrets);
+    save_connector_sync(&repo, &secrets, connector)
+}
+
+/// Deletes a persisted connector configuration.
+#[tauri::command]
+pub async fn delete_connector(
+    state: State<'_, AppState>,
+    connector_id: String,
+) -> HelpyResult<()> {
+    let repo = state.repo()?;
+    repo.delete_connector(&connector_id)
+}
+
+/// Validates a connector and generates a dry-run preview without mutating delivery logs or external sinks.
+#[tauri::command]
+pub async fn test_connector(
+    state: State<'_, AppState>,
+    connector_id: String,
+    meeting_id: Option<String>,
+) -> HelpyResult<DispatchReceipt> {
+    let repo = state.repo()?;
+    let secrets = Arc::clone(&state.secrets);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        test_connector_sync(&repo, &secrets, &connector_id, meeting_id.as_deref())
+    })
+    .await
+    .map_err(|e| HelpyError::Connector(format!("test_connector worker failed: {e}")))?
+}
+
+/// Dispatches a meeting export to a configured connector (supporting `rendered_override`, `dry_run`, and `force`).
+#[tauri::command]
+pub async fn dispatch_meeting(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    connector_id: String,
+    rendered_override: Option<String>,
+    dry_run: bool,
+    force: bool,
+) -> HelpyResult<DispatchReceipt> {
+    let repo = state.repo()?;
+    let secrets = Arc::clone(&state.secrets);
+    let app_handle = state.app_handle.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        dispatch_meeting_sync(
+            &repo,
+            &secrets,
+            Some(&app_handle),
+            &meeting_id,
+            &connector_id,
+            rendered_override,
+            dry_run,
+            force,
+        )
+    })
+    .await
+    .map_err(|e| HelpyError::Connector(format!("dispatch_meeting worker failed: {e}")))?
+}
+
+/// Returns the non-sensitive application settings stored in SQLite.
+#[tauri::command]
+pub async fn get_settings(state: State<'_, AppState>) -> HelpyResult<AppSettings> {
+    let repo = state.repo()?;
+    load_settings_from_repo(&repo)
+}
+
+/// Persists non-sensitive application settings in SQLite `app_settings`.
+#[tauri::command]
+pub async fn save_settings(
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> HelpyResult<AppSettings> {
+    let repo = state.repo()?;
+    save_settings_to_repo(&repo, &settings)
+}
+
+/// Stores a credential directly in the OS Keychain / `SecretStore` (never in SQLite or logs).
+#[tauri::command]
+pub async fn save_secret(
+    state: State<'_, AppState>,
+    key: String,
+    value: String,
+) -> HelpyResult<()> {
+    save_secret_sync(&state.secrets, &key, &value)
+}
+
+/// Checks platform audio devices and offline WAV fixture availability, returning diagnostic levels.
+#[tauri::command]
+pub async fn test_audio_capture(state: State<'_, AppState>) -> HelpyResult<AudioDiagnosticReport> {
+    let _repo = state.repo()?;
+    tauri::async_runtime::spawn_blocking(probe_audio_capture)
+        .await
+        .map_err(|e| HelpyError::Audio(format!("test_audio_capture worker failed: {e}")))?
+}
+
+/// Helper invoked by the system tray `Start Meeting` menu item.
+pub fn trigger_start_from_tray(app_handle: &AppHandle) -> HelpyResult<MeetingDetail> {
+    let state = app_handle.state::<AppState>();
+    let repo = state.repo()?;
+    let active_arc = Arc::clone(&state.active_recording);
+    start_meeting_sync(&repo, &active_arc, Some(app_handle), None, false)
+}
+
+/// Helper invoked by the system tray `Stop Meeting` menu item.
+pub fn trigger_stop_from_tray(app_handle: &AppHandle) -> HelpyResult<MeetingDetail> {
+    let state = app_handle.state::<AppState>();
+    let repo = state.repo()?;
+    let secrets = Arc::clone(&state.secrets);
+    let active_arc = Arc::clone(&state.active_recording);
+    stop_meeting_sync(&repo, &secrets, &active_arc, Some(app_handle), None)
+}
+
+pub fn load_settings_from_repo(repo: &MeetingRepository) -> HelpyResult<AppSettings> {
+    match repo.get_setting(APP_SETTINGS_KEY)? {
+        Some(json_str) => serde_json::from_str::<AppSettings>(&json_str)
+            .map_err(|e| HelpyError::Validation(format!("corrupt app_settings JSON: {e}"))),
+        None => Ok(AppSettings::default()),
+    }
+}
+
+pub fn save_settings_to_repo(
+    repo: &MeetingRepository,
+    settings: &AppSettings,
+) -> HelpyResult<AppSettings> {
+    if settings.llm_base_url.trim().is_empty() {
+        return Err(HelpyError::Validation(
+            "llm_base_url cannot be empty".to_string(),
+        ));
+    }
+    if settings.llm_model.trim().is_empty() {
+        return Err(HelpyError::Validation(
+            "llm_model cannot be empty".to_string(),
+        ));
+    }
+
+    let mut normalized = settings.clone();
+    normalized.llm_base_url = normalized.llm_base_url.trim().to_string();
+    normalized.llm_model = normalized.llm_model.trim().to_string();
+    normalized.byok_secret_key = normalized
+        .byok_secret_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    normalized.vad_model_path = normalized
+        .vad_model_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    normalized.whisper_binary_path = normalized
+        .whisper_binary_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    normalized.whisper_model_path = normalized
+        .whisper_model_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let json_str = serde_json::to_string(&normalized)
+        .map_err(|e| HelpyError::Validation(format!("failed to serialize app_settings: {e}")))?;
+    repo.set_setting(APP_SETTINGS_KEY, &json_str)?;
+    Ok(normalized)
+}
+
+pub fn save_secret_sync(
+    secrets: &Arc<dyn SecretStore>,
+    key: &str,
+    value: &str,
+) -> HelpyResult<()> {
+    let trimmed_key = key.trim();
+    if trimmed_key.is_empty() {
+        return Err(HelpyError::Validation(
+            "secret key cannot be empty".to_string(),
+        ));
+    }
+    if value.trim().is_empty() {
+        return Err(HelpyError::Validation(
+            "secret value cannot be empty".to_string(),
+        ));
+    }
+    secrets.set_secret(trimmed_key, value)
+}
+
+pub fn load_meeting_detail(
+    repo: &MeetingRepository,
+    meeting_id: &str,
+) -> HelpyResult<MeetingDetail> {
+    let meeting = repo.get_meeting(meeting_id)?;
+    let segments = repo.list_transcript_segments(meeting_id)?;
+    let dispatch_logs = repo.list_dispatch_logs(meeting_id)?;
+    let action_checks = load_action_checks(repo, &meeting)?;
+    Ok(MeetingDetail {
+        meeting,
+        segments,
+        dispatch_logs,
+        action_checks,
+    })
+}
+
+fn load_action_checks(repo: &MeetingRepository, meeting: &Meeting) -> HelpyResult<Vec<bool>> {
+    let item_count = meeting
+        .insights_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<MeetingInsights>(raw).ok())
+        .map(|ins| ins.action_items.len())
+        .unwrap_or(0);
+
+    let key = format!("{ACTION_CHECKS_KEY_PREFIX}{}", meeting.id);
+    let mut checks = match repo.get_setting(&key)? {
+        Some(raw) => serde_json::from_str::<Vec<bool>>(&raw).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    checks.resize(item_count, false);
+    Ok(checks)
+}
+
+pub fn update_insights_sync(
+    repo: &MeetingRepository,
+    meeting_id: &str,
+    insights: MeetingInsights,
+    action_checks: Option<Vec<bool>>,
+) -> HelpyResult<MeetingDetail> {
+    validate_insights(&insights)?;
+    let insights_json = serde_json::to_string(&insights)
+        .map_err(|e| HelpyError::Validation(format!("failed to serialize insights: {e}")))?;
+
+    repo.set_insights_json(meeting_id, &insights_json)?;
+    if !insights.title.trim().is_empty() {
+        repo.update_meeting_title(meeting_id, Some(insights.title.trim()))?;
+    }
+
+    if let Some(mut checks) = action_checks {
+        checks.resize(insights.action_items.len(), false);
+        let key = format!("{ACTION_CHECKS_KEY_PREFIX}{meeting_id}");
+        let checks_json = serde_json::to_string(&checks).map_err(|e| {
+            HelpyError::Validation(format!("failed to serialize action checks: {e}"))
+        })?;
+        repo.set_setting(&key, &checks_json)?;
+    }
+
+    load_meeting_detail(repo, meeting_id)
+}
+
+pub fn save_connector_sync(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    connector: Connector,
+) -> HelpyResult<Connector> {
+    // Validate connector type and config JSON structure before persisting.
+    let _driver = ConnectorFactory::build(&connector, secrets)?;
+    repo.upsert_connector(&connector)
+}
+
+pub fn test_connector_sync(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    connector_id: &str,
+    meeting_id: Option<&str>,
+) -> HelpyResult<DispatchReceipt> {
+    let connector = repo.get_connector(connector_id)?;
+    let payload = match meeting_id {
+        Some(id) => build_export_payload_for_meeting(repo, id, None, true, false)?,
+        None => sample_preview_payload(),
+    };
+    DispatchManager::new(repo.clone(), Arc::clone(secrets)).dispatch(&connector, &payload)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn dispatch_meeting_sync(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    app_handle: Option<&AppHandle>,
+    meeting_id: &str,
+    connector_id: &str,
+    rendered_override: Option<String>,
+    dry_run: bool,
+    force: bool,
+) -> HelpyResult<DispatchReceipt> {
+    let payload = build_export_payload_for_meeting(
+        repo,
+        meeting_id,
+        rendered_override.filter(|s| !s.trim().is_empty()),
+        dry_run,
+        force,
+    )?;
+
+    let manager = DispatchManager::new(repo.clone(), Arc::clone(secrets));
+    let result = manager.dispatch_by_id(connector_id, &payload);
+
+    if !dry_run {
+        if let Ok(updated_meeting) = repo.get_meeting(meeting_id) {
+            emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &updated_meeting);
+        }
+        let logs = repo.list_dispatch_logs(meeting_id).unwrap_or_default();
+        emit_event(
+            app_handle,
+            EVENT_DISPATCH_UPDATED,
+            &DispatchUpdatedEvent {
+                meeting_id: meeting_id.to_string(),
+                dispatch_logs: logs,
+                receipt: result.as_ref().ok().cloned(),
+            },
+        );
+    }
+
+    result
+}
+
+pub fn start_meeting_sync(
+    repo: &MeetingRepository,
+    active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
+    app_handle: Option<&AppHandle>,
+    title: Option<String>,
+    use_fixture_audio: bool,
+) -> HelpyResult<MeetingDetail> {
+    {
+        let guard = active_recording
+            .lock()
+            .map_err(|_| HelpyError::Inference("active recording lock poisoned".to_string()))?;
+        if let Some(existing) = guard.as_ref() {
+            return Err(HelpyError::Validation(format!(
+                "meeting '{}' is already recording",
+                existing.meeting_id
+            )));
+        }
+    }
+
+    let settings = load_settings_from_repo(repo)?;
+    let meeting_id = format!("mtg-{}", Uuid::new_v4());
+    let cleaned_title = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let started_at = Utc::now().timestamp();
+    repo.create_meeting(&meeting_id, cleaned_title.as_deref(), started_at)?;
+
+    let vad_path = settings
+        .vad_model_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|p| p.exists());
+    let vad_me = Box::new(SileroOnnxVad::load_or_fallback(vad_path.as_deref())?);
+    let vad_others = Box::new(SileroOnnxVad::load_or_fallback(vad_path.as_deref())?);
+
+    let stt = build_stt_engine(&settings)?;
+    let capturer = build_audio_capturer(use_fixture_audio)?;
+
+    let mut pipeline = AudioInferencePipeline::new(
+        repo.clone(),
+        &meeting_id,
+        capturer,
+        vad_me,
+        vad_others,
+        stt,
+        SpeechChunkerConfig::default(),
+    );
+
+    if let Err(err) = pipeline.start() {
+        if let Ok(failed_meeting) = repo.get_meeting(&meeting_id) {
+            emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &failed_meeting);
+        }
+        return Err(err);
+    }
+
+    let recording_meeting = repo.get_meeting(&meeting_id)?;
+    emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &recording_meeting);
+
+    let pipeline_arc = Arc::new(Mutex::new(Some(pipeline)));
+    let monitor_stop = Arc::new(AtomicBool::new(false));
+    let monitor_thread = spawn_recording_monitor(
+        repo.clone(),
+        meeting_id.clone(),
+        Arc::clone(&pipeline_arc),
+        Arc::clone(&monitor_stop),
+        app_handle.cloned(),
+    );
+
+    {
+        let mut guard = active_recording
+            .lock()
+            .map_err(|_| HelpyError::Inference("active recording lock poisoned".to_string()))?;
+        *guard = Some(ActiveRecordingHandle {
+            meeting_id: meeting_id.clone(),
+            pipeline: pipeline_arc,
+            monitor_stop,
+            monitor_thread,
+        });
+    }
+
+    load_meeting_detail(repo, &meeting_id)
+}
+
+pub fn stop_meeting_sync(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
+    app_handle: Option<&AppHandle>,
+    meeting_id: Option<String>,
+) -> HelpyResult<MeetingDetail> {
+    let handle_opt = {
+        let mut guard = active_recording
+            .lock()
+            .map_err(|_| HelpyError::Inference("active recording lock poisoned".to_string()))?;
+        guard.take()
+    };
+
+    let Some(mut handle) = handle_opt else {
+        return Err(HelpyError::Validation(
+            "no active recording session to stop".to_string(),
+        ));
+    };
+
+    if let Some(ref requested_id) = meeting_id {
+        if requested_id != &handle.meeting_id {
+            let mut guard = active_recording
+                .lock()
+                .map_err(|_| HelpyError::Inference("active recording lock poisoned".to_string()))?;
+            *guard = Some(handle);
+            return Err(HelpyError::Validation(format!(
+                "requested meeting '{requested_id}' does not match active recording"
+            )));
+        }
+    }
+
+    let target_id = handle.meeting_id.clone();
+    handle.monitor_stop.store(true, Ordering::Release);
+    if let Some(thread_handle) = handle.monitor_thread.take() {
+        let _ = thread_handle.join();
+    }
+
+    let existing_segments = repo.list_transcript_segments(&target_id)?;
+    let last_seen_id = existing_segments.iter().map(|s| s.id).max().unwrap_or(0);
+
+    let mut pipeline = {
+        let mut p_guard = handle
+            .pipeline
+            .lock()
+            .map_err(|_| HelpyError::Inference("pipeline lock poisoned".to_string()))?;
+        p_guard.take().ok_or_else(|| {
+            HelpyError::Inference("active pipeline already consumed".to_string())
+        })?
+    };
+
+    let stop_result = pipeline.stop();
+    let stt_still_loaded = pipeline.stt_loaded();
+    drop(pipeline);
+
+    let all_segments = repo.list_transcript_segments(&target_id)?;
+    for seg in all_segments.iter().filter(|s| s.id > last_seen_id) {
+        emit_event(app_handle, EVENT_TRANSCRIPT_SEGMENT, seg);
+    }
+
+    if let Err(err) = stop_result {
+        if let Ok(failed) = repo.get_meeting(&target_id) {
+            emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &failed);
+        }
+        return Err(err);
+    }
+
+    let finalized_meeting = repo.get_meeting(&target_id)?;
+    emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &finalized_meeting);
+
+    run_post_stop_insights_and_auto_dispatch(
+        repo,
+        secrets,
+        app_handle,
+        &target_id,
+        stt_still_loaded,
+    )?;
+
+    load_meeting_detail(repo, &target_id)
+}
+
+pub fn retry_meeting_sync(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    app_handle: Option<&AppHandle>,
+    meeting_id: &str,
+) -> HelpyResult<MeetingDetail> {
+    let restored = repo.retry_meeting(meeting_id)?;
+    emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &restored);
+
+    match restored.status {
+        MeetingStatus::Recording => {
+            repo.transition_meeting_status(meeting_id, MeetingStatus::FinalizingTranscript)?;
+            let finalizing = repo.get_meeting(meeting_id)?;
+            emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &finalizing);
+            run_post_stop_insights_and_auto_dispatch(repo, secrets, app_handle, meeting_id, false)?;
+        }
+        MeetingStatus::FinalizingTranscript | MeetingStatus::GeneratingInsights => {
+            run_post_stop_insights_and_auto_dispatch(repo, secrets, app_handle, meeting_id, false)?;
+        }
+        MeetingStatus::Dispatching => {
+            let settings = load_settings_from_repo(repo)?;
+            if settings.auto_dispatch_enabled {
+                run_auto_dispatch(repo, secrets, app_handle, meeting_id)?;
+            }
+        }
+        _ => {}
+    }
+
+    load_meeting_detail(repo, meeting_id)
+}
+
+fn run_post_stop_insights_and_auto_dispatch(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    app_handle: Option<&AppHandle>,
+    meeting_id: &str,
+    stt_is_loaded: bool,
+) -> HelpyResult<()> {
+    let settings = load_settings_from_repo(repo)?;
+    let llm_config = settings.to_llm_config();
+
+    if repo.get_meeting(meeting_id)?.status == MeetingStatus::FinalizingTranscript {
+        repo.transition_meeting_status(meeting_id, MeetingStatus::GeneratingInsights)?;
+        let generating = repo.get_meeting(meeting_id)?;
+        emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &generating);
+    }
+
+    let engine = InsightsEngine::new(llm_config);
+    match engine.generate_for_meeting_with_store(
+        repo,
+        meeting_id,
+        Arc::clone(secrets),
+        stt_is_loaded,
+    ) {
+        Ok(_insights) => {
+            let ready = repo.get_meeting(meeting_id)?;
+            emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &ready);
+
+            if ready.status == MeetingStatus::ReadyForReview && settings.auto_dispatch_enabled {
+                run_auto_dispatch(repo, secrets, app_handle, meeting_id)?;
+            }
+        }
+        Err(err) => {
+            tracing::warn!(meeting_id = %meeting_id, "insights generation failed: {err}");
+            if let Ok(failed) = repo.get_meeting(meeting_id) {
+                emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &failed);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn run_auto_dispatch(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    app_handle: Option<&AppHandle>,
+    meeting_id: &str,
+) -> HelpyResult<()> {
+    let connectors = repo.list_connectors()?;
+    let auto_connectors: Vec<Connector> = connectors
+        .into_iter()
+        .filter(|c| c.enabled && c.auto_dispatch)
+        .collect();
+    if auto_connectors.is_empty() {
+        return Ok(());
+    }
+
+    let payload = build_export_payload_for_meeting(repo, meeting_id, None, false, false)?;
+    let manager = DispatchManager::new(repo.clone(), Arc::clone(secrets));
+
+    for connector in auto_connectors {
+        let receipt = match manager.dispatch(&connector, &payload) {
+            Ok(receipt) => Some(receipt),
+            Err(err) => {
+                tracing::warn!(
+                    meeting_id = %meeting_id,
+                    connector_id = %connector.id,
+                    "auto-dispatch failed: {err}"
+                );
+                None
+            }
+        };
+
+        if let Ok(updated) = repo.get_meeting(meeting_id) {
+            emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &updated);
+        }
+        let logs = repo.list_dispatch_logs(meeting_id).unwrap_or_default();
+        emit_event(
+            app_handle,
+            EVENT_DISPATCH_UPDATED,
+            &DispatchUpdatedEvent {
+                meeting_id: meeting_id.to_string(),
+                dispatch_logs: logs,
+                receipt,
+            },
+        );
+
+        if repo.get_meeting(meeting_id)?.status == MeetingStatus::Failed {
+            break;
+        }
+    }
+
+    Ok(())
+}
+
+fn build_export_payload_for_meeting(
+    repo: &MeetingRepository,
+    meeting_id: &str,
+    rendered_override: Option<String>,
+    dry_run: bool,
+    force: bool,
+) -> HelpyResult<MeetingExportPayload> {
+    let meeting = repo.get_meeting(meeting_id)?;
+    let insights_json = meeting.insights_json.as_deref().ok_or_else(|| {
+        HelpyError::Validation(format!(
+            "meeting '{meeting_id}' has no structured insights ready for dispatch"
+        ))
+    })?;
+    let insights: MeetingInsights = serde_json::from_str(insights_json)
+        .map_err(|e| HelpyError::Validation(format!("invalid stored insights JSON: {e}")))?;
+
+    let title = meeting
+        .title
+        .clone()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| insights.title.clone());
+
+    Ok(MeetingExportPayload {
+        meeting_id: meeting.id,
+        title,
+        started_at: meeting.started_at,
+        ended_at: meeting.ended_at,
+        manual_notes: meeting.manual_notes,
+        insights,
+        rendered_override,
+        dry_run,
+        force,
+    })
+}
+
+fn sample_preview_payload() -> MeetingExportPayload {
+    MeetingExportPayload {
+        meeting_id: "mtg-preview".to_string(),
+        title: "Connector Dry-Run Verification".to_string(),
+        started_at: Utc::now().timestamp(),
+        ended_at: None,
+        manual_notes: "Manual note verification item.".to_string(),
+        insights: MeetingInsights {
+            title: "Connector Dry-Run Verification".to_string(),
+            language: MeetingLanguage::En,
+            executive_summary: "Dry-run payload rendered to verify connector configuration."
+                .to_string(),
+            key_decisions: vec!["Validate connector credentials via Keychain".to_string()],
+            action_items: vec![],
+            follow_up_suggestions: vec![],
+            open_questions: vec![],
+        },
+        rendered_override: None,
+        dry_run: true,
+        force: false,
+    }
+}
+
+fn build_stt_engine(settings: &AppSettings) -> HelpyResult<Box<dyn SttEngine>> {
+    let variant: WhisperModelVariant = settings.stt_model.into();
+    match settings.stt_backend {
+        SttBackendOption::Mock => Ok(Box::new(DeterministicMockStt::new(variant))),
+        SttBackendOption::WhisperCpp => {
+            let binary = resolve_binary_path(
+                settings.whisper_binary_path.as_deref(),
+                &["whisper-cli", "whisper-cpp", "main"],
+            )
+            .ok_or_else(|| {
+                HelpyError::Inference(
+                    "whisper.cpp binary not found; set whisper_binary_path or switch STT backend to mock in Settings"
+                        .to_string(),
+                )
+            })?;
+            let model_path = settings
+                .whisper_model_path
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|p| p.exists());
+            Ok(Box::new(WhisperLocalStt::new(
+                variant,
+                WhisperBackend::WhisperCpp,
+                binary,
+                model_path,
+            )))
+        }
+        SttBackendOption::MlxWhisper => {
+            let binary =
+                resolve_binary_path(settings.whisper_binary_path.as_deref(), &["mlx_whisper"])
+                    .ok_or_else(|| {
+                        HelpyError::Inference(
+                            "mlx_whisper binary not found; set whisper_binary_path or switch STT backend to mock in Settings"
+                                .to_string(),
+                        )
+                    })?;
+            let model_path = settings
+                .whisper_model_path
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|p| p.exists());
+            Ok(Box::new(WhisperLocalStt::new(
+                variant,
+                WhisperBackend::MlxWhisper,
+                binary,
+                model_path,
+            )))
+        }
+    }
+}
+
+fn resolve_binary_path(explicit: Option<&str>, candidates: &[&str]) -> Option<PathBuf> {
+    if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        let path = PathBuf::from(raw);
+        if path.exists() {
+            return Some(path);
+        }
+    }
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        for name in candidates {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn build_audio_capturer(use_fixture_audio: bool) -> HelpyResult<Box<dyn AudioCapturer>> {
+    if use_fixture_audio {
+        if let Some((me_wav, others_wav)) = find_fixture_wav_pair() {
+            return Ok(Box::new(WavFileAudioCapturer::new(
+                me_wav, others_wav, true,
+            )));
+        }
+    }
+    Ok(Box::new(PlatformAudioCapturer::new()))
+}
+
+fn find_fixture_wav_pair() -> Option<(PathBuf, PathBuf)> {
+    let candidates = [
+        PathBuf::from("tests/fixtures"),
+        PathBuf::from("../tests/fixtures"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures"),
+    ];
+    for dir in candidates {
+        let me = dir.join("sample_meeting_me.wav");
+        let others = dir.join("sample_meeting_others.wav");
+        if me.is_file() && others.is_file() {
+            return Some((me, others));
+        }
+    }
+    None
+}
+
+fn probe_audio_capture() -> HelpyResult<AudioDiagnosticReport> {
+    let fixture_pair = find_fixture_wav_pair();
+    let mut levels = AudioLevels::default();
+    if let Some((ref me_path, ref others_path)) = fixture_pair {
+        if let (Ok(me_samples), Ok(others_samples)) = (
+            read_wav_as_16khz_mono(me_path),
+            read_wav_as_16khz_mono(others_path),
+        ) {
+            levels = AudioLevels {
+                mic_rms: compute_rms(&me_samples),
+                system_rms: compute_rms(&others_samples),
+            };
+        }
+    }
+
+    let (mic_available, mic_device_name) = query_default_mic_device();
+    let system_audio_supported = cfg!(target_os = "macos");
+    let fixture_available = fixture_pair.is_some();
+
+    let message = if mic_available && system_audio_supported {
+        format!(
+            "Microphone ready ({}); macOS ScreenCaptureKit system audio supported.",
+            mic_device_name.as_deref().unwrap_or("default input")
+        )
+    } else if mic_available {
+        format!(
+            "Microphone ready ({}); system audio loopback requires macOS ScreenCaptureKit or platform adapter.",
+            mic_device_name.as_deref().unwrap_or("default input")
+        )
+    } else if fixture_available {
+        "No active microphone detected; offline WAV fixtures are available for pipeline simulation."
+            .to_string()
+    } else {
+        "No active microphone or offline WAV fixture detected.".to_string()
+    };
+
+    Ok(AudioDiagnosticReport {
+        mic_available,
+        mic_device_name,
+        system_audio_supported,
+        fixture_available,
+        levels,
+        message,
+    })
+}
+
+fn query_default_mic_device() -> (bool, Option<String>) {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let host = cpal::default_host();
+    match host.default_input_device() {
+        Some(dev) => {
+            let name = dev.name().ok();
+            (true, name)
+        }
+        None => (false, None),
+    }
+}
+
+fn spawn_recording_monitor(
+    repo: MeetingRepository,
+    meeting_id: String,
+    pipeline: Arc<Mutex<Option<AudioInferencePipeline>>>,
+    monitor_stop: Arc<AtomicBool>,
+    app_handle: Option<AppHandle>,
+) -> Option<JoinHandle<()>> {
+    let app = app_handle?;
+    thread::Builder::new()
+        .name("helpy-recording-monitor".to_string())
+        .spawn(move || {
+            let mut last_segment_id: i64 = 0;
+            while !monitor_stop.load(Ordering::Acquire) {
+                if let Ok(guard) = pipeline.try_lock() {
+                    if let Some(ref active) = *guard {
+                        let levels = active.levels();
+                        let _ = app.emit(EVENT_AUDIO_LEVELS, levels);
+                    }
+                }
+
+                if let Ok(segments) = repo.list_transcript_segments(&meeting_id) {
+                    for seg in segments {
+                        if seg.id > last_segment_id {
+                            last_segment_id = seg.id;
+                            let _ = app.emit(EVENT_TRANSCRIPT_SEGMENT, &seg);
+                        }
+                    }
+                }
+
+                thread::sleep(Duration::from_millis(150));
+            }
+        })
+        .ok()
+}
+
+fn emit_event<T: Serialize>(app_handle: Option<&AppHandle>, event: &str, payload: &T) {
+    if let Some(app) = app_handle {
+        let _ = app.emit(event, payload);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use super::*;
+    use crate::llm::schema::{
+        ActionItem, ActionOwner, ActionPriority, FollowUpSuggestion, SuggestionType,
+    };
+    use crate::secrets::InMemorySecretStore;
+    use tempfile::tempdir;
+
+    #[test]
+    fn phase5_settings_and_secret_store_isolation() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("commands_test.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+
+        let defaults = load_settings_from_repo(&repo).unwrap();
+        assert_eq!(defaults.stt_model, SttModelOption::LargeV3TurboQ5);
+        assert_eq!(defaults.llm_model, DEFAULT_OLLAMA_MODEL);
+
+        let updated = AppSettings {
+            stt_model: SttModelOption::SmallQ5,
+            stt_backend: SttBackendOption::Mock,
+            llm_backend: LlmBackendOption::Remote,
+            llm_base_url: "https://api.example.invalid/v1".to_string(),
+            llm_model: "gemma3:4b".to_string(),
+            byok_secret_key: Some("byok_api_key".to_string()),
+            vad_model_path: None,
+            whisper_binary_path: None,
+            whisper_model_path: None,
+            auto_dispatch_enabled: false,
+        };
+        save_settings_to_repo(&repo, &updated).unwrap();
+        let reloaded = load_settings_from_repo(&repo).unwrap();
+        assert_eq!(reloaded, updated);
+
+        let secret_val = "helpy-secret-value-never-in-sqlite";
+        save_secret_sync(&secrets, "byok_api_key", secret_val).unwrap();
+        assert_eq!(
+            secrets.get_secret("byok_api_key").unwrap().as_deref(),
+            Some(secret_val)
+        );
+
+        let db_bytes = std::fs::read(&db_path).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&db_bytes).contains(secret_val),
+            "secret must never be written to SQLite"
+        );
+    }
+
+    #[test]
+    fn phase5_update_insights_persists_action_checks_and_dry_run_connector() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+
+        repo.create_meeting("mtg-cmd-1", Some("Initial Title"), 1_700_000_000)
+            .unwrap();
+        repo.transition_meeting_status("mtg-cmd-1", MeetingStatus::Recording)
+            .unwrap();
+        repo.transition_meeting_status("mtg-cmd-1", MeetingStatus::FinalizingTranscript)
+            .unwrap();
+        repo.transition_meeting_status("mtg-cmd-1", MeetingStatus::GeneratingInsights)
+            .unwrap();
+        repo.transition_meeting_status("mtg-cmd-1", MeetingStatus::ReadyForReview)
+            .unwrap();
+
+        let insights = MeetingInsights {
+            title: "Updated Review Title".to_string(),
+            language: MeetingLanguage::En,
+            executive_summary: "Reviewed release plan and owner tasks.".to_string(),
+            key_decisions: vec!["Ship MVP locally".to_string()],
+            action_items: vec![ActionItem {
+                task: "Verify Markdown export".to_string(),
+                owner: ActionOwner::Me,
+                due_hint: Some("Today".to_string()),
+                priority: ActionPriority::High,
+            }],
+            follow_up_suggestions: vec![FollowUpSuggestion {
+                kind: SuggestionType::EmailDraft,
+                title: "Send recap".to_string(),
+                suggested_content: "Attached summary.".to_string(),
+            }],
+            open_questions: vec![],
+        };
+
+        let detail = update_insights_sync(&repo, "mtg-cmd-1", insights, Some(vec![true])).unwrap();
+        assert_eq!(detail.meeting.title.as_deref(), Some("Updated Review Title"));
+        assert_eq!(detail.action_checks, vec![true]);
+
+        let connector = save_connector_sync(
+            &repo,
+            &secrets,
+            Connector {
+                id: "md-vault".to_string(),
+                connector_type: "markdown".to_string(),
+                name: "Obsidian Vault".to_string(),
+                config_json: serde_json::json!({
+                    "output_dir": dir.path().to_string_lossy()
+                })
+                .to_string(),
+                enabled: true,
+                auto_dispatch: false,
+            },
+        )
+        .unwrap();
+
+        let receipt = test_connector_sync(&repo, &secrets, &connector.id, Some("mtg-cmd-1")).unwrap();
+        assert!(receipt.dry_run);
+        assert!(receipt.preview_body.contains("Updated Review Title"));
+        assert!(Path::new(&dir.path()).read_dir().unwrap().next().is_none());
+    }
+}

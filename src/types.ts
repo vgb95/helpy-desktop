@@ -1,0 +1,156 @@
+export type MeetingStatus =
+  | "IDLE"
+  | "RECORDING"
+  | "FINALIZING_TRANSCRIPT"
+  | "GENERATING_INSIGHTS"
+  | "READY_FOR_REVIEW"
+  | "DISPATCHING"
+  | "COMPLETED"
+  | "FAILED";
+
+export type Speaker = "me" | "others";
+
+export type DispatchStatus = "PENDING" | "SENT" | "FAILED";
+
+export type MeetingLanguage = "es" | "en" | "auto";
+export type ActionOwner = "me" | "other" | "unassigned";
+export type ActionPriority = "high" | "medium" | "low";
+export type SuggestionType =
+  | "email_draft"
+  | "chat_message"
+  | "question_unresolved"
+  | "risk_alert";
+
+export interface ActionItem {
+  task: string;
+  owner: ActionOwner;
+  due_hint: string | null;
+  priority: ActionPriority;
+}
+
+export interface FollowUpSuggestion {
+  type: SuggestionType;
+  title: string;
+  suggested_content: string;
+}
+
+export interface MeetingInsights {
+  title: string;
+  language: MeetingLanguage;
+  executive_summary: string;
+  key_decisions: string[];
+  action_items: ActionItem[];
+  follow_up_suggestions: FollowUpSuggestion[];
+  open_questions: string[];
+}
+
+export interface Meeting {
+  id: string;
+  title: string | null;
+  status: MeetingStatus;
+  last_valid_status: MeetingStatus | null;
+  last_error: string | null;
+  started_at: number;
+  ended_at: number | null;
+  manual_notes: string;
+  insights_json: string | null;
+  created_at: number;
+}
+
+export interface TranscriptSegment {
+  id: number;
+  meeting_id: string;
+  speaker: Speaker;
+  start_ms: number;
+  end_ms: number;
+  text: string;
+}
+
+export interface Connector {
+  id: string;
+  connector_type: string;
+  name: string;
+  config_json: string;
+  enabled: boolean;
+  auto_dispatch: boolean;
+}
+
+export interface DispatchLog {
+  id: string;
+  meeting_id: string;
+  connector_id: string;
+  idempotency_key: string;
+  status: DispatchStatus;
+  error_message: string | null;
+  sent_at: number | null;
+}
+
+export interface MeetingSearchResult {
+  meeting: Meeting;
+  snippet: string;
+  rank: number;
+}
+
+export interface AudioLevels {
+  mic_rms: number;
+  system_rms: number;
+}
+
+export interface MeetingDetail {
+  meeting: Meeting;
+  segments: TranscriptSegment[];
+  dispatch_logs: DispatchLog[];
+  action_checks: boolean[];
+}
+
+export type SttModelOption = "large-v3-turbo-q5" | "small-q5";
+export type SttBackendOption = "whisper_cpp" | "mlx_whisper" | "mock";
+export type LlmBackendOption = "ollama" | "llama_server" | "remote";
+
+export interface AppSettings {
+  stt_model: SttModelOption;
+  stt_backend: SttBackendOption;
+  llm_backend: LlmBackendOption;
+  llm_base_url: string;
+  llm_model: string;
+  byok_secret_key: string | null;
+  vad_model_path: string | null;
+  whisper_binary_path: string | null;
+  whisper_model_path: string | null;
+  auto_dispatch_enabled: boolean;
+}
+
+export interface AppSnapshot {
+  meetings: Meeting[];
+  active_meeting: MeetingDetail | null;
+  connectors: Connector[];
+  settings: AppSettings;
+  audio_levels: AudioLevels;
+  is_recording: boolean;
+}
+
+export interface DispatchReceipt {
+  connector_id: string;
+  external_id: string | null;
+  summary: string;
+  dry_run: boolean;
+  preview_body: string;
+  artifacts: string[];
+}
+
+export interface AudioDiagnosticReport {
+  mic_available: boolean;
+  mic_device_name: string | null;
+  system_audio_supported: boolean;
+  fixture_available: boolean;
+  levels: AudioLevels;
+  message: string;
+}
+
+export interface DispatchUpdatedEvent {
+  meeting_id: string;
+  dispatch_logs: DispatchLog[];
+  receipt: DispatchReceipt | null;
+}
+
+export type ViewTab = "meeting" | "insights" | "history";

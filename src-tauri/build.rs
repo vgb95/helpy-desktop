@@ -1,9 +1,9 @@
 fn main() {
     #[cfg(target_os = "macos")]
     {
+        println!("cargo:rerun-if-changed=macos/sck_audio.m");
         let sck_src = std::path::Path::new("macos/sck_audio.m");
         if sck_src.exists() {
-            println!("cargo:rerun-if-changed=macos/sck_audio.m");
             cc::Build::new()
                 .file(sck_src)
                 .flag("-fobjc-arc")
