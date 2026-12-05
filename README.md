@@ -1,6 +1,6 @@
 # Helpy (v0.4)
 
-**Helpy** is a paid commercial, privacy-first EU Zero-Data-Retention (EU/ZDR) meeting intelligence platform built with **Tauri v2**, **Rust**, **SQLite (FTS5)**, **React 19**, **TypeScript**, **Tailwind CSS v4**, and a companion **Web App & Sync API** (`webapp/`).
+**Helpy** is a paid commercial, privacy-first EU Zero-Data-Retention (EU/ZDR) desktop meeting intelligence application built with **Tauri v2**, **Rust**, **SQLite (FTS5 + WAL)**, **React 19**, **TypeScript**, and **Tailwind CSS v4**. The companion Web Portal & Sync API lives in the separate `helpy-webapp` repository.
 
 Helpy captures dual-channel audio (microphone and system audio) directly on your macOS desktop without joining calls as a bot. **Helpy v0.4** upgrades the product into a bilingual (**EN / ES**) commercial platform featuring a **Bundled Zero-Setup EU/ZDR Local Engine**, **Low-Impact ResourceGuard** CPU/RAM isolation, **Paid Commercial Licensing with a 14-Day Trial** (zero free tier), **Tier 1 Edge Telemetry Sync** to the Web Manager Portal, and **Bot-Free Shareable Client Recaps** (`/s/:id`).
 
@@ -75,12 +75,13 @@ npm run desktop:dev
 - **During a Call**: Click **Start Meeting**, capture priority **Manual Notes (Markdown)** with live mic/system meters, and click **Stop Meeting** to run post-call insight extraction.
 - **Share & Sync**: In **Insights**, click **Create Share Link** to generate a `/s/:id` recap URL. In **Admin Console**, click **Sync to Web Portal** to push Tier 1 aggregate metrics to `sync_api_url`.
 
-### 2. Companion Web App & Sync API (`http://127.0.0.1:8787`)
+### 2. Companion Web App & Sync API (`helpy-webapp`)
+
+Run the standalone `helpy-webapp` repository (`/Users/valentin/Code/Helpy-WebApp`) on `http://127.0.0.1:8787`:
 
 ```bash
-npm run webapp:build
-npm run webapp:start
-# Serves Commercial Platform, Manager Dashboard, Shared Recaps (/s/:id), and Portal Account on http://127.0.0.1:8787
+cd /Users/valentin/Code/Helpy-WebApp
+npm install && npm run build && npm run start
 ```
 
 ---
@@ -93,12 +94,11 @@ npm run webapp:start
 # Integrity & secret/ASCII governance scan
 python3 scripts/check_ci.py integrity
 
-# Frontend strict checks, Vitest suite, and code-split production builds
+# Frontend strict checks, Vitest suite, and code-split production build
 npm run typecheck
 npm run lint
 npm run test
 npm run build
-npm run webapp:build
 
 # Rust offline test suite
 cargo test --manifest-path src-tauri/Cargo.toml --offline
@@ -107,4 +107,4 @@ cargo test --manifest-path src-tauri/Cargo.toml --offline
 ### v0.4 Release Artifacts
 - **Desktop Bundle**: `src-tauri/target/release/bundle/macos/Helpy.app` (`CFBundleShortVersionString`: `0.4.0`)
 - **Frontend Chunks**: `dist/assets/` with vendor chunk splitting (`react-vendor`, `lucide-icons`) and lazy-loaded `AdminConsoleView`, `AnalyticsPanel`, and `CommandPalette`
-- **Web App Bundle**: `webapp/dist/` served by `webapp/server/index.mjs` on port `8787`
+- **Companion Web App**: Maintained separately in `helpy-webapp` (`http://127.0.0.1:8787`)

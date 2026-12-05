@@ -62,4 +62,3 @@ This document summarizes the module boundaries, security invariants, and verific
 | Phase 3 | Strict Section 4 JSON schema, repair retries, `keep_alive: "0"`, BYOK redaction | `cargo test --offline phase3_` |
 | Phase 4 | Keychain `SecretStore`, Level 1/2 connectors, idempotency, retries | `cargo test --offline phase4_` |
 | Phase 5 | Frontend `typecheck`/`lint`/`test`/`build` + `commands.rs` + `tests/e2e_pipeline.rs` (`phase5_`) | `python3 scripts/check_ci.py phase5` |
-| Runtime Acceptance | Live Web App & Sync API `/health`, 422 PII guard, telemetry ingest, `/s/:id`, SPA HTML | `python3 scripts/verify_runtime_acceptance.py` |

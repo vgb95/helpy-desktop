@@ -74,7 +74,7 @@ def check_integrity() -> tuple[bool, dict[str, object]]:
     if code != 0 or out.strip() != "true":
         errors.append("not inside a git work tree")
 
-    scan_dirs = [ROOT / "src", ROOT / "src-tauri" / "src", ROOT / "scripts", ROOT / "docs", ROOT / "webapp" / "src"]
+    scan_dirs = [ROOT / "src", ROOT / "src-tauri" / "src", ROOT / "scripts", ROOT / "docs"]
     scan_files = [ROOT / "README.md", ROOT / "AGENTS.md"]
     files_to_scan: list[Path] = [p for p in scan_files if p.is_file()]
     for directory in scan_dirs:
@@ -188,40 +188,6 @@ def check_phase_v03_p2() -> tuple[bool, dict[str, object]]:
     )
 
 
-def check_phase_v04_p2() -> tuple[bool, dict[str, object]]:
-    required_files = [
-        "webapp/server/index.mjs",
-        "webapp/src/App.tsx",
-        "webapp/src/i18n/en.json",
-        "webapp/src/i18n/es.json",
-        "scripts/verify_runtime_acceptance.py",
-    ]
-    missing = [rel for rel in required_files if not (ROOT / rel).exists()]
-    if missing:
-        return False, {"check": "v04_p2", "ok": False, "missing_files": missing}
-
-    build_code, build_out = run_cmd(["npm", "run", "webapp:build"], timeout=300)
-    if build_code != 0:
-        return False, {
-            "check": "v04_p2",
-            "ok": False,
-            "failed_step": "webapp_build",
-            "output": build_out[-3000:],
-        }
-
-    rt_code, rt_out = run_cmd(
-        ["python3", "scripts/verify_runtime_acceptance.py"],
-        timeout=180,
-    )
-    ok = rt_code == 0
-    return ok, {
-        "check": "v04_p2",
-        "ok": ok,
-        "webapp_build": {"ok": True, "output": build_out[-1500:]},
-        "runtime_acceptance": {"ok": ok, "exit_code": rt_code, "output": rt_out[-2500:]},
-    }
-
-
 def check_phase_v04_p3() -> tuple[bool, dict[str, object]]:
     ok, report = _check_ui_and_rust(
         "v04_p3",
@@ -292,7 +258,6 @@ def main() -> int:
             "v03_p1",
             "v03_p2",
             "v04_p1",
-            "v04_p2",
             "v04_p3",
             "compile",
             "test_all",
@@ -357,8 +322,6 @@ def main() -> int:
             "src-tauri/src/commands.rs",
             "scripts/bundle_local_runtime.py",
         ])
-    elif args.check == "v04_p2":
-        ok, report = check_phase_v04_p2()
     elif args.check == "v04_p3":
         ok, report = check_phase_v04_p3()
     elif args.check == "compile":

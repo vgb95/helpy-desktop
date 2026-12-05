@@ -12,9 +12,7 @@
     "test": "vitest run",
     "tauri": "tauri",
     "desktop:dev": "tauri dev",
-    "desktop:build": "tauri build",
-    "webapp:build": "vite build --config vite.config.webapp.ts",
-    "webapp:start": "node webapp/server/index.mjs"
+    "desktop:build": "tauri build"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

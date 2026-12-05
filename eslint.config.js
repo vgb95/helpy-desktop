@@ -7,8 +7,6 @@ export default tseslint.config(
   {
     ignores: [
       "dist/**",
-      "webapp/dist/**",
-      "webapp/.data/**",
       "src-tauri/**",
       "node_modules/**",
       ".toolchain/**",
