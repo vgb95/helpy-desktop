@@ -609,6 +609,39 @@ impl MeetingRepository {
         )?;
         Ok(())
     }
+
+    /// Deletes a non-sensitive JSON setting from `app_settings` (idempotent when absent).
+    pub fn delete_setting(&self, key: &str) -> HelpyResult<()> {
+        if key.trim().is_empty() {
+            return Err(HelpyError::Validation(
+                "setting key cannot be empty".to_string(),
+            ));
+        }
+        let conn = self.db.lock_conn()?;
+        conn.execute("DELETE FROM app_settings WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
+    /// Updates `started_at` and `ended_at` timestamps for an existing meeting.
+    pub fn update_meeting_timestamps(
+        &self,
+        id: &str,
+        started_at: i64,
+        ended_at: Option<i64>,
+    ) -> HelpyResult<Meeting> {
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE meetings SET started_at = ?1, ended_at = ?2 WHERE id = ?3",
+            params![started_at, ended_at, id],
+        )?;
+        if changed == 0 {
+            return Err(HelpyError::NotFound(format!("meeting {id}")));
+        }
+        let updated = fetch_meeting_conn(&tx, id)?;
+        tx.commit()?;
+        Ok(updated)
+    }
 }
 
 fn fetch_meeting_conn(conn: &Connection, id: &str) -> HelpyResult<Meeting> {

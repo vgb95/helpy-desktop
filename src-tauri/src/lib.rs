@@ -1,5 +1,6 @@
 pub mod analytics;
 pub mod audio;
+pub mod auth;
 pub mod calendar;
 pub mod commands;
 pub mod connectors;
@@ -10,6 +11,7 @@ pub mod error;
 pub mod inference;
 pub mod llm;
 pub mod secrets;
+pub mod simulator;
 pub mod tray;
 
 use std::path::PathBuf;
@@ -88,6 +90,11 @@ pub fn run() {
             commands::dismiss_detected_call,
             commands::get_workspace_analytics,
             commands::export_telemetry_summary,
+            commands::get_auth_session,
+            commands::sign_in,
+            commands::sign_out,
+            commands::run_simulated_meeting,
+            commands::get_team_admin_overview,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Helpy");

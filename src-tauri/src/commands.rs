@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -14,6 +14,7 @@ use crate::analytics::{
 };
 use crate::audio::wav::{read_wav_as_16khz_mono, WavFileAudioCapturer};
 use crate::audio::{compute_rms, AudioCapturer, AudioLevels, PlatformAudioCapturer};
+use crate::auth::{AuthProvider, AuthSession, LocalAuthProvider, SignInRequest};
 use crate::calendar::{
     build_pre_meeting_brief, CalendarEvent, CalendarProvider, CalendarQueryResponse,
     MacOsEventKitProvider, PreMeetingBrief,
@@ -41,6 +42,10 @@ use crate::llm::{
     DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, GEMMA3_4B_MODEL, OPENROUTER_FREE_MODEL,
 };
 use crate::secrets::SecretStore;
+use crate::simulator::{
+    build_team_admin_overview, parse_scenario, run_instant_simulation, start_live_simulation,
+    TeamAdminOverview,
+};
 
 pub const APP_SETTINGS_KEY: &str = "app_settings";
 const ACTION_CHECKS_KEY_PREFIX: &str = "meeting_action_checks:";
@@ -247,6 +252,8 @@ pub struct AppSnapshot {
     pub settings: AppSettings,
     pub audio_levels: AudioLevels,
     pub is_recording: bool,
+    #[serde(default)]
+    pub auth_session: Option<AuthSession>,
 }
 
 /// Diagnostic payload returned by `test_audio_capture`.
@@ -282,6 +289,7 @@ pub struct AppState {
     pub db: Mutex<Database>,
     pub secrets: Arc<dyn SecretStore>,
     pub active_recording: Arc<Mutex<Option<ActiveRecordingHandle>>>,
+    pub active_simulation: Arc<AtomicBool>,
     pub app_handle: AppHandle,
     pub call_detector: Arc<Mutex<CallDetector>>,
     pub calendar_provider: Arc<dyn CalendarProvider>,
@@ -299,6 +307,7 @@ impl AppState {
             db: Mutex::new(db),
             secrets,
             active_recording: Arc::new(Mutex::new(None)),
+            active_simulation: Arc::new(AtomicBool::new(false)),
             app_handle,
             call_detector: Arc::new(Mutex::new(CallDetector::new())),
             calendar_provider: Arc::new(MacOsEventKitProvider::new()),
@@ -315,14 +324,20 @@ impl AppState {
     }
 }
 
-/// Returns the current workspace snapshot (meetings, active meeting detail, connectors, settings, levels).
+/// Returns the current workspace snapshot (meetings, active meeting detail, connectors, settings, levels, auth session).
 #[tauri::command]
 pub async fn get_app_snapshot(state: State<'_, AppState>) -> HelpyResult<AppSnapshot> {
     let repo = state.repo()?;
     let active_arc = Arc::clone(&state.active_recording);
+    build_app_snapshot_sync(&repo, &active_arc)
+}
 
+pub fn build_app_snapshot_sync(
+    repo: &MeetingRepository,
+    active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
+) -> HelpyResult<AppSnapshot> {
     let (active_id, audio_levels, is_recording) = {
-        let guard = active_arc
+        let guard = active_recording
             .lock()
             .map_err(|_| HelpyError::Inference("active recording lock poisoned".to_string()))?;
         match guard.as_ref() {
@@ -342,11 +357,12 @@ pub async fn get_app_snapshot(state: State<'_, AppState>) -> HelpyResult<AppSnap
     let meetings = repo.list_meetings()?;
     let target_id = active_id.or_else(|| meetings.first().map(|m| m.id.clone()));
     let active_meeting = match target_id {
-        Some(ref id) => Some(load_meeting_detail(&repo, id)?),
+        Some(ref id) => Some(load_meeting_detail(repo, id)?),
         None => None,
     };
     let connectors = repo.list_connectors()?;
-    let settings = load_settings_from_repo(&repo)?;
+    let settings = load_settings_from_repo(repo)?;
+    let auth_session = LocalAuthProvider::new().current_session(repo)?;
 
     Ok(AppSnapshot {
         meetings,
@@ -355,6 +371,7 @@ pub async fn get_app_snapshot(state: State<'_, AppState>) -> HelpyResult<AppSnap
         settings,
         audio_levels,
         is_recording,
+        auth_session,
     })
 }
 
@@ -673,6 +690,71 @@ pub async fn export_telemetry_summary(
     let repo = state.repo()?;
     let keywords = tracker_keywords.unwrap_or_default();
     export_telemetry_summary_sync(&repo, &keywords)
+}
+
+/// Returns the active persisted authentication session if signed in.
+#[tauri::command]
+pub async fn get_auth_session(state: State<'_, AppState>) -> HelpyResult<Option<AuthSession>> {
+    let repo = state.repo()?;
+    get_auth_session_sync(&repo)
+}
+
+/// Signs in using local demo, guest, email, SSO, or license key mode.
+#[tauri::command]
+pub async fn sign_in(
+    state: State<'_, AppState>,
+    request: SignInRequest,
+) -> HelpyResult<AuthSession> {
+    let repo = state.repo()?;
+    sign_in_sync(&repo, &state.secrets, &request)
+}
+
+/// Signs out by clearing session metadata from SQLite and secrets from `SecretStore`.
+#[tauri::command]
+pub async fn sign_out(state: State<'_, AppState>) -> HelpyResult<()> {
+    let repo = state.repo()?;
+    sign_out_sync(&repo, &state.secrets)
+}
+
+/// Runs a realistic 2-minute dual-channel simulated meeting (instant or ~5.5s live replay)
+/// and auto-seeds a local Markdown vault connector if the workspace has none.
+#[tauri::command]
+pub async fn run_simulated_meeting(
+    state: State<'_, AppState>,
+    scenario: Option<String>,
+    instant: Option<bool>,
+) -> HelpyResult<MeetingDetail> {
+    let repo = state.repo()?;
+    let db_path = state.db_path.clone();
+    let active_recording = Arc::clone(&state.active_recording);
+    let active_simulation = Arc::clone(&state.active_simulation);
+    let app_handle = state.app_handle.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        run_simulated_meeting_sync(
+            &repo,
+            &db_path,
+            &active_recording,
+            &active_simulation,
+            Some(app_handle),
+            scenario.as_deref(),
+            instant.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| HelpyError::Inference(format!("run_simulated_meeting worker failed: {e}")))?
+}
+
+/// Returns a PII-free Team Admin Edge Telemetry overview combining Seat 1's live workspace
+/// metrics with 3 anonymized peer benchmarks.
+#[tauri::command]
+pub async fn get_team_admin_overview(
+    state: State<'_, AppState>,
+    tracker_keywords: Option<Vec<String>>,
+) -> HelpyResult<TeamAdminOverview> {
+    let repo = state.repo()?;
+    let keywords = tracker_keywords.unwrap_or_else(default_team_tracker_keywords);
+    get_team_admin_overview_sync(&repo, &keywords)
 }
 
 /// Helper invoked by the system tray `Start Meeting` menu item.
@@ -1410,6 +1492,118 @@ pub fn export_telemetry_summary_sync(
     export_privacy_safe_telemetry_json(&analytics)
 }
 
+pub fn get_auth_session_sync(repo: &MeetingRepository) -> HelpyResult<Option<AuthSession>> {
+    LocalAuthProvider::new().current_session(repo)
+}
+
+pub fn sign_in_sync(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    request: &SignInRequest,
+) -> HelpyResult<AuthSession> {
+    LocalAuthProvider::new().sign_in(request, repo, secrets.as_ref())
+}
+
+pub fn sign_out_sync(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+) -> HelpyResult<()> {
+    LocalAuthProvider::new().sign_out(repo, secrets.as_ref())
+}
+
+/// Seeds a local Markdown export connector when the workspace currently has zero connectors.
+pub fn ensure_demo_markdown_connector(
+    repo: &MeetingRepository,
+    db_path: &Path,
+) -> HelpyResult<Option<Connector>> {
+    if !repo.list_connectors()?.is_empty() {
+        return Ok(None);
+    }
+    let db_parent = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let exports_dir = db_parent.join("exports");
+
+    let connector = Connector {
+        id: "conn-demo-markdown".to_string(),
+        connector_type: "markdown".to_string(),
+        name: "Local Demo Markdown Vault".to_string(),
+        config_json: serde_json::json!({
+            "output_dir": exports_dir.to_string_lossy()
+        })
+        .to_string(),
+        enabled: true,
+        auto_dispatch: false,
+    };
+    let saved = repo.upsert_connector(&connector)?;
+    Ok(Some(saved))
+}
+
+pub fn run_simulated_meeting_sync(
+    repo: &MeetingRepository,
+    db_path: &Path,
+    active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
+    active_simulation: &Arc<AtomicBool>,
+    app_handle: Option<AppHandle>,
+    scenario: Option<&str>,
+    instant: bool,
+) -> HelpyResult<MeetingDetail> {
+    let parsed_scenario = parse_scenario(scenario)?;
+    ensure_demo_markdown_connector(repo, db_path)?;
+
+    if instant {
+        {
+            let guard = active_recording
+                .lock()
+                .map_err(|_| HelpyError::Inference("active recording lock poisoned".to_string()))?;
+            if let Some(existing) = guard.as_ref() {
+                return Err(HelpyError::Validation(format!(
+                    "meeting '{}' is already recording",
+                    existing.meeting_id
+                )));
+            }
+        }
+        if active_simulation.load(Ordering::Acquire) {
+            return Err(HelpyError::Validation(
+                "a simulated meeting replay is already running".to_string(),
+            ));
+        }
+
+        let detail = run_instant_simulation(repo, parsed_scenario, None)?;
+        emit_event(app_handle.as_ref(), EVENT_MEETING_STATE_CHANGED, &detail.meeting);
+        Ok(detail)
+    } else {
+        start_live_simulation(
+            repo,
+            active_recording,
+            active_simulation,
+            app_handle,
+            parsed_scenario,
+            None,
+        )
+    }
+}
+
+pub fn default_team_tracker_keywords() -> Vec<String> {
+    vec![
+        "pricing".to_string(),
+        "competitor".to_string(),
+        "timeline".to_string(),
+        "security".to_string(),
+        "keychain".to_string(),
+        "OpenRouter".to_string(),
+    ]
+}
+
+pub fn get_team_admin_overview_sync(
+    repo: &MeetingRepository,
+    tracker_keywords: &[String],
+) -> HelpyResult<TeamAdminOverview> {
+    let session = LocalAuthProvider::new().current_session(repo)?;
+    build_team_admin_overview(repo, session.as_ref(), tracker_keywords)
+}
+
 /// Tests connectivity to the configured LLM endpoint using credentials from `AppState.secrets`.
 pub fn test_llm_connection_sync(state: &AppState) -> HelpyResult<String> {
     let repo = state.repo()?;
@@ -2040,6 +2234,96 @@ mod tests {
         assert_eq!(
             resumed.as_ref().map(|e| e.app_name.as_str()),
             Some("Zoom")
+        );
+    }
+
+    #[test]
+    fn v03_p1_auth_simulation_connector_autoseed_and_team_overview_flow() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v03_flow.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+        let active_recording: Arc<Mutex<Option<ActiveRecordingHandle>>> =
+            Arc::new(Mutex::new(None));
+        let active_simulation = Arc::new(AtomicBool::new(false));
+
+        // 1. Sign in as demo_admin
+        let session = sign_in_sync(
+            &repo,
+            &secrets,
+            &SignInRequest {
+                mode: "demo_admin".to_string(),
+                email: None,
+                password: None,
+                license_key: None,
+                sso_domain: None,
+                display_name: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(session.organization, "Acme Corp");
+
+        // AppSnapshot includes active auth_session
+        let snap_before = build_app_snapshot_sync(&repo, &active_recording).unwrap();
+        assert_eq!(snap_before.auth_session.as_ref(), Some(&session));
+        assert!(snap_before.connectors.is_empty());
+
+        // 2. Run instant simulated meeting (also auto-seeds conn-demo-markdown)
+        let detail = run_simulated_meeting_sync(
+            &repo,
+            &db_path,
+            &active_recording,
+            &active_simulation,
+            None,
+            Some("enterprise_sales"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(detail.meeting.status, MeetingStatus::ReadyForReview);
+        assert!(detail.segments.len() >= 10);
+
+        let connectors = repo.list_connectors().unwrap();
+        assert_eq!(connectors.len(), 1);
+        assert_eq!(connectors[0].id, "conn-demo-markdown");
+        assert_eq!(connectors[0].name, "Local Demo Markdown Vault");
+        assert_eq!(connectors[0].connector_type, "markdown");
+        assert!(connectors[0].enabled);
+        assert!(!connectors[0].auto_dispatch);
+        let expected_exports = dir.path().join("exports");
+        let cfg: serde_json::Value = serde_json::from_str(&connectors[0].config_json).unwrap();
+        assert_eq!(
+            cfg["output_dir"].as_str(),
+            Some(expected_exports.to_string_lossy().as_ref())
+        );
+
+        // Verify dry-run against the auto-seeded connector works immediately
+        let preview =
+            test_connector_sync(&repo, &secrets, "conn-demo-markdown", Some(&detail.meeting.id))
+                .unwrap();
+        assert!(preview.dry_run);
+        assert!(preview
+            .preview_body
+            .contains("Acme Corp Enterprise Pilot & Security Review"));
+
+        // 3. Team Admin overview reflects authenticated org/plan and Seat 1 live meeting
+        let trackers = default_team_tracker_keywords();
+        let overview = get_team_admin_overview_sync(&repo, &trackers).unwrap();
+        assert_eq!(overview.organization, "Acme Corp");
+        assert_eq!(overview.plan, crate::auth::AccountPlan::Enterprise);
+        let seat_1 = overview.members.iter().find(|m| m.is_current_user).unwrap();
+        assert_eq!(seat_1.total_meetings, 1);
+        assert!(seat_1.total_call_minutes >= 2.0);
+
+        // 4. Sign out clears session in snapshot and SecretStore
+        sign_out_sync(&repo, &secrets).unwrap();
+        let snap_after = build_app_snapshot_sync(&repo, &active_recording).unwrap();
+        assert_eq!(snap_after.auth_session, None);
+        assert_eq!(
+            secrets
+                .get_secret(crate::auth::AUTH_SESSION_SECRET_KEY)
+                .unwrap(),
+            None
         );
     }
 }
