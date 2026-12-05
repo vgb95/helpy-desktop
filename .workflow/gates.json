@@ -55,7 +55,8 @@
         "G3",
         "G4",
         "P5",
-        "V2_3"
+        "V2_3",
+        "V3_2"
       ],
       "timeout_seconds": 120
     },
@@ -252,6 +253,45 @@
       "description": "v0.2 Phase 3: Modern Desktop UI v2, Onboarding, Command Palette, Analytics Dashboard, and Tauri IPC wiring",
       "requires": [
         "V2_2"
+      ],
+      "timeout_seconds": 540
+    },
+    "V3_1": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "v03_p1"
+      ],
+      "artifacts": [
+        "src-tauri/src/auth/mod.rs",
+        "src-tauri/src/simulator/mod.rs",
+        "src-tauri/src/commands.rs"
+      ],
+      "cwd": ".",
+      "description": "v0.3 Phase 1: Keychain-backed commercial auth, 2-minute meeting simulator, and team admin overview",
+      "requires": [
+        "V2_3"
+      ],
+      "timeout_seconds": 540
+    },
+    "V3_2": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "v03_p2"
+      ],
+      "artifacts": [
+        "src/App.tsx",
+        "src/components/AuthGate.tsx",
+        "src/components/Sidebar.tsx",
+        "src/components/AdminConsoleView.tsx",
+        "src/components/OnboardingModal.tsx",
+        "src-tauri/src/commands.rs"
+      ],
+      "cwd": ".",
+      "description": "v0.3 Phase 2: Commercial UI v3, AuthGate, first-run onboarding, 2-min simulator UI, and Admin Console",
+      "requires": [
+        "V3_1"
       ],
       "timeout_seconds": 540
     }

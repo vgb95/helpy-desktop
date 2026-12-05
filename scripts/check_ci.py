@@ -120,7 +120,12 @@ def check_phase_rust(filter_prefix: str, required_files: list[str]) -> tuple[boo
     }
 
 
-def check_phase5() -> tuple[bool, dict[str, object]]:
+def _check_ui_and_rust(
+    check_name: str,
+    rust_prefix: str,
+    required_files: list[str],
+    rust_step_key: str,
+) -> tuple[bool, dict[str, object]]:
     steps = [
         ("typecheck", ["npm", "run", "typecheck"]),
         ("lint", ["npm", "run", "lint"]),
@@ -132,40 +137,55 @@ def check_phase5() -> tuple[bool, dict[str, object]]:
         code, output = run_cmd(argv, timeout=300)
         results[name] = {"ok": code == 0, "exit_code": code, "output": output[-2000:]}
         if code != 0:
-            return False, {"check": "phase5", "ok": False, "failed_step": name, "steps": results}
+            return False, {"check": check_name, "ok": False, "failed_step": name, "steps": results}
 
-    rust_ok, rust_report = check_phase_rust("phase5_", [
-        "src/App.tsx",
-        "src-tauri/src/commands.rs",
-        "src-tauri/tests/e2e_pipeline.rs",
-    ])
-    results["rust_e2e"] = rust_report
-    return rust_ok, {"check": "phase5", "ok": rust_ok, "steps": results}
+    rust_ok, rust_report = check_phase_rust(rust_prefix, required_files)
+    results[rust_step_key] = rust_report
+    return rust_ok, {"check": check_name, "ok": rust_ok, "steps": results}
+
+
+def check_phase5() -> tuple[bool, dict[str, object]]:
+    return _check_ui_and_rust(
+        "phase5",
+        "phase5_",
+        [
+            "src/App.tsx",
+            "src-tauri/src/commands.rs",
+            "src-tauri/tests/e2e_pipeline.rs",
+        ],
+        "rust_e2e",
+    )
 
 
 def check_phase_v02_p3() -> tuple[bool, dict[str, object]]:
-    steps = [
-        ("typecheck", ["npm", "run", "typecheck"]),
-        ("lint", ["npm", "run", "lint"]),
-        ("ui_test", ["npm", "run", "test"]),
-        ("build", ["npm", "run", "build"]),
-    ]
-    results: dict[str, object] = {}
-    for name, argv in steps:
-        code, output = run_cmd(argv, timeout=300)
-        results[name] = {"ok": code == 0, "exit_code": code, "output": output[-2000:]}
-        if code != 0:
-            return False, {"check": "v02_p3", "ok": False, "failed_step": name, "steps": results}
+    return _check_ui_and_rust(
+        "v02_p3",
+        "v02_p3_",
+        [
+            "src/components/OnboardingModal.tsx",
+            "src/components/CommandPalette.tsx",
+            "src/components/AnalyticsPanel.tsx",
+            "src/__tests__/V02Features.test.tsx",
+            "src-tauri/src/commands.rs",
+        ],
+        "rust_v02_p3",
+    )
 
-    rust_ok, rust_report = check_phase_rust("v02_p3_", [
-        "src/components/OnboardingModal.tsx",
-        "src/components/CommandPalette.tsx",
-        "src/components/AnalyticsPanel.tsx",
-        "src/__tests__/V02Features.test.tsx",
-        "src-tauri/src/commands.rs",
-    ])
-    results["rust_v02_p3"] = rust_report
-    return rust_ok, {"check": "v02_p3", "ok": rust_ok, "steps": results}
+
+def check_phase_v03_p2() -> tuple[bool, dict[str, object]]:
+    return _check_ui_and_rust(
+        "v03_p2",
+        "v03_p2_",
+        [
+            "src/components/AuthGate.tsx",
+            "src/components/Sidebar.tsx",
+            "src/components/AdminConsoleView.tsx",
+            "src/components/OnboardingModal.tsx",
+            "src/__tests__/V03Features.test.tsx",
+            "src-tauri/src/commands.rs",
+        ],
+        "rust_v03_p2",
+    )
 
 
 def check_compile() -> tuple[bool, dict[str, object]]:
@@ -216,6 +236,8 @@ def main() -> int:
             "v02_p1",
             "v02_p2",
             "v02_p3",
+            "v03_p1",
+            "v03_p2",
             "compile",
             "test_all",
         ],
@@ -264,6 +286,14 @@ def main() -> int:
         ])
     elif args.check == "v02_p3":
         ok, report = check_phase_v02_p3()
+    elif args.check == "v03_p1":
+        ok, report = check_phase_rust("v03_p1_", [
+            "src-tauri/src/auth/mod.rs",
+            "src-tauri/src/simulator/mod.rs",
+            "src-tauri/src/commands.rs",
+        ])
+    elif args.check == "v03_p2":
+        ok, report = check_phase_v03_p2()
     elif args.check == "compile":
         ok, report = check_compile()
     else:
