@@ -58,7 +58,7 @@ npm run desktop:build -- --bundles app -- --offline
 
 ---
 
-## Usage (EN / ES: uso)
+## Usage
 
 ### 1. Desktop Application (`Helpy.app` / Dev Mode)
 

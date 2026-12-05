@@ -8,10 +8,6 @@ webapp/dist/
 webapp/.data/
 src-tauri/target/
 .toolchain/
-.workflow/.lock
-.workflow/evidence/
-.workflow/execution/
-.workflow/memory/
 *.db
 *.db-shm
 *.db-wal

@@ -6,10 +6,10 @@
 - **Helpy Web App & Multi-Tenant Sync API (`webapp/`)**: Live SPA + HTTP API (`/health`, paid pricing catalog, EU/ZDR Tier-1 Edge Telemetry ingest rejecting raw transcripts with `422`, team overview aggregation, and shareable recap links).
 
 ## Pre-Release Verification Checklist
-1. **Static & Integrity (`G0`, `G1`, `G2`, `G3`)**: Clean Python, Rust, TypeScript, and ESLint checks; zero secrets in code, logs, or SQLite.
-2. **Core & UI Suites (`P1`–`P5`, `V2_1`–`V2_3`, `V3_1`–`V3_2`, `V4_1`–`V4_3`, `G4`)**: Full Rust unit + E2E tests and React UI test suites pass without relaxed assertions.
-3. **Runtime Acceptance (`V4_2`)**: Live boot of `webapp/server/index.mjs`, `/health` HTTP 200 verification, Tier-1 telemetry ingest & PII rejection check, and SPA delivery check.
-4. **Solid Product Readiness (`G12` + `asf.product.product_readiness`)**: `VERSION`, `RELEASE.md`, `SPEC-CRITIQUE`, `AC-PROD` / `AC-ADE` / `AC-GATES`, and `README.md` sections verified.
+1. **Static & Integrity**: `python3 scripts/check_ci.py integrity` and `python3 scripts/check_ci.py compile` pass with zero secrets in code, logs, or SQLite.
+2. **Full Rust & UI Suites**: `python3 scripts/check_ci.py test_all` (all Rust unit/integration tests and React Vitest suites) plus `npm run lint`, `npm run build`, and `npm run webapp:build` pass without relaxed assertions.
+3. **Runtime Acceptance**: `python3 scripts/verify_runtime_acceptance.py` verifies live boot of `webapp/server/index.mjs`, `/health` HTTP 200, Tier-1 telemetry ingest & PII HTTP 422 rejection, `/s/:id` share links, and SPA delivery.
+4. **Release Artifacts & Bundle**: `VERSION` (`0.4.0`), `RELEASE.md`, `README.md`, and `npm run desktop:build -- --bundles app -- --offline` (`Helpy.app`) are verified up to date.
 
 ## Rollback Strategy
 - Desktop installations preserve SQLite `helpy.db` backward compatibility via additive `#[serde(default)]` settings fields and idempotent WAL configuration.

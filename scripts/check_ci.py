@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic CI bridge between ASF Gate Runner and Helpy build/test tools."""
+"""Standalone local CI runner for Helpy build, lint, integrity, and test suites."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def build_env() -> dict[str, str]:
     return {
         "PATH": ":".join(path_parts),
         "HOME": os.environ.get("HOME", ""),
-        "USER": os.environ.get("USER", "asf"),
+        "USER": os.environ.get("USER", "helpy"),
         "LANG": "en_US.UTF-8",
         "LC_ALL": "en_US.UTF-8",
         "CI": "1",

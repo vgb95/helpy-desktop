@@ -1,6 +1,6 @@
 # Helpy Architecture and Verification Matrix
 
-This document summarizes the module boundaries, security invariants, and deterministic verification gates for **Helpy (MVP v0.1)**.
+This document summarizes the module boundaries, security invariants, and verification checks for **Helpy**.
 
 ---
 
@@ -52,13 +52,14 @@ This document summarizes the module boundaries, security invariants, and determi
 
 ## 4. Verification Matrix
 
-| Gate | Scope | Backing Checks |
+| Check | Scope | Backing Command |
 | --- | --- | --- |
-| `G0` | Repository integrity, secret-pattern scan, English-only check | `scripts/check_ci.py integrity` |
-| `G3` | Python bytecode, Rust offline compilation, TypeScript check | `scripts/check_ci.py compile` |
-| `G4` | Full Rust test suite + Vitest UI suite | `scripts/check_ci.py test_all` |
-| `P1` | SQLite FTS5 schema, crash recovery, state machine transitions | `cargo test --offline phase1_` |
-| `P2` | Dual-channel `.wav` capture, Silero VAD, 15-30s chunking, STT unload | `cargo test --offline phase2_` |
-| `P3` | Strict Section 4 JSON schema, repair retries, `keep_alive: "0"`, BYOK redaction | `cargo test --offline phase3_` |
-| `P4` | Keychain `SecretStore`, Level 1/2 connectors, idempotency, retries | `cargo test --offline phase4_` |
-| `P5` | Frontend `typecheck`/`lint`/`test`/`build` + `commands.rs` + `tests/e2e_pipeline.rs` (`phase5_`) | `scripts/check_ci.py phase5` |
+| Integrity | Repository integrity, secret-pattern scan, English-only code/docs check | `python3 scripts/check_ci.py integrity` |
+| Static Compile | Python bytecode, Rust offline compilation, TypeScript check | `python3 scripts/check_ci.py compile` |
+| Full Suite | Full Rust test suite + Vitest UI suite | `python3 scripts/check_ci.py test_all` |
+| Phase 1 | SQLite FTS5 schema, crash recovery, state machine transitions | `cargo test --offline phase1_` |
+| Phase 2 | Dual-channel `.wav` capture, Silero VAD, 15-30s chunking, STT unload | `cargo test --offline phase2_` |
+| Phase 3 | Strict Section 4 JSON schema, repair retries, `keep_alive: "0"`, BYOK redaction | `cargo test --offline phase3_` |
+| Phase 4 | Keychain `SecretStore`, Level 1/2 connectors, idempotency, retries | `cargo test --offline phase4_` |
+| Phase 5 | Frontend `typecheck`/`lint`/`test`/`build` + `commands.rs` + `tests/e2e_pipeline.rs` (`phase5_`) | `python3 scripts/check_ci.py phase5` |
+| Runtime Acceptance | Live Web App & Sync API `/health`, 422 PII guard, telemetry ingest, `/s/:id`, SPA HTML | `python3 scripts/verify_runtime_acceptance.py` |
