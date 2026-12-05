@@ -1,8 +1,8 @@
-# Helpy (v0.2)
+# Helpy (v0.3)
 
-**Helpy** is a privacy-first desktop meeting assistant built with **Tauri v2**, **Rust**, **SQLite (FTS5)**, **React 19**, **TypeScript**, and **Tailwind CSS v4**.
+**Helpy** is a privacy-first commercial desktop meeting intelligence application built with **Tauri v2**, **Rust**, **SQLite (FTS5)**, **React 19**, **TypeScript**, and **Tailwind CSS v4**.
 
-Helpy captures dual-channel audio (microphone and system audio) directly on your machine without joining calls as a bot. In v0.2, Helpy adds **Dual Local/Cloud AI Modes** (including zero-cost **OpenRouter Free** insights and **Groq Whisper Turbo** transcription alongside 100% local **Ollama** and **whisper.cpp**), **Background Call Detection**, **macOS EventKit Pre-Meeting Calendar Briefs**, **Modern Desktop UI v2** with Dark/Light modes and a `⌘K` (`Cmd+K`) Command Palette, and **Local Conversation & Management Analytics** with PII-free Edge Telemetry export.
+Helpy captures dual-channel audio (microphone and system audio) directly on your machine without joining calls as a bot. Building on v0.2's **Dual Local/Cloud AI Modes** (**OpenRouter Free**, **Groq Whisper Turbo**, **Ollama**, and **whisper.cpp**), **Background Call Detection**, **macOS EventKit Pre-Meeting Calendar Briefs**, and **Local Conversation & Management Analytics**, **Helpy v0.3** introduces a commercial SaaS desktop shell with **AuthGate**, a full-screen **First-Run Onboarding Studio**, an interactive **2-Minute Zero-Key Meeting Simulator**, and the **Team Admin Console**.
 
 ---
 
@@ -11,13 +11,33 @@ Helpy captures dual-channel audio (microphone and system audio) directly on your
 1. **Dual Local & Free Cloud Execution Modes**:
    - **100% Private Local (`local`)**: Audio capture, Silero VAD, `whisper.cpp` / `mlx_whisper` transcription, SQLite FTS5 indexing, and post-Stop Ollama inference stay completely offline on your machine.
    - **Cloud Fast Start (`cloud`)**: Zero local RAM overhead using **Groq Whisper Large v3 Turbo** (`groq_whisper`) for fast speech-to-text and **OpenRouter Free** (`openrouter/free`) with automatic JSON Schema fallback for structured insights.
-   - **Hybrid (`hybrid`)**: Mix local STT with cloud LLM (or vice versa) with instant presets in Settings and the 2-step Setup Wizard.
+   - **Hybrid (`hybrid`)**: Mix local STT with cloud LLM (or vice versa) with instant presets in Settings and the Setup Studio.
 2. **Sequential Memory Budget (~1.5 GB Ceiling in Local Mode)**:
    - During `RECORDING`: Only `AudioCapturer`, `SileroOnnxVad`, `SpeechChunker` (15-30s bursts), and `SttEngine` run. The LLM is never loaded during a call.
    - On `Stop`: Remaining voiced buffers flush to SQLite (`FINALIZING_TRANSCRIPT`), `SttEngine::unload()` frees STT memory, and only then does `InsightsEngine` invoke the LLM (`GENERATING_INSIGHTS`) with `"keep_alive": "0"` for Ollama.
 3. **Human-in-the-Loop Hybrid Notes**: Manual Markdown notes edited during or after a meeting receive explicit `HIGHEST PRIORITY` precedence over raw transcript text in LLM prompt construction.
-4. **Keychain-Isolated Secrets**: OpenRouter keys (`openrouter_api_key`), Groq keys (`groq_api_key`), BYOK LLM keys (`byok_api_key`), bot tokens, SMTP app passwords, webhook secrets, and WhatsApp API keys are stored strictly in the OS Keychain via `SecretStore` (`OsKeychainStore` / `keyring` service `ai.helpy.desktop`) and never written to SQLite or application logs.
+4. **Keychain-Isolated Secrets**: Auth session tokens (`helpy_auth_session_token`), license keys (`helpy_license_key`), OpenRouter keys (`openrouter_api_key`), Groq keys (`groq_api_key`), BYOK LLM keys (`byok_api_key`), bot tokens, SMTP app passwords, webhook secrets, and WhatsApp API keys are stored strictly in the OS Keychain via `SecretStore` (`OsKeychainStore` / `keyring` service `ai.helpy.desktop`) and never written to SQLite or application logs.
 5. **Deterministic Idempotent Dispatch**: Every delivery generates a SHA-256 `idempotency_key` over `{meeting_id}:{connector_id}:{payload_hash}`. Re-sending the same payload is safely skipped unless `force` is explicitly enabled, and every connector supports `dry_run` previewing and `rendered_override`.
+
+---
+
+## v0.3 Commercial Studio Capabilities
+
+### Commercial AuthGate & Local-First Account Tiers (`src-tauri/src/auth/mod.rs`, `src/components/AuthGate.tsx`)
+- **Authentication Gate**: Launches on unauthenticated startup with Email/Password, License Key (`HLP-ENT-...`, `HLP-TEAM-...`, `HLP-PRO-...`), and Enterprise SSO Domain sign-in tabs, plus 1-click instant demo personas (**Try as Pro User**, **Try as Team Admin**, **Continue Free (Local)**).
+- **Tier & Role Modeling**: Supports `starter`, `pro`, `team`, and `enterprise` plans alongside `member`, `manager`, and `admin` roles while keeping all credentials isolated in `SecretStore`.
+
+### Full-Screen First-Run Onboarding Studio (`src/components/OnboardingModal.tsx`)
+- Automatically launches immediately after first sign-in whenever `onboarding_completed` is `false` (regardless of whether sample meetings exist).
+- Offers 3 modes: **Interactive Demo Sandbox (No Keys Needed)**, **Cloud Fast Start (OpenRouter Free + Groq Whisper)**, and **100% Private Local (Ollama + Whisper)**.
+
+### Interactive 2-Minute Zero-Key Meeting Simulator (`src-tauri/src/simulator/mod.rs`)
+- Runs realistic `enterprise_sales` (124s) and `product_sprint` (120s) dual-channel (`Me` & `Others`) meetings either via accelerated live replay (~5.5s in desktop runtime) or instant mode, with zero API keys or Ollama required.
+- Automatically seeds a **Local Demo Markdown Vault** (`conn-demo-markdown`) connector if no connectors exist so users can preview or export recaps immediately.
+
+### Commercial Sidebar Shell & Team Admin Console (`src/components/Sidebar.tsx`, `src/components/AdminConsoleView.tsx`)
+- **240px Sidebar Navigation**: Unifies `Meeting`, `Insights` (with open action item badge), `Analytics`, `Admin Console`, and `History & Settings`, alongside primary `Start Meeting` / `Stop Meeting` and `Simulate 2-Min Call` actions and user profile/sign-out controls.
+- **Team Admin Console**: Displays organization Tier 1 Edge Telemetry (`Tier 1 · Edge Metrics Only (No Raw Audio/Transcripts Synced)`), team KPIs, a Per-Rep Conversation Dynamics & Execution Leaderboard combining live Seat 1 metrics with peer benchmarks, keyword tracker hit matrix, and Enterprise Governance Policy status.
 
 ---
 
@@ -31,10 +51,8 @@ Helpy captures dual-channel audio (microphone and system audio) directly on your
 - **Workspace Analytics (`src-tauri/src/analytics/mod.rs`, `src/components/AnalyticsPanel.tsx`)**: Computes total meetings, total call minutes, talk-to-listen ratio, longest monologue duration, action item completion rate, follow-up delivery speed, 14-day call volume trends, and configurable keyword trackers (`pricing`, `competitor`, `timeline`).
 - **Level 1 Privacy-Safe Edge Telemetry (`helpy.edge_telemetry.v1`)**: Exports strictly aggregate, PII-free JSON metrics (no meeting titles, attendee names, notes, transcript quotes, or meeting IDs).
 
-### Modern Desktop UI v2
-- **Dark Mode Default & Light Mode Toggle**: Adaptive `zinc-950` dark theme with indigo/emerald/amber accents and instant Light/Dark/System switching.
-- **2-Step Onboarding Wizard (`OnboardingModal.tsx`)**: Guides new workspaces through choosing Cloud Fast Start vs 100% Private Local and securely stores API keys in the OS Keychain.
-- **Global Command Palette (`CommandPalette.tsx`)**: Press `Cmd+K` (`⌘K` / `Ctrl+K`) anywhere for instant FTS5 meeting search and quick navigation/recording actions.
+### Global Command Palette (`src/components/CommandPalette.tsx`)
+- Press `Cmd+K` (`⌘K` / `Ctrl+K`) anywhere when signed in for instant FTS5 meeting search, recording/simulation triggers, Admin Console / Analytics navigation, Setup Wizard launch, or Sign Out.
 
 ---
 
@@ -97,7 +115,7 @@ This project is verified through the Autonomous Software Factory (ASF) determini
 
 ```bash
 python3 /Users/valentin/Code/autonomous-software-factory/scripts/run_gate.py --root /Users/valentin/Code/Helpy G0
-python3 /Users/valentin/Code/Helpy/scripts/check_ci.py v02_p3
+python3 /Users/valentin/Code/Helpy/scripts/check_ci.py v03_p2
 ```
 
 See [docs/02-architecture-and-verification.md](docs/02-architecture-and-verification.md) for detailed module boundaries and verification criteria.

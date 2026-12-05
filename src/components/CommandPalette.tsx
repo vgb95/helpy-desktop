@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
 import {
   AudioLines,
+  BarChart3,
+  Building2,
   FileText,
   History,
+  LogOut,
   Mic,
+  Play,
   Search,
   Sparkles,
   Square,
@@ -20,8 +24,10 @@ interface CommandPaletteProps {
   onSelectMeeting: (meetingId: string) => void;
   onNavigateTab: (tab: ViewTab) => void;
   onToggleRecording: () => void;
+  onSimulateMeeting: () => void;
   onOpenOnboarding: () => void;
   onRunAudioTest: () => void;
+  onSignOut: () => void;
 }
 
 export function CommandPalette({
@@ -32,8 +38,10 @@ export function CommandPalette({
   onSelectMeeting,
   onNavigateTab,
   onToggleRecording,
+  onSimulateMeeting,
   onOpenOnboarding,
   onRunAudioTest,
+  onSignOut,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<MeetingSearchResult[]>([]);
@@ -96,6 +104,15 @@ export function CommandPalette({
       },
     },
     {
+      id: "simulate-meeting",
+      label: "Simulate 2-Minute Meeting",
+      icon: Play,
+      onRun: () => {
+        onSimulateMeeting();
+        onClose();
+      },
+    },
+    {
       id: "open-onboarding",
       label: "Open Setup Wizard",
       icon: Wand2,
@@ -123,6 +140,24 @@ export function CommandPalette({
       },
     },
     {
+      id: "go-analytics",
+      label: "Open Analytics Dashboard",
+      icon: BarChart3,
+      onRun: () => {
+        onNavigateTab("analytics");
+        onClose();
+      },
+    },
+    {
+      id: "go-admin",
+      label: "Open Team Admin Console",
+      icon: Building2,
+      onRun: () => {
+        onNavigateTab("admin");
+        onClose();
+      },
+    },
+    {
       id: "go-history",
       label: "Go to History & Settings",
       icon: History,
@@ -138,6 +173,15 @@ export function CommandPalette({
       onRun: () => {
         onRunAudioTest();
         onNavigateTab("history");
+        onClose();
+      },
+    },
+    {
+      id: "sign-out",
+      label: "Sign Out",
+      icon: LogOut,
+      onRun: () => {
+        onSignOut();
         onClose();
       },
     },

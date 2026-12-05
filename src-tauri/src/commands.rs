@@ -2326,4 +2326,76 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn v03_p2_team_admin_overview_and_simulation_ipc_pipeline() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v03_p2_flow.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+        let active_recording: Arc<Mutex<Option<ActiveRecordingHandle>>> =
+            Arc::new(Mutex::new(None));
+        let active_simulation = Arc::new(AtomicBool::new(false));
+
+        // 1. Sign in via demo_admin
+        let session = sign_in_sync(
+            &repo,
+            &secrets,
+            &SignInRequest {
+                mode: "demo_admin".to_string(),
+                email: None,
+                password: None,
+                license_key: None,
+                sso_domain: None,
+                display_name: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(session.role, crate::auth::AccountRole::Admin);
+
+        // 2. Run simulated product_sprint meeting (>= 120s) -> auto-seeds conn-demo-markdown
+        let detail = run_simulated_meeting_sync(
+            &repo,
+            &db_path,
+            &active_recording,
+            &active_simulation,
+            None,
+            Some("product_sprint"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(detail.meeting.status, MeetingStatus::ReadyForReview);
+        let duration_secs = detail.meeting.ended_at.unwrap() - detail.meeting.started_at;
+        assert!(duration_secs >= 120);
+        assert!(detail.segments.iter().any(|s| s.speaker == crate::domain::Speaker::Me));
+        assert!(detail.segments.iter().any(|s| s.speaker == crate::domain::Speaker::Others));
+
+        // 3. Get Team Admin overview -> Seat 1 reflects the simulated 2-minute call
+        let trackers = default_team_tracker_keywords();
+        let overview = get_team_admin_overview_sync(&repo, &trackers).unwrap();
+        assert_eq!(overview.organization, "Acme Corp");
+        assert!(overview.privacy_tier.contains("Tier 1"));
+        assert!(overview.team_total_meetings >= 1);
+        let seat_1 = overview.members.iter().find(|m| m.is_current_user).unwrap();
+        assert_eq!(seat_1.total_meetings, 1);
+        assert!(seat_1.total_call_minutes >= 2.0);
+
+        // 4. Dry-run dispatch against auto-seeded conn-demo-markdown
+        let receipt = dispatch_meeting_sync(
+            &repo,
+            &secrets,
+            None,
+            &detail.meeting.id,
+            "conn-demo-markdown",
+            None,
+            true,
+            false,
+        )
+        .unwrap();
+        assert!(receipt.dry_run);
+        assert!(receipt
+            .preview_body
+            .contains("Helpy v0.3 Commercial Release Sprint Sync"));
+    }
 }

@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ShieldCheck } from "lucide-react";
 import { getHelpyClient, type HelpyClient } from "./api";
 import { ActiveMeetingView } from "./components/ActiveMeetingView";
+import { AdminConsoleView } from "./components/AdminConsoleView";
+import { AnalyticsPanel } from "./components/AnalyticsPanel";
+import { AuthGate } from "./components/AuthGate";
 import { CommandPalette } from "./components/CommandPalette";
 import { HistorySettingsView } from "./components/HistorySettingsView";
 import { MenuHeader } from "./components/MenuHeader";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { PostMeetingView } from "./components/PostMeetingView";
+import { Sidebar } from "./components/Sidebar";
 import type {
   AppSettings,
   AudioLevels,
+  AuthSession,
   CalendarEvent,
   Connector,
   DetectedCallEvent,
@@ -19,6 +25,9 @@ import type {
   MeetingStatus,
   ModelPreset,
   PreMeetingBrief,
+  SignInRequest,
+  SimulationScenario,
+  TeamAdminOverview,
   ViewTab,
   WorkspaceAnalytics,
 } from "./types";
@@ -62,6 +71,11 @@ export function App({ client: injectedClient }: AppProps) {
     [injectedClient]
   );
 
+  const [isHydrating, setIsHydrating] = useState(true);
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
   const [activeTab, setActiveTab] = useState<ViewTab>("meeting");
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [activeDetail, setActiveDetail] = useState<MeetingDetail | null>(null);
@@ -72,6 +86,9 @@ export function App({ client: injectedClient }: AppProps) {
     system_rms: 0,
   });
   const [isRecording, setIsRecording] = useState(false);
+  const [isSimulating, setIsSimulating] = useState(false);
+  const [selectedScenario, setSelectedScenario] =
+    useState<SimulationScenario>("enterprise_sales");
   const [isBusy, setIsBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
@@ -84,11 +101,22 @@ export function App({ client: injectedClient }: AppProps) {
   const [analytics, setAnalytics] = useState<WorkspaceAnalytics | null>(null);
   const [trackerInput, setTrackerInput] = useState("pricing, competitor, timeline");
 
+  const [teamOverview, setTeamOverview] = useState<TeamAdminOverview | null>(null);
+  const [teamOverviewLoading, setTeamOverviewLoading] = useState(false);
+  const [adminTrackerInput, setAdminTrackerInput] = useState(
+    "pricing, competitor, timeline, security, keychain, OpenRouter"
+  );
+
   const activeMeetingIdRef = useRef<string | null>(null);
   activeMeetingIdRef.current = activeDetail?.meeting.id ?? null;
 
+  const simulatingMeetingIdRef = useRef<string | null>(null);
+
   const trackerKeywordsRef = useRef<string[]>(parseTrackerKeywords(trackerInput));
   trackerKeywordsRef.current = parseTrackerKeywords(trackerInput);
+
+  const adminKeywordsRef = useRef<string[]>(parseTrackerKeywords(adminTrackerInput));
+  adminKeywordsRef.current = parseTrackerKeywords(adminTrackerInput);
 
   const refreshAnalytics = useCallback(
     async (keywords: string[] = trackerKeywordsRef.current) => {
@@ -97,6 +125,21 @@ export function App({ client: injectedClient }: AppProps) {
         setAnalytics(data);
       } catch {
         // Ignore non-fatal analytics refresh errors
+      }
+    },
+    [client]
+  );
+
+  const refreshTeamOverview = useCallback(
+    async (keywords: string[] = adminKeywordsRef.current) => {
+      setTeamOverviewLoading(true);
+      try {
+        const data = await client.getTeamAdminOverview(keywords);
+        setTeamOverview(data);
+      } catch {
+        // Ignore non-fatal overview refresh errors
+      } finally {
+        setTeamOverviewLoading(false);
       }
     },
     [client]
@@ -127,12 +170,14 @@ export function App({ client: injectedClient }: AppProps) {
     setSettings(snap.settings);
     setAudioLevels(snap.audio_levels);
     setIsRecording(snap.is_recording);
+    setAuthSession(snap.auth_session ?? null);
     if (snap.is_recording) {
       setActiveTab("meeting");
     }
-    if (!snap.settings.onboarding_completed && snap.meetings.length === 0) {
+    if (snap.auth_session && !snap.settings.onboarding_completed) {
       setOnboardingOpen(true);
     }
+    return snap;
   }, [client]);
 
   useEffect(() => {
@@ -141,22 +186,25 @@ export function App({ client: injectedClient }: AppProps) {
 
     void (async () => {
       try {
-        await refreshSnapshot();
+        const snap = await refreshSnapshot();
         if (!active) {
           return;
         }
-        void client.getModelPresets().then((list) => {
-          if (active) {
-            setPresets(list);
-          }
-        });
-        void refreshCalendarBrief();
-        void refreshAnalytics();
-        void client.checkActiveCall().then((evt) => {
-          if (active && evt) {
-            setDetectedCall(evt);
-          }
-        });
+        if (snap.auth_session) {
+          void client.getModelPresets().then((list) => {
+            if (active) {
+              setPresets(list);
+            }
+          });
+          void refreshCalendarBrief();
+          void refreshAnalytics();
+          void refreshTeamOverview();
+          void client.checkActiveCall().then((evt) => {
+            if (active && evt) {
+              setDetectedCall(evt);
+            }
+          });
+        }
 
         unlisteners.push(
           await client.onMeetingStateChanged((meeting) => {
@@ -166,7 +214,29 @@ export function App({ client: injectedClient }: AppProps) {
                 ? prev.map((m) => (m.id === meeting.id ? meeting : m))
                 : [meeting, ...prev];
             });
-            setIsRecording(meeting.status === "RECORDING");
+            if (simulatingMeetingIdRef.current !== meeting.id) {
+              setIsRecording(meeting.status === "RECORDING");
+            }
+
+            if (
+              simulatingMeetingIdRef.current === meeting.id &&
+              (meeting.status === "READY_FOR_REVIEW" || meeting.status === "FAILED")
+            ) {
+              simulatingMeetingIdRef.current = null;
+              setIsSimulating(false);
+              void refreshSnapshot().then(() => {
+                void client.getMeetingDetail(meeting.id).then((detail) => {
+                  setActiveDetail(detail);
+                });
+                void refreshAnalytics();
+                void refreshTeamOverview();
+              });
+              if (meeting.status === "READY_FOR_REVIEW") {
+                setActiveTab("insights");
+              }
+              return;
+            }
+
             if (activeMeetingIdRef.current === meeting.id || !activeMeetingIdRef.current) {
               void client.getMeetingDetail(meeting.id).then((detail) => {
                 setActiveDetail(detail);
@@ -215,6 +285,10 @@ export function App({ client: injectedClient }: AppProps) {
         if (active) {
           setErrorBanner(err instanceof Error ? err.message : String(err));
         }
+      } finally {
+        if (active) {
+          setIsHydrating(false);
+        }
       }
     })();
 
@@ -222,11 +296,14 @@ export function App({ client: injectedClient }: AppProps) {
       active = false;
       unlisteners.forEach((fn) => fn());
     };
-  }, [client, refreshAnalytics, refreshCalendarBrief, refreshSnapshot]);
+  }, [client, refreshAnalytics, refreshCalendarBrief, refreshSnapshot, refreshTeamOverview]);
 
   // Global Cmd+K / Ctrl+K shortcut for Command Palette
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!authSession) {
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCommandPaletteOpen((prev) => !prev);
@@ -234,7 +311,7 @@ export function App({ client: injectedClient }: AppProps) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [authSession]);
 
   const isDarkTheme = useMemo(() => {
     if (settings.theme === "light") {
@@ -255,6 +332,47 @@ export function App({ client: injectedClient }: AppProps) {
     }
   }, [isDarkTheme]);
 
+  const handleSignIn = async (request: SignInRequest) => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const session = await client.signIn(request);
+      setAuthSession(session);
+      const snap = await refreshSnapshot();
+      setAuthSession(snap.auth_session ?? session);
+      const presetList = await client.getModelPresets();
+      setPresets(presetList);
+      await Promise.all([
+        refreshCalendarBrief(),
+        refreshAnalytics(),
+        refreshTeamOverview(),
+      ]);
+      const evt = await client.checkActiveCall();
+      if (evt) {
+        setDetectedCall(evt);
+      }
+      if (!snap.settings.onboarding_completed) {
+        setOnboardingOpen(true);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setAuthError(msg);
+      throw err;
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setErrorBanner(null);
+    await client.signOut();
+    setAuthSession(null);
+    setOnboardingOpen(false);
+    setCommandPaletteOpen(false);
+    setTeamOverview(null);
+    setActiveTab("meeting");
+  };
+
   const handleStartMeeting = async (title?: string | null) => {
     setErrorBanner(null);
     setIsBusy(true);
@@ -267,6 +385,7 @@ export function App({ client: injectedClient }: AppProps) {
       const list = await client.listMeetings();
       setMeetings(list);
       void refreshAnalytics();
+      void refreshTeamOverview();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -285,11 +404,44 @@ export function App({ client: injectedClient }: AppProps) {
       const list = await client.listMeetings();
       setMeetings(list);
       void refreshAnalytics();
+      void refreshTeamOverview();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
       await refreshSnapshot();
     } finally {
       setIsBusy(false);
+    }
+  };
+
+  const handleSimulateMeeting = async (
+    scenario: SimulationScenario = selectedScenario,
+    instant = false
+  ) => {
+    setErrorBanner(null);
+    setIsSimulating(true);
+    try {
+      const detail = await client.runSimulatedMeeting(scenario, instant);
+      setActiveDetail(detail);
+      setDetectedCall(null);
+
+      if (detail.meeting.status === "READY_FOR_REVIEW") {
+        simulatingMeetingIdRef.current = null;
+        setIsSimulating(false);
+        await refreshSnapshot();
+        setActiveDetail(detail);
+        setActiveTab("insights");
+        void refreshAnalytics();
+        void refreshTeamOverview();
+      } else {
+        simulatingMeetingIdRef.current = detail.meeting.id;
+        setActiveTab("meeting");
+        const list = await client.listMeetings();
+        setMeetings(list);
+      }
+    } catch (err) {
+      simulatingMeetingIdRef.current = null;
+      setIsSimulating(false);
+      setErrorBanner(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -301,6 +453,7 @@ export function App({ client: injectedClient }: AppProps) {
       setActiveDetail(detail);
       setMeetings(await client.listMeetings());
       void refreshAnalytics();
+      void refreshTeamOverview();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -335,6 +488,7 @@ export function App({ client: injectedClient }: AppProps) {
     setActiveDetail(detail);
     setMeetings(await client.listMeetings());
     void refreshAnalytics();
+    void refreshTeamOverview();
   };
 
   const handleDispatchMeeting = async (params: {
@@ -350,6 +504,7 @@ export function App({ client: injectedClient }: AppProps) {
       setActiveDetail(detail);
       setMeetings(await client.listMeetings());
       void refreshAnalytics();
+      void refreshTeamOverview();
     }
     return receipt;
   };
@@ -378,117 +533,215 @@ export function App({ client: injectedClient }: AppProps) {
     await client.dismissDetectedCall(appName);
   };
 
+  const openActionItemsCount = useMemo(() => {
+    if (!activeDetail?.meeting.insights_json) {
+      return 0;
+    }
+    try {
+      const parsed = JSON.parse(activeDetail.meeting.insights_json) as MeetingInsights;
+      return parsed.action_items.filter((_, idx) => !activeDetail.action_checks[idx]).length;
+    } catch {
+      return 0;
+    }
+  }, [activeDetail?.meeting.insights_json, activeDetail?.action_checks]);
+
   const currentStatus: MeetingStatus = activeDetail?.meeting.status ?? "IDLE";
+
+  if (isHydrating) {
+    return (
+      <div
+        className={`${isDarkTheme ? "dark" : ""} helpy-workspace-glow flex min-h-screen items-center justify-center bg-stone-50 text-stone-900 dark:bg-zinc-950 dark:text-zinc-100`}
+      >
+        <div role="status" className="flex flex-col items-center gap-3 text-center">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-lg shadow-indigo-600/25">
+            <ShieldCheck className="h-6 w-6 animate-pulse" aria-hidden="true" />
+          </div>
+          <p className="text-sm font-semibold">Starting Helpy Studio...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authSession) {
+    return (
+      <div className={isDarkTheme ? "dark" : ""}>
+        <AuthGate
+          isBusy={authBusy}
+          errorMessage={authError}
+          onSignIn={handleSignIn}
+        />
+      </div>
+    );
+  }
 
   return (
     <div
-      className={`${isDarkTheme ? "dark" : ""} min-h-screen bg-stone-50 text-stone-900 dark:bg-zinc-950 dark:text-zinc-100`}
+      className={`${isDarkTheme ? "dark" : ""} helpy-workspace-glow min-h-screen bg-stone-50 text-stone-900 dark:bg-zinc-950 dark:text-zinc-100`}
     >
-      <MenuHeader
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        status={currentStatus}
-        isRecording={isRecording}
-        isBusy={isBusy}
-        executionMode={settings.execution_mode}
-        theme={settings.theme}
-        detectedCall={detectedCall}
-        onStartMeeting={(title) => void handleStartMeeting(title)}
-        onStopMeeting={() => void handleStopMeeting()}
-        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-        onToggleTheme={handleToggleTheme}
-        onDismissDetectedCall={(appName) => void handleDismissDetectedCall(appName)}
-      />
+      <div className="flex min-h-screen flex-col md:flex-row">
+        <Sidebar
+          activeTab={activeTab}
+          onSelectTab={(tab) => {
+            setActiveTab(tab);
+            if (tab === "admin") {
+              void refreshTeamOverview();
+            } else if (tab === "analytics") {
+              void refreshAnalytics();
+            }
+          }}
+          authSession={authSession}
+          status={currentStatus}
+          isRecording={isRecording}
+          isSimulating={isSimulating}
+          isBusy={isBusy}
+          executionMode={settings.execution_mode}
+          openActionItemsCount={openActionItemsCount}
+          onStartMeeting={(title) => void handleStartMeeting(title)}
+          onStopMeeting={() => void handleStopMeeting()}
+          onSimulateMeeting={() => void handleSimulateMeeting(selectedScenario, false)}
+          onOpenOnboarding={() => setOnboardingOpen(true)}
+          onSignOut={() => void handleSignOut()}
+        />
 
-      <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
-        {errorBanner && (
-          <div
-            role="alert"
-            className="mb-4 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-200"
-          >
-            <span>{errorBanner}</span>
-            <button
-              type="button"
-              onClick={() => setErrorBanner(null)}
-              className="font-semibold underline"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-
-        {activeTab === "meeting" && (
-          <ActiveMeetingView
-            meeting={activeDetail?.meeting ?? null}
-            segments={activeDetail?.segments ?? []}
-            audioLevels={audioLevels}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <MenuHeader
+            activeTab={activeTab}
+            status={currentStatus}
             isRecording={isRecording}
-            settings={settings}
-            upcomingEvent={upcomingEvent}
-            preMeetingBrief={preMeetingBrief}
-            onUpdateManualNotes={handleUpdateManualNotes}
+            isSimulating={isSimulating}
+            isBusy={isBusy}
+            theme={settings.theme}
+            detectedCall={detectedCall}
             onStartMeeting={(title) => void handleStartMeeting(title)}
+            onSimulateMeeting={() => void handleSimulateMeeting(selectedScenario, false)}
+            onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+            onToggleTheme={handleToggleTheme}
+            onDismissDetectedCall={(appName) => void handleDismissDetectedCall(appName)}
           />
-        )}
 
-        {activeTab === "insights" && (
-          <PostMeetingView
-            meeting={activeDetail?.meeting ?? null}
-            segments={activeDetail?.segments ?? []}
-            actionChecks={activeDetail?.action_checks ?? []}
-            dispatchLogs={activeDetail?.dispatch_logs ?? []}
-            connectors={connectors}
-            onRetryMeeting={handleRetryMeeting}
-            onUpdateInsights={handleUpdateInsights}
-            onDispatchMeeting={handleDispatchMeeting}
-          />
-        )}
+          <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
+            {errorBanner && (
+              <div
+                role="alert"
+                className="mb-4 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-200"
+              >
+                <span>{errorBanner}</span>
+                <button
+                  type="button"
+                  onClick={() => setErrorBanner(null)}
+                  className="font-semibold underline"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
 
-        {activeTab === "history" && (
-          <HistorySettingsView
-            meetings={meetings}
-            connectors={connectors}
-            settings={settings}
-            presets={presets}
-            analytics={analytics}
-            trackerInput={trackerInput}
-            onChangeTrackerInput={setTrackerInput}
-            onApplyTrackers={() =>
-              void refreshAnalytics(parseTrackerKeywords(trackerInput))
-            }
-            onExportTelemetry={() =>
-              client.exportTelemetrySummary(parseTrackerKeywords(trackerInput))
-            }
-            onSelectMeeting={(id) => void handleSelectMeeting(id)}
-            onSearchMeetings={(q) => client.searchMeetings(q)}
-            onSaveSettings={handleSaveSettings}
-            onSaveSecret={(k, v) => client.saveSecret(k, v)}
-            onSaveConnector={async (c) => {
-              const saved = await client.saveConnector(c);
-              setConnectors((prev) => {
-                const exists = prev.some((item) => item.id === saved.id);
-                return exists
-                  ? prev.map((item) => (item.id === saved.id ? saved : item))
-                  : [...prev, saved];
-              });
-            }}
-            onDeleteConnector={async (id) => {
-              await client.deleteConnector(id);
-              setConnectors((prev) => prev.filter((item) => item.id !== id));
-            }}
-            onTestConnector={async (id) => {
-              const receipt = await client.testConnector(
-                id,
-                activeDetail?.meeting.id ?? null
-              );
-              return receipt.summary;
-            }}
-            onTestAudio={() => client.testAudioCapture()}
-            onTestLlm={() => client.testLlmConnection()}
-            onOpenOnboarding={() => setOnboardingOpen(true)}
-          />
-        )}
-      </main>
+            {activeTab === "meeting" && (
+              <ActiveMeetingView
+                meeting={activeDetail?.meeting ?? null}
+                segments={activeDetail?.segments ?? []}
+                audioLevels={audioLevels}
+                isRecording={isRecording}
+                isSimulating={isSimulating}
+                selectedScenario={selectedScenario}
+                settings={settings}
+                upcomingEvent={upcomingEvent}
+                preMeetingBrief={preMeetingBrief}
+                onChangeScenario={setSelectedScenario}
+                onUpdateManualNotes={handleUpdateManualNotes}
+                onStartMeeting={(title) => void handleStartMeeting(title)}
+                onSimulateMeeting={(scenario) => void handleSimulateMeeting(scenario, false)}
+              />
+            )}
+
+            {activeTab === "insights" && (
+              <PostMeetingView
+                meeting={activeDetail?.meeting ?? null}
+                segments={activeDetail?.segments ?? []}
+                actionChecks={activeDetail?.action_checks ?? []}
+                dispatchLogs={activeDetail?.dispatch_logs ?? []}
+                connectors={connectors}
+                onRetryMeeting={handleRetryMeeting}
+                onUpdateInsights={handleUpdateInsights}
+                onDispatchMeeting={handleDispatchMeeting}
+              />
+            )}
+
+            {activeTab === "analytics" && (
+              <AnalyticsPanel
+                analytics={analytics}
+                trackerInput={trackerInput}
+                onChangeTrackerInput={setTrackerInput}
+                onApplyTrackers={() =>
+                  void refreshAnalytics(parseTrackerKeywords(trackerInput))
+                }
+                onExportTelemetry={() =>
+                  client.exportTelemetrySummary(parseTrackerKeywords(trackerInput))
+                }
+              />
+            )}
+
+            {activeTab === "admin" && (
+              <AdminConsoleView
+                authSession={authSession}
+                overview={teamOverview}
+                trackerInput={adminTrackerInput}
+                isLoading={teamOverviewLoading}
+                onChangeTrackerInput={setAdminTrackerInput}
+                onRefreshOverview={() =>
+                  void refreshTeamOverview(parseTrackerKeywords(adminTrackerInput))
+                }
+                onSwitchToAdmin={() => handleSignIn({ mode: "demo_admin" })}
+              />
+            )}
+
+            {activeTab === "history" && (
+              <HistorySettingsView
+                meetings={meetings}
+                connectors={connectors}
+                settings={settings}
+                presets={presets}
+                analytics={analytics}
+                trackerInput={trackerInput}
+                onChangeTrackerInput={setTrackerInput}
+                onApplyTrackers={() =>
+                  void refreshAnalytics(parseTrackerKeywords(trackerInput))
+                }
+                onExportTelemetry={() =>
+                  client.exportTelemetrySummary(parseTrackerKeywords(trackerInput))
+                }
+                onSelectMeeting={(id) => void handleSelectMeeting(id)}
+                onSearchMeetings={(q) => client.searchMeetings(q)}
+                onSaveSettings={handleSaveSettings}
+                onSaveSecret={(k, v) => client.saveSecret(k, v)}
+                onSaveConnector={async (c) => {
+                  const saved = await client.saveConnector(c);
+                  setConnectors((prev) => {
+                    const exists = prev.some((item) => item.id === saved.id);
+                    return exists
+                      ? prev.map((item) => (item.id === saved.id ? saved : item))
+                      : [...prev, saved];
+                  });
+                }}
+                onDeleteConnector={async (id) => {
+                  await client.deleteConnector(id);
+                  setConnectors((prev) => prev.filter((item) => item.id !== id));
+                }}
+                onTestConnector={async (id) => {
+                  const receipt = await client.testConnector(
+                    id,
+                    activeDetail?.meeting.id ?? null
+                  );
+                  return receipt.summary;
+                }}
+                onTestAudio={() => client.testAudioCapture()}
+                onTestLlm={() => client.testLlmConnection()}
+                onOpenOnboarding={() => setOnboardingOpen(true)}
+              />
+            )}
+          </main>
+        </div>
+      </div>
 
       <OnboardingModal
         isOpen={onboardingOpen}
@@ -497,6 +750,7 @@ export function App({ client: injectedClient }: AppProps) {
         onClose={() => setOnboardingOpen(false)}
         onSaveSettings={handleSaveSettings}
         onSaveSecret={(k, v) => client.saveSecret(k, v)}
+        onRunDemoCall={() => handleSimulateMeeting(selectedScenario, true)}
       />
 
       <CommandPalette
@@ -505,7 +759,14 @@ export function App({ client: injectedClient }: AppProps) {
         onClose={() => setCommandPaletteOpen(false)}
         onSearchMeetings={(q) => client.searchMeetings(q)}
         onSelectMeeting={(id) => void handleSelectMeeting(id)}
-        onNavigateTab={setActiveTab}
+        onNavigateTab={(tab) => {
+          setActiveTab(tab);
+          if (tab === "admin") {
+            void refreshTeamOverview();
+          } else if (tab === "analytics") {
+            void refreshAnalytics();
+          }
+        }}
         onToggleRecording={() => {
           if (isRecording) {
             void handleStopMeeting();
@@ -513,8 +774,10 @@ export function App({ client: injectedClient }: AppProps) {
             void handleStartMeeting(null);
           }
         }}
+        onSimulateMeeting={() => void handleSimulateMeeting(selectedScenario, false)}
         onOpenOnboarding={() => setOnboardingOpen(true)}
         onRunAudioTest={() => void client.testAudioCapture()}
+        onSignOut={() => void handleSignOut()}
       />
     </div>
   );

@@ -222,6 +222,63 @@ export interface AppSettings {
   custom_vocabulary: string | null;
 }
 
+export type AccountPlan = "starter" | "pro" | "team" | "enterprise";
+export type AccountRole = "member" | "manager" | "admin";
+
+export interface AuthSession {
+  user_id: string;
+  email: string;
+  display_name: string;
+  organization: string;
+  plan: AccountPlan;
+  role: AccountRole;
+  auth_method: string;
+  signed_in_at: number;
+  session_secret_key: string;
+}
+
+export interface SignInRequest {
+  mode: string;
+  email?: string | null;
+  password?: string | null;
+  license_key?: string | null;
+  sso_domain?: string | null;
+  display_name?: string | null;
+}
+
+export type SimulationScenario = "enterprise_sales" | "product_sprint";
+
+export interface TrackerKeywordCount {
+  keyword: string;
+  match_count: number;
+}
+
+export interface TeamMemberTelemetry {
+  seat_id: string;
+  role_label: string;
+  is_current_user: boolean;
+  total_meetings: number;
+  total_call_minutes: number;
+  avg_talk_to_listen_ratio: number;
+  action_completion_rate: number;
+  avg_speed_to_follow_up_seconds: number | null;
+  total_dispatches_sent: number;
+  tracker_keyword_counts: TrackerKeywordCount[];
+}
+
+export interface TeamAdminOverview {
+  organization: string;
+  plan: AccountPlan;
+  privacy_tier: string;
+  team_total_meetings: number;
+  team_total_call_minutes: number;
+  team_avg_talk_to_listen_ratio: number;
+  team_action_completion_rate: number;
+  team_avg_speed_to_follow_up_seconds: number | null;
+  team_tracker_hits: TrackerKeywordCount[];
+  members: TeamMemberTelemetry[];
+}
+
 export interface AppSnapshot {
   meetings: Meeting[];
   active_meeting: MeetingDetail | null;
@@ -229,6 +286,7 @@ export interface AppSnapshot {
   settings: AppSettings;
   audio_levels: AudioLevels;
   is_recording: boolean;
+  auth_session: AuthSession | null;
 }
 
 export interface DispatchReceipt {
@@ -255,4 +313,4 @@ export interface DispatchUpdatedEvent {
   receipt: DispatchReceipt | null;
 }
 
-export type ViewTab = "meeting" | "insights" | "history";
+export type ViewTab = "meeting" | "insights" | "analytics" | "admin" | "history";

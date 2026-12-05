@@ -14,3 +14,56 @@ body {
   color: #f4f4f5;
   -webkit-font-smoothing: antialiased;
 }
+
+html:not(.dark) body {
+  background-color: #fafaf9;
+  color: #1c1917;
+}
+
+/* Subtle commercial SaaS workspace ambiance */
+.helpy-workspace-glow {
+  background-image:
+    radial-gradient(circle at 12% 0%, rgba(99, 102, 241, 0.12), transparent 42%),
+    radial-gradient(circle at 88% 8%, rgba(16, 185, 129, 0.08), transparent 36%);
+}
+
+html:not(.dark) .helpy-workspace-glow {
+  background-image:
+    radial-gradient(circle at 12% 0%, rgba(99, 102, 241, 0.08), transparent 42%),
+    radial-gradient(circle at 88% 8%, rgba(16, 185, 129, 0.06), transparent 36%);
+}
+
+/* Sleek desktop scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(113, 113, 122, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(113, 113, 122, 0.55);
+}
+
+/* Animated equalizer bars for live dual-channel meeting studio */
+@keyframes helpy-eq {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.helpy-eq-bar {
+  transform-origin: bottom;
+  animation: helpy-eq 0.9s ease-in-out infinite;
+}

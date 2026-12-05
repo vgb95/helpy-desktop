@@ -1,10 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AccountPlan,
+  AccountRole,
   AppSettings,
   AppSnapshot,
   AudioDiagnosticReport,
   AudioLevels,
+  AuthSession,
   CalendarEvent,
   CalendarQueryResponse,
   Connector,
@@ -19,13 +22,26 @@ import type {
   MeetingSearchResult,
   ModelPreset,
   PreMeetingBrief,
+  SignInRequest,
+  SimulationScenario,
+  TeamAdminOverview,
+  TeamMemberTelemetry,
   TrackerHit,
+  TrackerKeywordCount,
   TranscriptSegment,
   WorkspaceAnalytics,
 } from "./types";
 
 export interface HelpyClient {
   getAppSnapshot(): Promise<AppSnapshot>;
+  getAuthSession(): Promise<AuthSession | null>;
+  signIn(request: SignInRequest): Promise<AuthSession>;
+  signOut(): Promise<void>;
+  runSimulatedMeeting(
+    scenario?: SimulationScenario,
+    instant?: boolean
+  ): Promise<MeetingDetail>;
+  getTeamAdminOverview(trackerKeywords?: string[]): Promise<TeamAdminOverview>;
   startMeeting(title?: string | null, useFixtureAudio?: boolean): Promise<MeetingDetail>;
   stopMeeting(meetingId?: string | null): Promise<MeetingDetail>;
   retryMeeting(meetingId: string): Promise<MeetingDetail>;
@@ -76,6 +92,34 @@ export function isTauriRuntime(): boolean {
 class TauriHelpyClient implements HelpyClient {
   getAppSnapshot(): Promise<AppSnapshot> {
     return invoke<AppSnapshot>("get_app_snapshot");
+  }
+
+  getAuthSession(): Promise<AuthSession | null> {
+    return invoke<AuthSession | null>("get_auth_session");
+  }
+
+  signIn(request: SignInRequest): Promise<AuthSession> {
+    return invoke<AuthSession>("sign_in", { request });
+  }
+
+  signOut(): Promise<void> {
+    return invoke<void>("sign_out");
+  }
+
+  runSimulatedMeeting(
+    scenario?: SimulationScenario,
+    instant?: boolean
+  ): Promise<MeetingDetail> {
+    return invoke<MeetingDetail>("run_simulated_meeting", {
+      scenario: scenario ?? null,
+      instant: instant ?? false,
+    });
+  }
+
+  getTeamAdminOverview(trackerKeywords?: string[]): Promise<TeamAdminOverview> {
+    return invoke<TeamAdminOverview>("get_team_admin_overview", {
+      trackerKeywords: trackerKeywords ?? null,
+    });
   }
 
   startMeeting(title?: string | null, useFixtureAudio?: boolean): Promise<MeetingDetail> {
@@ -315,8 +359,272 @@ const DEFAULT_MODEL_PRESETS: ModelPreset[] = [
   },
 ];
 
-export function createInMemoryHelpyClient(): HelpyClient {
+const SIMULATED_SCENARIOS: Record<
+  SimulationScenario,
+  {
+    title: string;
+    durationSeconds: number;
+    turns: Array<{ speaker: "me" | "others"; start_ms: number; end_ms: number; text: string }>;
+    insights: MeetingInsights;
+  }
+> = {
+  enterprise_sales: {
+    title: "Acme Corp Enterprise Pilot & Security Review",
+    durationSeconds: 124,
+    turns: [
+      {
+        speaker: "me",
+        start_ms: 0,
+        end_ms: 9500,
+        text: "Thanks for joining today. Let us walk through Acme Corp's rollout timeline and enterprise pricing tier.",
+      },
+      {
+        speaker: "others",
+        start_ms: 10200,
+        end_ms: 21000,
+        text: "Appreciate it. Our security team is comparing your local-first architecture against a legacy cloud competitor.",
+      },
+      {
+        speaker: "me",
+        start_ms: 22000,
+        end_ms: 33500,
+        text: "Unlike that competitor, Helpy keeps raw audio and transcripts on-device and stores API tokens only in the OS keychain.",
+      },
+      {
+        speaker: "others",
+        start_ms: 34200,
+        end_ms: 45000,
+        text: "Keeping credentials in the OS keychain helps our security review. What about LLM routing when we want zero local GPU load?",
+      },
+      {
+        speaker: "me",
+        start_ms: 46000,
+        end_ms: 57500,
+        text: "You can switch from local Ollama to OpenRouter free or enterprise endpoints in one click with strict JSON schema validation.",
+      },
+      {
+        speaker: "others",
+        start_ms: 58300,
+        end_ms: 69500,
+        text: "Good. On pricing, how many seats are included in the Team and Enterprise plans for our 40-person revenue team?",
+      },
+      {
+        speaker: "me",
+        start_ms: 70200,
+        end_ms: 81500,
+        text: "Team covers up to 25 seats with shared trackers, while Enterprise includes unlimited seats, SSO, and Level 1 edge telemetry.",
+      },
+      {
+        speaker: "others",
+        start_ms: 82300,
+        end_ms: 93000,
+        text: "Edge telemetry without syncing raw audio is a clear differentiator over our current competitor.",
+      },
+      {
+        speaker: "me",
+        start_ms: 93800,
+        end_ms: 104000,
+        text: "We also export structured recaps directly to Markdown vaults, Teams, or webhooks with idempotent delivery.",
+      },
+      {
+        speaker: "others",
+        start_ms: 104800,
+        end_ms: 113000,
+        text: "Our target timeline is a pilot launch next Tuesday if security sign-off lands by Friday.",
+      },
+      {
+        speaker: "me",
+        start_ms: 113600,
+        end_ms: 119500,
+        text: "I will send the updated pricing sheet, security architecture packet, and keychain audit note today.",
+      },
+      {
+        speaker: "others",
+        start_ms: 120000,
+        end_ms: 124000,
+        text: "Sounds great. Let us reconvene Monday morning to lock the pilot seats.",
+      },
+    ],
+    insights: {
+      title: "Acme Corp Enterprise Pilot & Security Review",
+      language: "en",
+      executive_summary:
+        "Aligned with Acme Corp on a 40-seat Enterprise pilot starting Tuesday. Confirmed local-first privacy, OS keychain credential isolation, OpenRouter model switching, and Tier 1 Edge Telemetry ahead of Friday security sign-off.",
+      key_decisions: [
+        "Evaluate 40-seat Enterprise tier with SSO and Level 1 Edge Telemetry",
+        "Keep all raw audio and transcripts local while storing API tokens exclusively in the OS keychain",
+        "Target Tuesday pilot kickoff pending Friday security sign-off",
+      ],
+      action_items: [
+        {
+          task: "Send Enterprise pricing breakdown and security architecture packet",
+          owner: "me",
+          due_hint: "Today",
+          priority: "high",
+        },
+        {
+          task: "Share OS keychain audit summary for compliance review",
+          owner: "me",
+          due_hint: "Thursday",
+          priority: "high",
+        },
+        {
+          task: "Confirm pilot seat list and complete security sign-off",
+          owner: "other",
+          due_hint: "Friday",
+          priority: "medium",
+        },
+      ],
+      follow_up_suggestions: [
+        {
+          type: "email_draft",
+          title: "Pilot pricing & security follow-up",
+          suggested_content:
+            "Hi team, attached is our Enterprise pricing breakdown, security architecture overview, and OS keychain credential audit note ahead of Friday's review.",
+        },
+        {
+          type: "risk_alert",
+          title: "Friday security sign-off gate",
+          suggested_content:
+            "Tuesday pilot launch depends on completing security sign-off by Friday afternoon.",
+        },
+      ],
+      open_questions: [
+        "Does Acme Corp prefer local Ollama inference or OpenRouter enterprise endpoints for the pilot?",
+      ],
+    },
+  },
+  product_sprint: {
+    title: "Helpy v0.3 Commercial Release Sprint Sync",
+    durationSeconds: 120,
+    turns: [
+      {
+        speaker: "me",
+        start_ms: 0,
+        end_ms: 10000,
+        text: "Welcome to our v0.3 sprint sync. Let us review the release timeline, security checks, and OpenRouter preset reliability.",
+      },
+      {
+        speaker: "others",
+        start_ms: 11000,
+        end_ms: 22500,
+        text: "Audio capture and Whisper.cpp diarization are green. We also verified that keychain secret storage never writes tokens to SQLite.",
+      },
+      {
+        speaker: "me",
+        start_ms: 23500,
+        end_ms: 35000,
+        text: "Awesome. How is the Team Admin Edge Telemetry dashboard looking compared to our nearest competitor?",
+      },
+      {
+        speaker: "others",
+        start_ms: 36000,
+        end_ms: 48000,
+        text: "Our local-first design computes talk-to-listen ratio and pricing tracker hits locally, so zero raw transcripts leave the laptop.",
+      },
+      {
+        speaker: "me",
+        start_ms: 49000,
+        end_ms: 61000,
+        text: "Let us make sure dry-run connector previews work out of the box with a seeded local Markdown vault.",
+      },
+      {
+        speaker: "others",
+        start_ms: 62000,
+        end_ms: 74500,
+        text: "Done. Users can test OpenRouter or Ollama insights and dispatch a full Markdown recap immediately.",
+      },
+      {
+        speaker: "me",
+        start_ms: 75500,
+        end_ms: 88000,
+        text: "What is our biggest timeline risk before Friday's beta milestone?",
+      },
+      {
+        speaker: "others",
+        start_ms: 89000,
+        end_ms: 101000,
+        text: "Only packaging notarization and confirming pricing tier badges in the account modal.",
+      },
+      {
+        speaker: "me",
+        start_ms: 102000,
+        end_ms: 111500,
+        text: "I will take the pricing badge polish and security checklist verification today.",
+      },
+      {
+        speaker: "others",
+        start_ms: 112200,
+        end_ms: 120000,
+        text: "Great, I will finish the release notes and schedule Monday's sprint retro.",
+      },
+    ],
+    insights: {
+      title: "Helpy v0.3 Commercial Release Sprint Sync",
+      language: "en",
+      executive_summary:
+        "Reviewed Helpy v0.3 release readiness across dual-channel diarization, OS keychain token isolation, OpenRouter preset fallback, and PII-free Team Admin Edge Telemetry ahead of Friday's beta milestone.",
+      key_decisions: [
+        "Auto-seed a local Demo Markdown Vault connector when no connectors exist",
+        "Enforce Tier 1 Edge Telemetry aggregation with zero raw transcripts synced",
+      ],
+      action_items: [
+        {
+          task: "Finalize pricing tier badges and security checklist verification",
+          owner: "me",
+          due_hint: "Today",
+          priority: "high",
+        },
+        {
+          task: "Complete v0.3 release notes and packaging notarization check",
+          owner: "other",
+          due_hint: "Friday",
+          priority: "medium",
+        },
+      ],
+      follow_up_suggestions: [
+        {
+          type: "chat_message",
+          title: "Sprint beta readiness update",
+          suggested_content:
+            "v0.3 demo pipeline, OpenRouter preset, and Team Admin Edge Telemetry verified green; remaining gate is Friday notarization.",
+        },
+        {
+          type: "risk_alert",
+          title: "Notarization timeline dependency",
+          suggested_content: "Friday beta release requires completing macOS packaging notarization.",
+        },
+      ],
+      open_questions: [
+        "Which default tracker keywords should be pre-pinned in the Team Admin view?",
+      ],
+    },
+  },
+};
+
+export interface InMemoryHelpyOptions {
+  initialAuthSession?: AuthSession | null;
+  onboardingCompleted?: boolean;
+  seedDemoData?: boolean;
+}
+
+export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): HelpyClient {
   const nowSec = Math.floor(Date.now() / 1000);
+  const seedDemoData = options?.seedDemoData ?? true;
+  let authSession: AuthSession | null =
+    options && "initialAuthSession" in options
+      ? (options.initialAuthSession ?? null)
+      : {
+          user_id: "usr-demo-pro",
+          email: "pro@helpy.ai",
+          display_name: "Alex Rivera",
+          organization: "Helpy Pro Workspace",
+          plan: "pro",
+          role: "member",
+          auth_method: "demo_pro",
+          signed_in_at: nowSec,
+          session_secret_key: "helpy_auth_session_token",
+        };
   const sampleInsights: MeetingInsights = {
     title: "Q4 Local Privacy Architecture Sync",
     language: "en",
@@ -374,7 +682,7 @@ export function createInMemoryHelpyClient(): HelpyClient {
     whisper_model_path: null,
     auto_dispatch_enabled: true,
     execution_mode: "local",
-    onboarding_completed: true,
+    onboarding_completed: options?.onboardingCompleted ?? true,
     stt_cloud_base_url: "https://api.groq.com/openai/v1/audio/transcriptions",
     stt_cloud_model: "whisper-large-v3-turbo",
     stt_secret_key: "groq_api_key",
@@ -385,69 +693,77 @@ export function createInMemoryHelpyClient(): HelpyClient {
   };
 
   const secrets = new Map<string, string>();
-  const connectors: Connector[] = [
-    {
-      id: "conn-markdown-vault",
-      connector_type: "markdown",
-      name: "Obsidian Meeting Vault",
-      config_json: JSON.stringify({ output_dir: "~/Documents/HelpyNotes" }),
-      enabled: true,
-      auto_dispatch: false,
-    },
-    {
-      id: "conn-email-draft",
-      connector_type: "email_draft",
-      name: "Default Mail Draft",
-      config_json: JSON.stringify({ to: ["team@example.invalid"] }),
-      enabled: true,
-      auto_dispatch: false,
-    },
-  ];
-
-  const meetings: Meeting[] = [
-    {
-      id: "mtg-demo-1",
-      title: sampleInsights.title,
-      status: "READY_FOR_REVIEW",
-      last_valid_status: null,
-      last_error: null,
-      started_at: nowSec - 1800,
-      ended_at: nowSec - 600,
-      manual_notes: "- Decided: keep LLM lazy and store secrets only in Keychain.",
-      insights_json: JSON.stringify(sampleInsights),
-      created_at: nowSec - 1800,
-    },
-  ];
-
-  const segmentsByMeeting = new Map<string, TranscriptSegment[]>([
-    [
-      "mtg-demo-1",
-      [
+  const connectors: Connector[] = seedDemoData
+    ? [
         {
-          id: 1,
-          meeting_id: "mtg-demo-1",
-          speaker: "me",
-          start_ms: 1200,
-          end_ms: 16800,
-          text: "Let us review the Q4 local-first meeting capture milestones.",
+          id: "conn-markdown-vault",
+          connector_type: "markdown",
+          name: "Obsidian Meeting Vault",
+          config_json: JSON.stringify({ output_dir: "~/Documents/HelpyNotes" }),
+          enabled: true,
+          auto_dispatch: false,
         },
         {
-          id: 2,
-          meeting_id: "mtg-demo-1",
-          speaker: "others",
-          start_ms: 17500,
-          end_ms: 34200,
-          text: "Agreed, keeping Ollama unloaded during calls preserves memory.",
+          id: "conn-email-draft",
+          connector_type: "email_draft",
+          name: "Default Mail Draft",
+          config_json: JSON.stringify({ to: ["team@example.invalid"] }),
+          enabled: true,
+          auto_dispatch: false,
         },
-      ],
-    ],
-  ]);
-  const dispatchLogsByMeeting = new Map<string, MeetingDetail["dispatch_logs"]>([
-    ["mtg-demo-1", []],
-  ]);
-  const actionChecksByMeeting = new Map<string, boolean[]>([
-    ["mtg-demo-1", [false, false]],
-  ]);
+      ]
+    : [];
+
+  const meetings: Meeting[] = seedDemoData
+    ? [
+        {
+          id: "mtg-demo-1",
+          title: sampleInsights.title,
+          status: "READY_FOR_REVIEW",
+          last_valid_status: null,
+          last_error: null,
+          started_at: nowSec - 1800,
+          ended_at: nowSec - 600,
+          manual_notes: "- Decided: keep LLM lazy and store secrets only in Keychain.",
+          insights_json: JSON.stringify(sampleInsights),
+          created_at: nowSec - 1800,
+        },
+      ]
+    : [];
+
+  const segmentsByMeeting = new Map<string, TranscriptSegment[]>(
+    seedDemoData
+      ? [
+          [
+            "mtg-demo-1",
+            [
+              {
+                id: 1,
+                meeting_id: "mtg-demo-1",
+                speaker: "me",
+                start_ms: 1200,
+                end_ms: 16800,
+                text: "Let us review the Q4 local-first meeting capture milestones.",
+              },
+              {
+                id: 2,
+                meeting_id: "mtg-demo-1",
+                speaker: "others",
+                start_ms: 17500,
+                end_ms: 34200,
+                text: "Agreed, keeping Ollama unloaded during calls preserves memory.",
+              },
+            ],
+          ],
+        ]
+      : []
+  );
+  const dispatchLogsByMeeting = new Map<string, MeetingDetail["dispatch_logs"]>(
+    seedDemoData ? [["mtg-demo-1", []]] : []
+  );
+  const actionChecksByMeeting = new Map<string, boolean[]>(
+    seedDemoData ? [["mtg-demo-1", [false, false]]] : []
+  );
 
   const upcomingEvents: CalendarEvent[] = [
     {
@@ -708,6 +1024,78 @@ export function createInMemoryHelpyClient(): HelpyClient {
     };
   };
 
+  const DEFAULT_ADMIN_TRACKERS = [
+    "pricing",
+    "competitor",
+    "timeline",
+    "security",
+    "keychain",
+    "OpenRouter",
+  ];
+
+  const capitalizeWord = (word: string): string =>
+    word ? `${word.charAt(0).toUpperCase()}${word.slice(1)}` : "";
+
+  const deriveOrgFromDomain = (domain: string): string => {
+    const base = domain.split(".")[0] || domain;
+    const words = base
+      .split(/[-_]/)
+      .filter(Boolean)
+      .map(capitalizeWord);
+    return words.length > 0 ? words.join(" ") : "Enterprise Workspace";
+  };
+
+  const deriveNameFromEmail = (email: string): string => {
+    const local = email.split("@")[0] || "User";
+    const words = local
+      .split(/[._-]/)
+      .filter(Boolean)
+      .map(capitalizeWord);
+    return words.length > 0 ? words.join(" ") : "Helpy User";
+  };
+
+  const deriveOrgFromEmail = (email: string): string => {
+    const domain = email.split("@")[1] || "workspace";
+    if (["gmail.com", "outlook.com", "icloud.com", "proton.me", "helpy.ai"].includes(domain)) {
+      return "Personal Workspace";
+    }
+    return deriveOrgFromDomain(domain);
+  };
+
+  const buildPeerBenchmark = (
+    seatId: string,
+    roleLabel: string,
+    totalMeetings: number,
+    totalCallMinutes: number,
+    avgTalkRatio: number,
+    actionCompletionRate: number,
+    avgSpeedSec: number | null,
+    totalDispatches: number,
+    keywords: string[],
+    baseWeight: number
+  ): TeamMemberTelemetry => ({
+    seat_id: seatId,
+    role_label: roleLabel,
+    is_current_user: false,
+    total_meetings: totalMeetings,
+    total_call_minutes: totalCallMinutes,
+    avg_talk_to_listen_ratio: avgTalkRatio,
+    action_completion_rate: actionCompletionRate,
+    avg_speed_to_follow_up_seconds: avgSpeedSec,
+    total_dispatches_sent: totalDispatches,
+    tracker_keyword_counts: keywords
+      .map((kw) => kw.trim())
+      .filter(Boolean)
+      .map((kw, idx) => {
+        const lower = kw.toLowerCase();
+        const mult = lower === "pricing" || lower === "security" ? 2 : 1;
+        return {
+          keyword: kw,
+          match_count: (baseWeight + (idx % 3)) * mult,
+        };
+      }),
+  });
+
   return {
     async getAppSnapshot(): Promise<AppSnapshot> {
       const targetId = activeRecordingId ?? meetings[0]?.id ?? null;
@@ -720,6 +1108,348 @@ export function createInMemoryHelpyClient(): HelpyClient {
           ? { mic_rms: 0.14, system_rms: 0.09 }
           : { mic_rms: 0, system_rms: 0 },
         is_recording: activeRecordingId !== null,
+        auth_session: authSession ? { ...authSession } : null,
+      };
+    },
+
+    async getAuthSession(): Promise<AuthSession | null> {
+      return authSession ? { ...authSession } : null;
+    },
+
+    async signIn(request: SignInRequest): Promise<AuthSession> {
+      const mode = request.mode.trim().toLowerCase();
+      const displayOverride = request.display_name?.trim() || null;
+      let userId = "";
+      let email = "";
+      let displayName = "";
+      let organization = "";
+      let plan: AccountPlan = "pro";
+      let role: AccountRole = "member";
+      let authMethod = mode;
+
+      if (mode === "demo_pro") {
+        userId = "usr-demo-pro";
+        email = "pro@helpy.ai";
+        displayName = displayOverride ?? "Alex Rivera";
+        organization = "Helpy Pro Workspace";
+        plan = "pro";
+        role = "member";
+      } else if (mode === "demo_admin") {
+        userId = "usr-demo-admin";
+        email = "admin@acme-corp.io";
+        displayName = displayOverride ?? "Morgan Vance";
+        organization = "Acme Corp";
+        plan = "enterprise";
+        role = "admin";
+      } else if (mode === "guest") {
+        userId = "usr-local-guest";
+        email = "local@device";
+        displayName = displayOverride ?? "Local Guest";
+        organization = "Local Workspace";
+        plan = "starter";
+        role = "member";
+      } else if (mode === "email") {
+        const cleanEmail = request.email?.trim().toLowerCase() ?? "";
+        if (!cleanEmail || !cleanEmail.includes("@") || /\s/.test(cleanEmail)) {
+          throw new Error("Please enter a valid email address.");
+        }
+        if (!request.password?.trim()) {
+          throw new Error("Password cannot be empty.");
+        }
+        userId = `usr-${Date.now()}`;
+        email = cleanEmail;
+        displayName = displayOverride ?? deriveNameFromEmail(cleanEmail);
+        organization = deriveOrgFromEmail(cleanEmail);
+        plan = "pro";
+        role = "member";
+      } else if (mode === "sso") {
+        const cleanDomain = request.sso_domain?.trim().toLowerCase() ?? "";
+        if (!cleanDomain || !cleanDomain.includes(".") || /\s/.test(cleanDomain)) {
+          throw new Error("SSO domain must be a valid organization domain (e.g. acme-corp.io).");
+        }
+        const rawEmail = request.email?.trim().toLowerCase();
+        email = rawEmail && rawEmail.includes("@") ? rawEmail : `member@${cleanDomain}`;
+        organization = deriveOrgFromDomain(cleanDomain);
+        displayName = displayOverride ?? `${organization} SSO User`;
+        userId = `usr-${Date.now()}`;
+        plan = "enterprise";
+        role = email.startsWith("admin@") ? "admin" : "manager";
+      } else if (mode === "license") {
+        const rawKey = request.license_key?.trim() ?? "";
+        if (rawKey.startsWith("HLP-ENT-") && rawKey.slice(8).length >= 4) {
+          plan = "enterprise";
+          role = "admin";
+        } else if (rawKey.startsWith("HLP-TEAM-") && rawKey.slice(9).length >= 4) {
+          plan = "team";
+          role = "manager";
+        } else if (rawKey.startsWith("HLP-PRO-") && rawKey.slice(8).length >= 4) {
+          plan = "pro";
+          role = "member";
+        } else {
+          throw new Error("Invalid license key prefix; expected HLP-ENT-, HLP-TEAM-, or HLP-PRO-.");
+        }
+        secrets.set("helpy_license_key", rawKey);
+        const rawEmail = request.email?.trim().toLowerCase();
+        email = rawEmail && rawEmail.includes("@") ? rawEmail : "licensed@helpy.ai";
+        organization = deriveOrgFromEmail(email);
+        displayName = displayOverride ?? deriveNameFromEmail(email);
+        userId = `usr-${Date.now()}`;
+      } else {
+        throw new Error(`Unsupported sign-in mode: ${request.mode}`);
+      }
+
+      secrets.set("helpy_auth_session_token", `helpy_sess_${Date.now()}`);
+      authMethod = mode;
+      authSession = {
+        user_id: userId,
+        email,
+        display_name: displayName,
+        organization,
+        plan,
+        role,
+        auth_method: authMethod,
+        signed_in_at: Math.floor(Date.now() / 1000),
+        session_secret_key: "helpy_auth_session_token",
+      };
+      return { ...authSession };
+    },
+
+    async signOut(): Promise<void> {
+      authSession = null;
+      secrets.delete("helpy_auth_session_token");
+      secrets.delete("helpy_license_key");
+    },
+
+    async runSimulatedMeeting(
+      scenario: SimulationScenario = "enterprise_sales",
+      instant = false
+    ): Promise<MeetingDetail> {
+      if (activeRecordingId) {
+        throw new Error(`Meeting ${activeRecordingId} is already recording.`);
+      }
+      const script = SIMULATED_SCENARIOS[scenario] ?? SIMULATED_SCENARIOS.enterprise_sales;
+
+      if (connectors.length === 0) {
+        connectors.push({
+          id: "conn-demo-markdown",
+          connector_type: "markdown",
+          name: "Local Demo Markdown Vault",
+          config_json: JSON.stringify({ output_dir: "~/Documents/HelpyExports" }),
+          enabled: true,
+          auto_dispatch: false,
+        });
+      }
+
+      const endTs = Math.floor(Date.now() / 1000);
+      const startTs = endTs - script.durationSeconds;
+      const meetingId = `mtg-sim-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+      if (instant) {
+        const meeting: Meeting = {
+          id: meetingId,
+          title: script.title,
+          status: "READY_FOR_REVIEW",
+          last_valid_status: null,
+          last_error: null,
+          started_at: startTs,
+          ended_at: endTs,
+          manual_notes: "",
+          insights_json: JSON.stringify(script.insights),
+          created_at: startTs,
+        };
+        meetings.unshift(meeting);
+        const segs: TranscriptSegment[] = script.turns.map((turn) => ({
+          id: ++nextSegmentId,
+          meeting_id: meetingId,
+          speaker: turn.speaker,
+          start_ms: turn.start_ms,
+          end_ms: turn.end_ms,
+          text: turn.text,
+        }));
+        segmentsByMeeting.set(meetingId, segs);
+        dispatchLogsByMeeting.set(meetingId, []);
+        actionChecksByMeeting.set(
+          meetingId,
+          script.insights.action_items.map(() => false)
+        );
+        stateListeners.forEach((cb) => cb({ ...meeting }));
+        return getDetail(meetingId);
+      }
+
+      const meeting: Meeting = {
+        id: meetingId,
+        title: script.title,
+        status: "RECORDING",
+        last_valid_status: null,
+        last_error: null,
+        started_at: endTs,
+        ended_at: null,
+        manual_notes: "",
+        insights_json: null,
+        created_at: endTs,
+      };
+      meetings.unshift(meeting);
+      segmentsByMeeting.set(meetingId, []);
+      dispatchLogsByMeeting.set(meetingId, []);
+      actionChecksByMeeting.set(meetingId, []);
+      stateListeners.forEach((cb) => cb({ ...meeting }));
+
+      // Accelerated non-blocking live replay (~120ms total) for responsive interactive/test behavior
+      void (async () => {
+        const segs = segmentsByMeeting.get(meetingId) ?? [];
+        for (const turn of script.turns) {
+          levelListeners.forEach((cb) =>
+            cb(
+              turn.speaker === "me"
+                ? { mic_rms: 0.34, system_rms: 0.03 }
+                : { mic_rms: 0.03, system_rms: 0.31 }
+            )
+          );
+          await new Promise((r) => window.setTimeout(r, 8));
+          const seg: TranscriptSegment = {
+            id: ++nextSegmentId,
+            meeting_id: meetingId,
+            speaker: turn.speaker,
+            start_ms: turn.start_ms,
+            end_ms: turn.end_ms,
+            text: turn.text,
+          };
+          segs.push(seg);
+          segmentsByMeeting.set(meetingId, segs);
+          segmentListeners.forEach((cb) => cb(seg));
+        }
+        levelListeners.forEach((cb) => cb({ mic_rms: 0, system_rms: 0 }));
+
+        meeting.started_at = startTs;
+        meeting.ended_at = endTs;
+        meeting.status = "FINALIZING_TRANSCRIPT";
+        stateListeners.forEach((cb) => cb({ ...meeting }));
+
+        meeting.status = "GENERATING_INSIGHTS";
+        stateListeners.forEach((cb) => cb({ ...meeting }));
+
+        const latestNotes = meeting.manual_notes.trim();
+        const finalInsights: MeetingInsights = latestNotes
+          ? {
+              ...script.insights,
+              executive_summary: `Host priority notes: ${latestNotes} — ${script.insights.executive_summary}`,
+            }
+          : script.insights;
+
+        meeting.insights_json = JSON.stringify(finalInsights);
+        meeting.status = "READY_FOR_REVIEW";
+        actionChecksByMeeting.set(
+          meetingId,
+          finalInsights.action_items.map(() => false)
+        );
+        stateListeners.forEach((cb) => cb({ ...meeting }));
+      })();
+
+      return getDetail(meetingId);
+    },
+
+    async getTeamAdminOverview(trackerKeywords?: string[]): Promise<TeamAdminOverview> {
+      const keywords =
+        trackerKeywords && trackerKeywords.length > 0
+          ? trackerKeywords
+          : DEFAULT_ADMIN_TRACKERS;
+      const userAnalytics = computeAnalytics(keywords);
+      const userTrackers: TrackerKeywordCount[] = userAnalytics.tracker_hits.map((h) => ({
+        keyword: h.keyword,
+        match_count: h.match_count,
+      }));
+
+      const seat1: TeamMemberTelemetry = {
+        seat_id: "seat-1",
+        role_label: authSession ? `${authSession.display_name} (You)` : "Workspace Owner (You)",
+        is_current_user: true,
+        total_meetings: userAnalytics.total_meetings,
+        total_call_minutes: userAnalytics.total_call_minutes,
+        avg_talk_to_listen_ratio: userAnalytics.avg_talk_to_listen_ratio,
+        action_completion_rate: userAnalytics.action_completion_rate,
+        avg_speed_to_follow_up_seconds: userAnalytics.avg_speed_to_follow_up_seconds,
+        total_dispatches_sent: userAnalytics.total_dispatches_sent,
+        tracker_keyword_counts: userTrackers,
+      };
+
+      const peers: TeamMemberTelemetry[] = [
+        buildPeerBenchmark(
+          "seat-2",
+          "Enterprise Account Exec",
+          14,
+          342.5,
+          0.46,
+          0.89,
+          95,
+          12,
+          keywords,
+          4
+        ),
+        buildPeerBenchmark(
+          "seat-3",
+          "Solutions Architect",
+          11,
+          278.0,
+          0.52,
+          0.93,
+          140,
+          10,
+          keywords,
+          3
+        ),
+        buildPeerBenchmark(
+          "seat-4",
+          "Customer Success Lead",
+          18,
+          415.0,
+          0.39,
+          0.95,
+          72,
+          16,
+          keywords,
+          5
+        ),
+      ];
+
+      const members = [seat1, ...peers];
+      const activeMembers = members.filter((m) => m.total_meetings > 0);
+      const followUps = members
+        .map((m) => m.avg_speed_to_follow_up_seconds)
+        .filter((v): v is number => v != null);
+
+      const teamTrackerHits: TrackerKeywordCount[] = keywords
+        .map((kw) => kw.trim())
+        .filter(Boolean)
+        .map((kw) => ({
+          keyword: kw,
+          match_count: members
+            .flatMap((m) => m.tracker_keyword_counts)
+            .filter((h) => h.keyword.toLowerCase() === kw.toLowerCase())
+            .reduce((sum, h) => sum + h.match_count, 0),
+        }));
+
+      return {
+        organization: authSession?.organization ?? "Local Workspace",
+        plan: authSession?.plan ?? "starter",
+        privacy_tier: "Tier 1 · Edge Metrics Only (No Raw Audio/Transcripts Synced)",
+        team_total_meetings: members.reduce((sum, m) => sum + m.total_meetings, 0),
+        team_total_call_minutes: members.reduce((sum, m) => sum + m.total_call_minutes, 0),
+        team_avg_talk_to_listen_ratio:
+          activeMembers.length > 0
+            ? activeMembers.reduce((sum, m) => sum + m.avg_talk_to_listen_ratio, 0) /
+              activeMembers.length
+            : 0,
+        team_action_completion_rate:
+          activeMembers.length > 0
+            ? activeMembers.reduce((sum, m) => sum + m.action_completion_rate, 0) /
+              activeMembers.length
+            : 0,
+        team_avg_speed_to_follow_up_seconds:
+          followUps.length > 0
+            ? followUps.reduce((sum, v) => sum + v, 0) / followUps.length
+            : null,
+        team_tracker_hits: teamTrackerHits,
+        members,
       };
     },
 
