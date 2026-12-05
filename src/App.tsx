@@ -1,19 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getHelpyClient, type HelpyClient } from "./api";
 import { ActiveMeetingView } from "./components/ActiveMeetingView";
+import { CommandPalette } from "./components/CommandPalette";
 import { HistorySettingsView } from "./components/HistorySettingsView";
 import { MenuHeader } from "./components/MenuHeader";
+import { OnboardingModal } from "./components/OnboardingModal";
 import { PostMeetingView } from "./components/PostMeetingView";
 import type {
   AppSettings,
   AudioLevels,
+  CalendarEvent,
   Connector,
+  DetectedCallEvent,
   DispatchReceipt,
   Meeting,
   MeetingDetail,
   MeetingInsights,
   MeetingStatus,
+  ModelPreset,
+  PreMeetingBrief,
   ViewTab,
+  WorkspaceAnalytics,
 } from "./types";
 
 interface AppProps {
@@ -31,7 +38,23 @@ const DEFAULT_SETTINGS: AppSettings = {
   whisper_binary_path: null,
   whisper_model_path: null,
   auto_dispatch_enabled: true,
+  execution_mode: "local",
+  onboarding_completed: true,
+  stt_cloud_base_url: "https://api.groq.com/openai/v1/audio/transcriptions",
+  stt_cloud_model: "whisper-large-v3-turbo",
+  stt_secret_key: "groq_api_key",
+  call_detector_enabled: true,
+  calendar_sync_enabled: true,
+  theme: "dark",
+  custom_vocabulary: null,
 };
+
+function parseTrackerKeywords(raw: string): string[] {
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
 export function App({ client: injectedClient }: AppProps) {
   const client = useMemo(
@@ -52,8 +75,49 @@ export function App({ client: injectedClient }: AppProps) {
   const [isBusy, setIsBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
+  const [presets, setPresets] = useState<ModelPreset[]>([]);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [detectedCall, setDetectedCall] = useState<DetectedCallEvent | null>(null);
+  const [upcomingEvent, setUpcomingEvent] = useState<CalendarEvent | null>(null);
+  const [preMeetingBrief, setPreMeetingBrief] = useState<PreMeetingBrief | null>(null);
+  const [analytics, setAnalytics] = useState<WorkspaceAnalytics | null>(null);
+  const [trackerInput, setTrackerInput] = useState("pricing, competitor, timeline");
+
   const activeMeetingIdRef = useRef<string | null>(null);
   activeMeetingIdRef.current = activeDetail?.meeting.id ?? null;
+
+  const trackerKeywordsRef = useRef<string[]>(parseTrackerKeywords(trackerInput));
+  trackerKeywordsRef.current = parseTrackerKeywords(trackerInput);
+
+  const refreshAnalytics = useCallback(
+    async (keywords: string[] = trackerKeywordsRef.current) => {
+      try {
+        const data = await client.getWorkspaceAnalytics(keywords);
+        setAnalytics(data);
+      } catch {
+        // Ignore non-fatal analytics refresh errors
+      }
+    },
+    [client]
+  );
+
+  const refreshCalendarBrief = useCallback(async () => {
+    try {
+      const resp = await client.getUpcomingCalendarEvents();
+      const first = resp.events[0] ?? null;
+      setUpcomingEvent(first);
+      if (first) {
+        const brief = await client.getPreMeetingBrief(first);
+        setPreMeetingBrief(brief);
+      } else {
+        setPreMeetingBrief(null);
+      }
+    } catch {
+      setUpcomingEvent(null);
+      setPreMeetingBrief(null);
+    }
+  }, [client]);
 
   const refreshSnapshot = useCallback(async () => {
     const snap = await client.getAppSnapshot();
@@ -65,6 +129,9 @@ export function App({ client: injectedClient }: AppProps) {
     setIsRecording(snap.is_recording);
     if (snap.is_recording) {
       setActiveTab("meeting");
+    }
+    if (!snap.settings.onboarding_completed && snap.meetings.length === 0) {
+      setOnboardingOpen(true);
     }
   }, [client]);
 
@@ -78,6 +145,19 @@ export function App({ client: injectedClient }: AppProps) {
         if (!active) {
           return;
         }
+        void client.getModelPresets().then((list) => {
+          if (active) {
+            setPresets(list);
+          }
+        });
+        void refreshCalendarBrief();
+        void refreshAnalytics();
+        void client.checkActiveCall().then((evt) => {
+          if (active && evt) {
+            setDetectedCall(evt);
+          }
+        });
+
         unlisteners.push(
           await client.onMeetingStateChanged((meeting) => {
             setMeetings((prev) => {
@@ -126,6 +206,9 @@ export function App({ client: injectedClient }: AppProps) {
           }),
           await client.onTrayStopMeeting(() => {
             setActiveTab("insights");
+          }),
+          await client.onCallDetected((evt) => {
+            setDetectedCall(evt);
           })
         );
       } catch (err) {
@@ -139,18 +222,51 @@ export function App({ client: injectedClient }: AppProps) {
       active = false;
       unlisteners.forEach((fn) => fn());
     };
-  }, [client, refreshSnapshot]);
+  }, [client, refreshAnalytics, refreshCalendarBrief, refreshSnapshot]);
 
-  const handleStartMeeting = async () => {
+  // Global Cmd+K / Ctrl+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const isDarkTheme = useMemo(() => {
+    if (settings.theme === "light") {
+      return false;
+    }
+    if (settings.theme === "dark") {
+      return true;
+    }
+    return typeof window !== "undefined" &&
+      typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : true;
+  }, [settings.theme]);
+
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.classList.toggle("dark", isDarkTheme);
+    }
+  }, [isDarkTheme]);
+
+  const handleStartMeeting = async (title?: string | null) => {
     setErrorBanner(null);
     setIsBusy(true);
     try {
-      const detail = await client.startMeeting(null, false);
+      const detail = await client.startMeeting(title ?? null, false);
       setActiveDetail(detail);
       setIsRecording(true);
+      setDetectedCall(null);
       setActiveTab("meeting");
       const list = await client.listMeetings();
       setMeetings(list);
+      void refreshAnalytics();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -168,6 +284,7 @@ export function App({ client: injectedClient }: AppProps) {
       setActiveTab("insights");
       const list = await client.listMeetings();
       setMeetings(list);
+      void refreshAnalytics();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
       await refreshSnapshot();
@@ -183,6 +300,7 @@ export function App({ client: injectedClient }: AppProps) {
       const detail = await client.retryMeeting(meetingId);
       setActiveDetail(detail);
       setMeetings(await client.listMeetings());
+      void refreshAnalytics();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -216,6 +334,7 @@ export function App({ client: injectedClient }: AppProps) {
     const detail = await client.updateInsights(meetingId, insights, actionChecks);
     setActiveDetail(detail);
     setMeetings(await client.listMeetings());
+    void refreshAnalytics();
   };
 
   const handleDispatchMeeting = async (params: {
@@ -230,6 +349,7 @@ export function App({ client: injectedClient }: AppProps) {
       const detail = await client.getMeetingDetail(params.meetingId);
       setActiveDetail(detail);
       setMeetings(await client.listMeetings());
+      void refreshAnalytics();
     }
     return receipt;
   };
@@ -240,25 +360,51 @@ export function App({ client: injectedClient }: AppProps) {
     setActiveTab("insights");
   };
 
+  const handleSaveSettings = async (next: AppSettings) => {
+    const saved = await client.saveSettings(next);
+    setSettings(saved);
+    void refreshCalendarBrief();
+  };
+
+  const handleToggleTheme = () => {
+    const nextTheme = isDarkTheme ? "light" : "dark";
+    const nextSettings: AppSettings = { ...settings, theme: nextTheme };
+    setSettings(nextSettings);
+    void client.saveSettings(nextSettings);
+  };
+
+  const handleDismissDetectedCall = async (appName: string) => {
+    setDetectedCall(null);
+    await client.dismissDetectedCall(appName);
+  };
+
   const currentStatus: MeetingStatus = activeDetail?.meeting.status ?? "IDLE";
 
   return (
-    <div className="min-h-screen bg-stone-50 text-stone-900">
+    <div
+      className={`${isDarkTheme ? "dark" : ""} min-h-screen bg-stone-50 text-stone-900 dark:bg-zinc-950 dark:text-zinc-100`}
+    >
       <MenuHeader
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         status={currentStatus}
         isRecording={isRecording}
         isBusy={isBusy}
-        onStartMeeting={() => void handleStartMeeting()}
+        executionMode={settings.execution_mode}
+        theme={settings.theme}
+        detectedCall={detectedCall}
+        onStartMeeting={(title) => void handleStartMeeting(title)}
         onStopMeeting={() => void handleStopMeeting()}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        onToggleTheme={handleToggleTheme}
+        onDismissDetectedCall={(appName) => void handleDismissDetectedCall(appName)}
       />
 
       <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
         {errorBanner && (
           <div
             role="alert"
-            className="mb-4 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800"
+            className="mb-4 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-200"
           >
             <span>{errorBanner}</span>
             <button
@@ -278,14 +424,17 @@ export function App({ client: injectedClient }: AppProps) {
             audioLevels={audioLevels}
             isRecording={isRecording}
             settings={settings}
+            upcomingEvent={upcomingEvent}
+            preMeetingBrief={preMeetingBrief}
             onUpdateManualNotes={handleUpdateManualNotes}
-            onStartMeeting={() => void handleStartMeeting()}
+            onStartMeeting={(title) => void handleStartMeeting(title)}
           />
         )}
 
         {activeTab === "insights" && (
           <PostMeetingView
             meeting={activeDetail?.meeting ?? null}
+            segments={activeDetail?.segments ?? []}
             actionChecks={activeDetail?.action_checks ?? []}
             dispatchLogs={activeDetail?.dispatch_logs ?? []}
             connectors={connectors}
@@ -300,12 +449,19 @@ export function App({ client: injectedClient }: AppProps) {
             meetings={meetings}
             connectors={connectors}
             settings={settings}
+            presets={presets}
+            analytics={analytics}
+            trackerInput={trackerInput}
+            onChangeTrackerInput={setTrackerInput}
+            onApplyTrackers={() =>
+              void refreshAnalytics(parseTrackerKeywords(trackerInput))
+            }
+            onExportTelemetry={() =>
+              client.exportTelemetrySummary(parseTrackerKeywords(trackerInput))
+            }
             onSelectMeeting={(id) => void handleSelectMeeting(id)}
             onSearchMeetings={(q) => client.searchMeetings(q)}
-            onSaveSettings={async (next) => {
-              const saved = await client.saveSettings(next);
-              setSettings(saved);
-            }}
+            onSaveSettings={handleSaveSettings}
             onSaveSecret={(k, v) => client.saveSecret(k, v)}
             onSaveConnector={async (c) => {
               const saved = await client.saveConnector(c);
@@ -328,9 +484,38 @@ export function App({ client: injectedClient }: AppProps) {
               return receipt.summary;
             }}
             onTestAudio={() => client.testAudioCapture()}
+            onTestLlm={() => client.testLlmConnection()}
+            onOpenOnboarding={() => setOnboardingOpen(true)}
           />
         )}
       </main>
+
+      <OnboardingModal
+        isOpen={onboardingOpen}
+        settings={settings}
+        presets={presets}
+        onClose={() => setOnboardingOpen(false)}
+        onSaveSettings={handleSaveSettings}
+        onSaveSecret={(k, v) => client.saveSecret(k, v)}
+      />
+
+      <CommandPalette
+        isOpen={commandPaletteOpen}
+        isRecording={isRecording}
+        onClose={() => setCommandPaletteOpen(false)}
+        onSearchMeetings={(q) => client.searchMeetings(q)}
+        onSelectMeeting={(id) => void handleSelectMeeting(id)}
+        onNavigateTab={setActiveTab}
+        onToggleRecording={() => {
+          if (isRecording) {
+            void handleStopMeeting();
+          } else {
+            void handleStartMeeting(null);
+          }
+        }}
+        onOpenOnboarding={() => setOnboardingOpen(true)}
+        onRunAudioTest={() => void client.testAudioCapture()}
+      />
     </div>
   );
 }

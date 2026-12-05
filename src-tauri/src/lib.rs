@@ -14,8 +14,9 @@ pub mod tray;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use crate::commands::AppState;
 use crate::db::Database;
@@ -46,6 +47,18 @@ pub fn run() {
             let state = AppState::new(db_path, db, secrets, app.handle().clone());
             app.manage(state);
 
+            let detector_handle = app.handle().clone();
+            std::thread::Builder::new()
+                .name("helpy-call-detector".to_string())
+                .spawn(move || loop {
+                    std::thread::sleep(Duration::from_secs(10));
+                    let app_state = detector_handle.state::<AppState>();
+                    if let Ok(Some(evt)) = commands::poll_call_detector_tick(&app_state) {
+                        let _ = detector_handle.emit(commands::EVENT_CALL_DETECTED, &evt);
+                    }
+                })
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
             tray::setup_tray(app)?;
             Ok(())
         })
@@ -67,6 +80,14 @@ pub fn run() {
             commands::save_settings,
             commands::save_secret,
             commands::test_audio_capture,
+            commands::get_model_presets,
+            commands::test_llm_connection,
+            commands::get_upcoming_calendar_events,
+            commands::get_pre_meeting_brief,
+            commands::check_active_call,
+            commands::dismiss_detected_call,
+            commands::get_workspace_analytics,
+            commands::export_telemetry_summary,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Helpy");

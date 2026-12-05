@@ -1,20 +1,40 @@
-# Helpy (MVP v0.1)
+# Helpy (v0.2)
 
-**Helpy** is a local-first, privacy-by-default desktop meeting assistant built with **Tauri v2**, **Rust**, **SQLite (FTS5)**, **React 19**, **TypeScript**, and **Tailwind CSS v4**.
+**Helpy** is a privacy-first desktop meeting assistant built with **Tauri v2**, **Rust**, **SQLite (FTS5)**, **React 19**, **TypeScript**, and **Tailwind CSS v4**.
 
-Helpy captures dual-channel audio (microphone and system audio) directly on your machine without joining calls as a bot. During a meeting, only voice activity detection and chunked speech-to-text run alongside a distraction-free Markdown notes editor. Once you stop the recording, Helpy unloads the STT model, lazily invokes a local LLM (such as Ollama) to extract structured insights with your manual notes prioritized at the top, immediately releases LLM memory (`keep_alive: "0"`), and lets you review, edit, preview, and idempotently dispatch summaries to your configured connectors.
+Helpy captures dual-channel audio (microphone and system audio) directly on your machine without joining calls as a bot. In v0.2, Helpy adds **Dual Local/Cloud AI Modes** (including zero-cost **OpenRouter Free** insights and **Groq Whisper Turbo** transcription alongside 100% local **Ollama** and **whisper.cpp**), **Background Call Detection**, **macOS EventKit Pre-Meeting Calendar Briefs**, **Modern Desktop UI v2** with Dark/Light modes and a `⌘K` (`Cmd+K`) Command Palette, and **Local Conversation & Management Analytics** with PII-free Edge Telemetry export.
 
 ---
 
 ## Core Design Principles
 
-1. **Local-First Privacy by Default**: Audio capture, Silero VAD, Whisper transcription, and SQLite FTS5 indexing stay on your device. Nothing leaves the machine unless you explicitly trigger a connector dispatch or opt into a BYOK remote LLM endpoint.
-2. **Sequential Memory Budget (~1.5 GB Ceiling)**:
+1. **Dual Local & Free Cloud Execution Modes**:
+   - **100% Private Local (`local`)**: Audio capture, Silero VAD, `whisper.cpp` / `mlx_whisper` transcription, SQLite FTS5 indexing, and post-Stop Ollama inference stay completely offline on your machine.
+   - **Cloud Fast Start (`cloud`)**: Zero local RAM overhead using **Groq Whisper Large v3 Turbo** (`groq_whisper`) for fast speech-to-text and **OpenRouter Free** (`openrouter/free`) with automatic JSON Schema fallback for structured insights.
+   - **Hybrid (`hybrid`)**: Mix local STT with cloud LLM (or vice versa) with instant presets in Settings and the 2-step Setup Wizard.
+2. **Sequential Memory Budget (~1.5 GB Ceiling in Local Mode)**:
    - During `RECORDING`: Only `AudioCapturer`, `SileroOnnxVad`, `SpeechChunker` (15-30s bursts), and `SttEngine` run. The LLM is never loaded during a call.
    - On `Stop`: Remaining voiced buffers flush to SQLite (`FINALIZING_TRANSCRIPT`), `SttEngine::unload()` frees STT memory, and only then does `InsightsEngine` invoke the LLM (`GENERATING_INSIGHTS`) with `"keep_alive": "0"` for Ollama.
 3. **Human-in-the-Loop Hybrid Notes**: Manual Markdown notes edited during or after a meeting receive explicit `HIGHEST PRIORITY` precedence over raw transcript text in LLM prompt construction.
-4. **Keychain-Isolated Secrets**: Bot tokens, SMTP app passwords, Teams/generic webhook secrets, WhatsApp API keys, and BYOK LLM keys are stored strictly in the OS Keychain via `SecretStore` (`OsKeychainStore` / `keyring` service `ai.helpy.desktop`) and never written to SQLite or application logs.
+4. **Keychain-Isolated Secrets**: OpenRouter keys (`openrouter_api_key`), Groq keys (`groq_api_key`), BYOK LLM keys (`byok_api_key`), bot tokens, SMTP app passwords, webhook secrets, and WhatsApp API keys are stored strictly in the OS Keychain via `SecretStore` (`OsKeychainStore` / `keyring` service `ai.helpy.desktop`) and never written to SQLite or application logs.
 5. **Deterministic Idempotent Dispatch**: Every delivery generates a SHA-256 `idempotency_key` over `{meeting_id}:{connector_id}:{payload_hash}`. Re-sending the same payload is safely skipped unless `force` is explicitly enabled, and every connector supports `dry_run` previewing and `rendered_override`.
+
+---
+
+## v0.2 Capabilities
+
+### Background Call Detector & macOS EventKit Pre-Meeting Briefs
+- **Call Detector (`src-tauri/src/detector/mod.rs`)**: Polls active OS processes every 10 seconds when enabled and idle (`!is_recording`) to detect Zoom, Microsoft Teams, Cisco Webex, FaceTime, Discord, Slack, Around, or Tuple. Emits `"call:detected"` to surface an inline `Start Recording` / `Dismiss` banner with a 300-second per-app cooldown.
+- **Native Calendar Sync & Pre-Meeting Briefs (`src-tauri/src/calendar/mod.rs`, `src-tauri/macos/eventkit_calendar.m`)**: Queries upcoming macOS EventKit calendar events and cross-references local SQLite FTS5 meeting history to surface past executive summaries, related meetings, and open action items with a 1-click `Start with Brief` button.
+
+### Conversation & Management Analytics + Edge Telemetry
+- **Workspace Analytics (`src-tauri/src/analytics/mod.rs`, `src/components/AnalyticsPanel.tsx`)**: Computes total meetings, total call minutes, talk-to-listen ratio, longest monologue duration, action item completion rate, follow-up delivery speed, 14-day call volume trends, and configurable keyword trackers (`pricing`, `competitor`, `timeline`).
+- **Level 1 Privacy-Safe Edge Telemetry (`helpy.edge_telemetry.v1`)**: Exports strictly aggregate, PII-free JSON metrics (no meeting titles, attendee names, notes, transcript quotes, or meeting IDs).
+
+### Modern Desktop UI v2
+- **Dark Mode Default & Light Mode Toggle**: Adaptive `zinc-950` dark theme with indigo/emerald/amber accents and instant Light/Dark/System switching.
+- **2-Step Onboarding Wizard (`OnboardingModal.tsx`)**: Guides new workspaces through choosing Cloud Fast Start vs 100% Private Local and securely stores API keys in the OS Keychain.
+- **Global Command Palette (`CommandPalette.tsx`)**: Press `Cmd+K` (`⌘K` / `Ctrl+K`) anywhere for instant FTS5 meeting search and quick navigation/recording actions.
 
 ---
 
@@ -37,26 +57,13 @@ Any active state (`RECORDING`, `FINALIZING_TRANSCRIPT`, `GENERATING_INSIGHTS`, `
 
 ## Supported Delivery Connectors
 
-### Level 1 (MVP)
 - **Telegram Bot API (`telegram`)**: `MarkdownV2` escaped summaries via `sendMessage` with Keychain-stored bot token.
 - **Microsoft Teams (`teams_webhook`)**: Adaptive Card v1.4 JSON delivery to a Keychain-stored Incoming/Workflows Webhook URL.
 - **Universal Email (`smtp`, `email_draft`)**: Direct SMTP (`lettre` STARTTLS/TLS/Plain with Keychain App Password) or zero-credential `.eml` / `mailto:` draft generation.
 - **Local Markdown / Obsidian (`markdown`)**: Writes YAML-frontmatter `.md` notes with GitHub-flavored `- [ ]` action item checkboxes to a configured vault folder.
 - **Generic Webhook (`webhook`)**: JSON payload signed with `X-Helpy-Signature: sha256=<hex>` using a Keychain HMAC-SHA256 secret.
-
-### Level 2 (V1 Scaffolds & Drivers)
 - **WhatsApp (`whatsapp`)**: Decoupled drivers for zero-credential `https://wa.me/?text=` deep links, self-hosted Evolution API / WAHA bridges, and Meta WhatsApp Cloud API.
 - **OAuth2 PKCE Scaffolds (`gmail_oauth`, `graph_oauth`)**: PKCE configuration and token-store contracts for Gmail API and Microsoft Graph Mail.
-
----
-
-## Minimalist 4-View Desktop UI & System Tray
-
-- **System Tray (`src-tauri/src/tray.rs`)**: `Start Meeting`, `Stop Meeting`, `Open Helpy`, and `Quit` menu items.
-- **View 1 — Menu Bar / Quick Status Header (`MenuHeader.tsx`)**: Pulsing recording indicator, live lifecycle status pill, `Start Meeting` / `Stop Meeting` button, and view tabs.
-- **View 2 — Active Meeting View (`ActiveMeetingView.tsx`)**: `MM:SS` timer, dual `Mic (Me)` / `System (Others)` RMS level meters, VAD/STT badge, auto-saved Markdown notes editor, and collapsible live transcript panel.
-- **View 3 — Post-Meeting Insights & Dispatch View (`PostMeetingView.tsx`)**: Executive summary editor, key decisions, interactive action items (checkboxes, owner & priority controls), follow-up suggestion cards with 1-click `Draft Dispatch`, `FAILED` recovery banner with `Retry`, and an editable dispatch preview modal (`Dry Run`, `Force Resend`, `Send Now`).
-- **View 4 — History & Settings View (`HistorySettingsView.tsx`)**: Instant SQLite FTS5 search bar across all meetings, STT (`large-v3-turbo-q5` / `small-q5`, `whisper_cpp` / `mlx_whisper` / `mock`) and LLM (`ollama` / `llama_server` / `remote`) settings, BYOK secret entry routed to `save_secret`, connector setup + `Test Connection`, and `Test Audio` diagnostics.
 
 ---
 
@@ -89,10 +96,8 @@ npm run desktop:build # Build native macOS .app and .dmg bundles
 This project is verified through the Autonomous Software Factory (ASF) deterministic Gate Runner (`scripts/run_gate.py`):
 
 ```bash
-python3 /Users/valentin/Code/autonomous-software-factory/scripts/run_gate.py --root . G0
-python3 /Users/valentin/Code/autonomous-software-factory/scripts/run_gate.py --root . G3
-python3 /Users/valentin/Code/autonomous-software-factory/scripts/run_gate.py --root . G4
-python3 /Users/valentin/Code/autonomous-software-factory/scripts/run_gate.py --root . P5
+python3 /Users/valentin/Code/autonomous-software-factory/scripts/run_gate.py --root /Users/valentin/Code/Helpy G0
+python3 /Users/valentin/Code/Helpy/scripts/check_ci.py v02_p3
 ```
 
 See [docs/02-architecture-and-verification.md](docs/02-architecture-and-verification.md) for detailed module boundaries and verification criteria.

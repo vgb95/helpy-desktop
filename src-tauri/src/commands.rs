@@ -9,13 +9,21 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
+use crate::analytics::{
+    compute_workspace_analytics, export_privacy_safe_telemetry_json, WorkspaceAnalytics,
+};
 use crate::audio::wav::{read_wav_as_16khz_mono, WavFileAudioCapturer};
 use crate::audio::{compute_rms, AudioCapturer, AudioLevels, PlatformAudioCapturer};
+use crate::calendar::{
+    build_pre_meeting_brief, CalendarEvent, CalendarProvider, CalendarQueryResponse,
+    MacOsEventKitProvider, PreMeetingBrief,
+};
 use crate::connectors::{
     ConnectorFactory, DispatchManager, DispatchReceipt, MeetingExportPayload,
 };
 use crate::db::repository::MeetingRepository;
 use crate::db::Database;
+use crate::detector::{CallDetector, DetectedCallEvent, ProcessProbe, SystemProcessProbe};
 use crate::domain::{
     Connector, DispatchLog, Meeting, MeetingSearchResult, MeetingStatus, TranscriptSegment,
 };
@@ -41,6 +49,7 @@ pub const EVENT_MEETING_STATE_CHANGED: &str = "meeting:state_changed";
 pub const EVENT_AUDIO_LEVELS: &str = "audio:levels";
 pub const EVENT_TRANSCRIPT_SEGMENT: &str = "transcript:segment";
 pub const EVENT_DISPATCH_UPDATED: &str = "dispatch:updated";
+pub const EVENT_CALL_DETECTED: &str = "call:detected";
 
 /// Supported quantized Whisper model choices in Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -274,6 +283,8 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub active_recording: Arc<Mutex<Option<ActiveRecordingHandle>>>,
     pub app_handle: AppHandle,
+    pub call_detector: Arc<Mutex<CallDetector>>,
+    pub calendar_provider: Arc<dyn CalendarProvider>,
 }
 
 impl AppState {
@@ -289,6 +300,8 @@ impl AppState {
             secrets,
             active_recording: Arc::new(Mutex::new(None)),
             app_handle,
+            call_detector: Arc::new(Mutex::new(CallDetector::new())),
+            calendar_provider: Arc::new(MacOsEventKitProvider::new()),
         }
     }
 
@@ -562,6 +575,104 @@ pub async fn test_audio_capture(state: State<'_, AppState>) -> HelpyResult<Audio
     tauri::async_runtime::spawn_blocking(probe_audio_capture)
         .await
         .map_err(|e| HelpyError::Audio(format!("test_audio_capture worker failed: {e}")))?
+}
+
+/// Returns built-in local and free cloud model presets for Settings and Onboarding.
+#[tauri::command]
+pub fn get_model_presets() -> Vec<ModelPreset> {
+    get_model_presets_sync()
+}
+
+/// Tests connectivity to the configured LLM endpoint using credentials stored in Keychain.
+#[tauri::command]
+pub async fn test_llm_connection(state: State<'_, AppState>) -> HelpyResult<String> {
+    let repo = state.repo()?;
+    let secrets = Arc::clone(&state.secrets);
+    tauri::async_runtime::spawn_blocking(move || test_llm_connection_with_repo(&repo, &secrets))
+        .await
+        .map_err(|e| HelpyError::Llm(format!("test_llm_connection worker failed: {e}")))?
+}
+
+/// Queries upcoming native calendar events via macOS EventKit (or non-macOS fallback).
+#[tauri::command]
+pub async fn get_upcoming_calendar_events(
+    state: State<'_, AppState>,
+) -> HelpyResult<CalendarQueryResponse> {
+    let repo = state.repo()?;
+    let settings = load_settings_from_repo(&repo)?;
+    if !settings.calendar_sync_enabled {
+        return Ok(CalendarQueryResponse {
+            status: "disabled".to_string(),
+            events: Vec::new(),
+        });
+    }
+    let provider = Arc::clone(&state.calendar_provider);
+    tauri::async_runtime::spawn_blocking(move || provider.upcoming_events(3600, 86_400))
+        .await
+        .map_err(|e| HelpyError::Inference(format!("calendar query worker failed: {e}")))?
+}
+
+/// Builds a pre-meeting context brief from local FTS5 meeting history for a calendar event.
+#[tauri::command]
+pub async fn get_pre_meeting_brief(
+    state: State<'_, AppState>,
+    event: CalendarEvent,
+) -> HelpyResult<PreMeetingBrief> {
+    let repo = state.repo()?;
+    build_pre_meeting_brief(&repo, &event)
+}
+
+/// Polls running processes once for an active video/audio call when not currently recording.
+#[tauri::command]
+pub async fn check_active_call(
+    state: State<'_, AppState>,
+) -> HelpyResult<Option<DetectedCallEvent>> {
+    let repo = state.repo()?;
+    let active_recording = Arc::clone(&state.active_recording);
+    let call_detector = Arc::clone(&state.call_detector);
+    tauri::async_runtime::spawn_blocking(move || {
+        let probe = SystemProcessProbe::new();
+        check_active_call_with_probe(
+            &repo,
+            &active_recording,
+            &call_detector,
+            &probe,
+            Utc::now().timestamp(),
+        )
+    })
+    .await
+    .map_err(|e| HelpyError::Audio(format!("check_active_call worker failed: {e}")))?
+}
+
+/// Suppresses repeat call-detected notifications for `app_name` during the cooldown window.
+#[tauri::command]
+pub async fn dismiss_detected_call(
+    state: State<'_, AppState>,
+    app_name: String,
+) -> HelpyResult<()> {
+    dismiss_detected_call_sync(&state.call_detector, &app_name, Utc::now().timestamp())
+}
+
+/// Computes workspace conversation, action completion, and keyword tracker analytics.
+#[tauri::command]
+pub async fn get_workspace_analytics(
+    state: State<'_, AppState>,
+    tracker_keywords: Option<Vec<String>>,
+) -> HelpyResult<WorkspaceAnalytics> {
+    let repo = state.repo()?;
+    let keywords = tracker_keywords.unwrap_or_default();
+    compute_workspace_analytics(&repo, &keywords)
+}
+
+/// Exports strictly aggregate, PII-free Level 1 Enterprise Edge Telemetry JSON.
+#[tauri::command]
+pub async fn export_telemetry_summary(
+    state: State<'_, AppState>,
+    tracker_keywords: Option<Vec<String>>,
+) -> HelpyResult<String> {
+    let repo = state.repo()?;
+    let keywords = tracker_keywords.unwrap_or_default();
+    export_telemetry_summary_sync(&repo, &keywords)
 }
 
 /// Helper invoked by the system tray `Start Meeting` menu item.
@@ -1234,6 +1345,71 @@ pub fn get_model_presets_sync() -> Vec<ModelPreset> {
     ]
 }
 
+pub fn poll_call_detector_tick(state: &AppState) -> HelpyResult<Option<DetectedCallEvent>> {
+    let repo = state.repo()?;
+    let probe = SystemProcessProbe::new();
+    check_active_call_with_probe(
+        &repo,
+        &state.active_recording,
+        &state.call_detector,
+        &probe,
+        Utc::now().timestamp(),
+    )
+}
+
+pub fn check_active_call_with_probe(
+    repo: &MeetingRepository,
+    active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
+    call_detector: &Arc<Mutex<CallDetector>>,
+    probe: &dyn ProcessProbe,
+    now_epoch: i64,
+) -> HelpyResult<Option<DetectedCallEvent>> {
+    {
+        let rec_guard = active_recording
+            .lock()
+            .map_err(|_| HelpyError::Inference("active recording lock poisoned".to_string()))?;
+        if rec_guard.is_some() {
+            return Ok(None);
+        }
+    }
+
+    let settings = load_settings_from_repo(repo)?;
+    if !settings.call_detector_enabled {
+        return Ok(None);
+    }
+
+    let mut detector = call_detector
+        .lock()
+        .map_err(|_| HelpyError::Audio("call detector lock poisoned".to_string()))?;
+    detector.poll_at(probe, now_epoch)
+}
+
+pub fn dismiss_detected_call_sync(
+    call_detector: &Arc<Mutex<CallDetector>>,
+    app_name: &str,
+    now_epoch: i64,
+) -> HelpyResult<()> {
+    let trimmed = app_name.trim();
+    if trimmed.is_empty() {
+        return Err(HelpyError::Validation(
+            "app_name cannot be empty".to_string(),
+        ));
+    }
+    let mut detector = call_detector
+        .lock()
+        .map_err(|_| HelpyError::Audio("call detector lock poisoned".to_string()))?;
+    detector.dismiss(trimmed, now_epoch);
+    Ok(())
+}
+
+pub fn export_telemetry_summary_sync(
+    repo: &MeetingRepository,
+    tracker_keywords: &[String],
+) -> HelpyResult<String> {
+    let analytics = compute_workspace_analytics(repo, tracker_keywords)?;
+    export_privacy_safe_telemetry_json(&analytics)
+}
+
 /// Tests connectivity to the configured LLM endpoint using credentials from `AppState.secrets`.
 pub fn test_llm_connection_sync(state: &AppState) -> HelpyResult<String> {
     let repo = state.repo()?;
@@ -1684,5 +1860,186 @@ mod tests {
         assert!(presets.iter().any(|p| p.id == "ollama-qwen25-7b"));
         assert!(presets.iter().any(|p| p.id == "ollama-gemma3-4b"));
         assert!(presets.iter().any(|p| p.id == "local-whisper-cpp"));
+    }
+
+    #[test]
+    fn v02_p3_get_model_presets_includes_openrouter_free_and_local_ollama() {
+        let presets = get_model_presets();
+        let openrouter = presets
+            .iter()
+            .find(|p| p.id == "openrouter-free")
+            .expect("openrouter-free preset missing");
+        assert_eq!(openrouter.execution_mode, ExecutionMode::Cloud);
+        assert_eq!(openrouter.backend, "openrouter");
+        assert_eq!(openrouter.model, OPENROUTER_FREE_MODEL);
+        assert_eq!(
+            openrouter.secret_key.as_deref(),
+            Some("openrouter_api_key")
+        );
+        assert!(openrouter.is_free);
+
+        let ollama_qwen = presets
+            .iter()
+            .find(|p| p.id == "ollama-qwen25-7b")
+            .expect("ollama-qwen25-7b preset missing");
+        assert_eq!(ollama_qwen.execution_mode, ExecutionMode::Local);
+        assert_eq!(ollama_qwen.backend, "ollama");
+        assert_eq!(ollama_qwen.model, DEFAULT_OLLAMA_MODEL);
+        assert_eq!(ollama_qwen.secret_key, None);
+        assert!(ollama_qwen.is_free);
+
+        assert!(presets.iter().any(|p| p.id == "ollama-gemma3-4b"));
+        assert!(presets.iter().any(|p| p.id == "groq-whisper-turbo"));
+        assert!(presets.iter().any(|p| p.id == "local-whisper-cpp"));
+    }
+
+    #[test]
+    fn v02_p3_workspace_analytics_and_telemetry_export_work_via_repo() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+
+        repo.create_meeting(
+            "mtg-v02-p3",
+            Some("Private Roadmap Alignment"),
+            1_700_000_000,
+        )
+        .unwrap();
+        {
+            let conn = db.lock_conn().unwrap();
+            conn.execute(
+                "UPDATE meetings SET status = ?1, ended_at = ?2 WHERE id = ?3",
+                rusqlite::params![
+                    MeetingStatus::Completed.as_str(),
+                    1_700_000_900_i64,
+                    "mtg-v02-p3"
+                ],
+            )
+            .unwrap();
+        }
+        repo.update_manual_notes(
+            "mtg-v02-p3",
+            "Discussed pricing tier with secret-client@example.invalid.",
+        )
+        .unwrap();
+        repo.append_transcript_segment(
+            "mtg-v02-p3",
+            crate::domain::Speaker::Me,
+            0,
+            6_000,
+            "Let us review our annual pricing model.",
+        )
+        .unwrap();
+        repo.append_transcript_segment(
+            "mtg-v02-p3",
+            crate::domain::Speaker::Others,
+            7_000,
+            11_000,
+            "Timeline looks good for Q4.",
+        )
+        .unwrap();
+
+        let insights = MeetingInsights {
+            title: "Private Roadmap Alignment".to_string(),
+            language: MeetingLanguage::En,
+            executive_summary: "Aligned on pricing and Q4 launch timeline.".to_string(),
+            key_decisions: vec!["Confirm pricing tier".to_string()],
+            action_items: vec![ActionItem {
+                task: "Publish Q4 pricing sheet".to_string(),
+                owner: ActionOwner::Me,
+                due_hint: Some("Friday".to_string()),
+                priority: ActionPriority::High,
+            }],
+            follow_up_suggestions: vec![],
+            open_questions: vec![],
+        };
+        update_insights_sync(&repo, "mtg-v02-p3", insights, Some(vec![true])).unwrap();
+
+        let keywords = vec!["pricing".to_string(), "timeline".to_string()];
+        let analytics = compute_workspace_analytics(&repo, &keywords).unwrap();
+        assert_eq!(analytics.total_meetings, 1);
+        assert!((analytics.total_call_minutes - 15.0).abs() < 1e-6);
+        assert!((analytics.action_completion_rate - 1.0).abs() < 1e-6);
+        assert_eq!(analytics.tracker_hits.len(), 2);
+        assert!(analytics
+            .tracker_hits
+            .iter()
+            .any(|h| h.keyword == "pricing" && h.match_count >= 3));
+
+        let telemetry_json = export_telemetry_summary_sync(&repo, &keywords).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&telemetry_json).unwrap();
+        assert_eq!(parsed["schema_version"], "helpy.edge_telemetry.v1");
+        assert_eq!(parsed["total_meetings"], 1);
+        assert_eq!(parsed["total_action_items_completed"], 1);
+        assert!(!telemetry_json.contains("Private Roadmap Alignment"));
+        assert!(!telemetry_json.contains("secret-client@example.invalid"));
+        assert!(!telemetry_json.contains("mtg-v02-p3"));
+    }
+
+    #[test]
+    fn v02_p3_call_detector_dismiss_suppresses_repeat_alert() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+        let active_recording: Arc<Mutex<Option<ActiveRecordingHandle>>> =
+            Arc::new(Mutex::new(None));
+        let call_detector = Arc::new(Mutex::new(CallDetector::with_cooldown(300)));
+        let zoom_probe = crate::detector::MockProcessProbe::new(vec![
+            "/Applications/zoom.us.app/Contents/MacOS/zoom.us".to_string(),
+        ]);
+
+        let first = check_active_call_with_probe(
+            &repo,
+            &active_recording,
+            &call_detector,
+            &zoom_probe,
+            10_000,
+        )
+        .unwrap();
+        assert_eq!(
+            first.as_ref().map(|e| e.app_name.as_str()),
+            Some("Zoom")
+        );
+
+        dismiss_detected_call_sync(&call_detector, "Zoom", 10_010).unwrap();
+
+        // Suppressed within cooldown window even after initial detection
+        let suppressed = check_active_call_with_probe(
+            &repo,
+            &active_recording,
+            &call_detector,
+            &zoom_probe,
+            10_200,
+        )
+        .unwrap();
+        assert_eq!(suppressed, None);
+
+        // Disabling call detector in settings suppresses alerts even after cooldown expires
+        let mut settings = load_settings_from_repo(&repo).unwrap();
+        settings.call_detector_enabled = false;
+        save_settings_to_repo(&repo, &settings).unwrap();
+        let disabled = check_active_call_with_probe(
+            &repo,
+            &active_recording,
+            &call_detector,
+            &zoom_probe,
+            10_400,
+        )
+        .unwrap();
+        assert_eq!(disabled, None);
+
+        // Re-enabling after cooldown allows detection again
+        settings.call_detector_enabled = true;
+        save_settings_to_repo(&repo, &settings).unwrap();
+        let resumed = check_active_call_with_probe(
+            &repo,
+            &active_recording,
+            &call_detector,
+            &zoom_probe,
+            10_400,
+        )
+        .unwrap();
+        assert_eq!(
+            resumed.as_ref().map(|e| e.app_name.as_str()),
+            Some("Zoom")
+        );
     }
 }

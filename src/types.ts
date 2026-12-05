@@ -104,8 +104,101 @@ export interface MeetingDetail {
 }
 
 export type SttModelOption = "large-v3-turbo-q5" | "small-q5";
-export type SttBackendOption = "whisper_cpp" | "mlx_whisper" | "mock";
-export type LlmBackendOption = "ollama" | "llama_server" | "remote";
+export type SttBackendOption =
+  | "whisper_cpp"
+  | "mlx_whisper"
+  | "mock"
+  | "groq_whisper"
+  | "openai_whisper";
+export type LlmBackendOption = "ollama" | "llama_server" | "remote" | "openrouter";
+export type ExecutionMode = "local" | "cloud" | "hybrid";
+export type ThemeOption = "dark" | "light" | "system";
+
+export interface ModelPreset {
+  id: string;
+  name: string;
+  kind: string;
+  execution_mode: ExecutionMode;
+  backend: string;
+  base_url: string;
+  model: string;
+  secret_key: string | null;
+  description: string;
+  is_free: boolean;
+}
+
+export interface DetectedCallEvent {
+  app_name: string;
+  suggested_title: string;
+  detected_at: number;
+}
+
+export interface CalendarAttendee {
+  name: string | null;
+  email: string | null;
+}
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  start_at: number;
+  end_at: number;
+  attendees: CalendarAttendee[];
+  notes: string | null;
+  meeting_url: string | null;
+}
+
+export interface CalendarQueryResponse {
+  status: string;
+  events: CalendarEvent[];
+}
+
+export interface PreMeetingBrief {
+  event: CalendarEvent;
+  related_meetings: MeetingSearchResult[];
+  open_action_items: string[];
+  last_summary: string | null;
+}
+
+export interface MeetingAnalytics {
+  meeting_id: string;
+  title: string;
+  started_at: number;
+  duration_seconds: number;
+  me_talk_ms: number;
+  others_talk_ms: number;
+  talk_to_listen_ratio: number;
+  longest_me_monologue_ms: number;
+  action_items_total: number;
+  action_items_completed: number;
+  speed_to_follow_up_seconds: number | null;
+  risk_alert_count: number;
+}
+
+export interface DailyMeetingStat {
+  date: string;
+  meeting_count: number;
+  total_minutes: number;
+}
+
+export interface TrackerHit {
+  keyword: string;
+  match_count: number;
+  meeting_ids: string[];
+}
+
+export interface WorkspaceAnalytics {
+  total_meetings: number;
+  total_call_minutes: number;
+  avg_duration_minutes: number;
+  avg_talk_to_listen_ratio: number;
+  action_completion_rate: number;
+  avg_speed_to_follow_up_seconds: number | null;
+  total_dispatches_sent: number;
+  meetings_by_day: DailyMeetingStat[];
+  tracker_hits: TrackerHit[];
+  per_meeting: MeetingAnalytics[];
+}
 
 export interface AppSettings {
   stt_model: SttModelOption;
@@ -118,6 +211,15 @@ export interface AppSettings {
   whisper_binary_path: string | null;
   whisper_model_path: string | null;
   auto_dispatch_enabled: boolean;
+  execution_mode: ExecutionMode;
+  onboarding_completed: boolean;
+  stt_cloud_base_url: string;
+  stt_cloud_model: string;
+  stt_secret_key: string | null;
+  call_detector_enabled: boolean;
+  calendar_sync_enabled: boolean;
+  theme: ThemeOption;
+  custom_vocabulary: string | null;
 }
 
 export interface AppSnapshot {

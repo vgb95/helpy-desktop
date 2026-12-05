@@ -4,23 +4,36 @@ import {
   KeyRound,
   Plug,
   Search,
+  Sparkles,
   Trash2,
+  Wand2,
 } from "lucide-react";
+import { AnalyticsPanel } from "./AnalyticsPanel";
 import type {
   AppSettings,
   AudioDiagnosticReport,
   Connector,
+  ExecutionMode,
   LlmBackendOption,
   Meeting,
   MeetingSearchResult,
+  ModelPreset,
   SttBackendOption,
   SttModelOption,
+  ThemeOption,
+  WorkspaceAnalytics,
 } from "../types";
 
 interface HistorySettingsViewProps {
   meetings: Meeting[];
   connectors: Connector[];
   settings: AppSettings;
+  presets: ModelPreset[];
+  analytics: WorkspaceAnalytics | null;
+  trackerInput: string;
+  onChangeTrackerInput: (val: string) => void;
+  onApplyTrackers: () => void;
+  onExportTelemetry: () => Promise<string>;
   onSelectMeeting: (meetingId: string) => void;
   onSearchMeetings: (query: string) => Promise<MeetingSearchResult[]>;
   onSaveSettings: (settings: AppSettings) => Promise<void>;
@@ -29,7 +42,11 @@ interface HistorySettingsViewProps {
   onDeleteConnector: (connectorId: string) => Promise<void>;
   onTestConnector: (connectorId: string) => Promise<string>;
   onTestAudio: () => Promise<AudioDiagnosticReport>;
+  onTestLlm: () => Promise<string>;
+  onOpenOnboarding: () => void;
 }
+
+type SectionFilter = "all" | "history" | "analytics" | "ai" | "connectors";
 
 const CONNECTOR_CONFIG_TEMPLATES: Record<string, string> = {
   markdown: JSON.stringify({ output_dir: "~/Documents/HelpyNotes" }, null, 2),
@@ -76,6 +93,12 @@ export function HistorySettingsView({
   meetings,
   connectors,
   settings,
+  presets,
+  analytics,
+  trackerInput,
+  onChangeTrackerInput,
+  onApplyTrackers,
+  onExportTelemetry,
   onSelectMeeting,
   onSearchMeetings,
   onSaveSettings,
@@ -84,15 +107,21 @@ export function HistorySettingsView({
   onDeleteConnector,
   onTestConnector,
   onTestAudio,
+  onTestLlm,
+  onOpenOnboarding,
 }: HistorySettingsViewProps) {
+  const [activeSection, setActiveSection] = useState<SectionFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<MeetingSearchResult[] | null>(null);
 
   const [settingsDraft, setSettingsDraft] = useState<AppSettings>(settings);
   const [byokSecretValue, setByokSecretValue] = useState("");
+  const [openRouterKeyValue, setOpenRouterKeyValue] = useState("");
+  const [groqKeyValue, setGroqKeyValue] = useState("");
   const [settingsFeedback, setSettingsFeedback] = useState<string | null>(null);
 
   const [audioReport, setAudioReport] = useState<AudioDiagnosticReport | null>(null);
+  const [llmFeedback, setLlmFeedback] = useState<string | null>(null);
 
   const [connId, setConnId] = useState("conn-new");
   const [connType, setConnType] = useState("markdown");
@@ -119,23 +148,52 @@ export function HistorySettingsView({
     setSearchHits(hits);
   };
 
+  const applyPreset = (preset: ModelPreset) => {
+    if (preset.kind === "llm") {
+      setSettingsDraft((prev) => ({
+        ...prev,
+        execution_mode: preset.execution_mode,
+        llm_backend: preset.backend as LlmBackendOption,
+        llm_base_url: preset.base_url,
+        llm_model: preset.model,
+        byok_secret_key: preset.secret_key,
+      }));
+      setSettingsFeedback(`Applied LLM preset: ${preset.name}. Click Save Settings to persist.`);
+    } else {
+      setSettingsDraft((prev) => ({
+        ...prev,
+        stt_backend: preset.backend as SttBackendOption,
+        stt_cloud_base_url: preset.base_url || prev.stt_cloud_base_url,
+        stt_cloud_model:
+          preset.backend === "groq_whisper" ? preset.model : prev.stt_cloud_model,
+        stt_secret_key: preset.secret_key ?? prev.stt_secret_key,
+      }));
+      setSettingsFeedback(`Applied STT preset: ${preset.name}. Click Save Settings to persist.`);
+    }
+  };
+
   const handleSaveSettingsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSettingsFeedback(null);
-    await onSaveSettings(settingsDraft);
+    let nextSettings = { ...settingsDraft };
 
     if (byokSecretValue.trim()) {
-      const secretKey = settingsDraft.byok_secret_key?.trim() || "byok_api_key";
+      const secretKey = nextSettings.byok_secret_key?.trim() || "byok_api_key";
       await onSaveSecret(secretKey, byokSecretValue.trim());
-      if (!settingsDraft.byok_secret_key?.trim()) {
-        await onSaveSettings({ ...settingsDraft, byok_secret_key: secretKey });
-      }
+      nextSettings = { ...nextSettings, byok_secret_key: secretKey };
       setByokSecretValue("");
-      setSettingsFeedback("Settings saved and BYOK key stored in OS Keychain.");
-      return;
+    }
+    if (openRouterKeyValue.trim()) {
+      await onSaveSecret("openrouter_api_key", openRouterKeyValue.trim());
+      setOpenRouterKeyValue("");
+    }
+    if (groqKeyValue.trim()) {
+      await onSaveSecret("groq_api_key", groqKeyValue.trim());
+      setGroqKeyValue("");
     }
 
-    setSettingsFeedback("Settings saved locally.");
+    await onSaveSettings(nextSettings);
+    setSettingsFeedback("Settings saved and API secrets isolated in OS Keychain.");
   };
 
   const handleSaveConnectorSubmit = async (e: React.FormEvent) => {
@@ -171,6 +229,16 @@ export function HistorySettingsView({
     setAudioReport(report);
   };
 
+  const handleTestLlm = async () => {
+    setLlmFeedback(null);
+    try {
+      const msg = await onTestLlm();
+      setLlmFeedback(msg);
+    } catch (err) {
+      setLlmFeedback(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const displayedMeetings = searchHits
     ? searchHits.map((hit) => ({
         meeting: hit.meeting,
@@ -178,417 +246,706 @@ export function HistorySettingsView({
       }))
     : meetings.map((m) => ({ meeting: m, snippet: m.manual_notes }));
 
+  const showSection = (section: Exclude<SectionFilter, "all">) =>
+    activeSection === "all" || activeSection === section;
+
   return (
     <div className="space-y-6">
-      <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-base font-semibold text-stone-900">
-            Meeting History (FTS5 Search)
-          </h2>
-          <div className="relative w-full sm:w-80">
-            <Search
-              className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-stone-400"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              aria-label="Search meetings"
-              value={searchQuery}
-              onChange={(e) => void handleSearchChange(e.target.value)}
-              placeholder="Search titles, notes, insights, transcripts..."
-              className="w-full rounded-lg border border-stone-200 bg-stone-50 py-2 pr-3 pl-9 text-xs text-stone-900 placeholder:text-stone-400 focus:border-stone-400 focus:bg-white focus:outline-none"
-            />
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-stone-200 bg-white p-1 dark:border-zinc-800 dark:bg-zinc-900">
+          {(
+            [
+              ["all", "All"],
+              ["history", "History"],
+              ["analytics", "Analytics"],
+              ["ai", "AI & Audio"],
+              ["connectors", "Connectors"],
+            ] as Array<[SectionFilter, string]>
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveSection(id)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                activeSection === id
+                  ? "bg-indigo-600 text-white"
+                  : "text-stone-600 hover:text-stone-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
-        <ul className="mt-4 divide-y divide-stone-100">
-          {displayedMeetings.length === 0 ? (
-            <li className="py-4 text-sm text-stone-500">No matching meetings found.</li>
-          ) : (
-            displayedMeetings.map(({ meeting, snippet }) => (
-              <li key={meeting.id} className="py-3">
-                <button
-                  type="button"
-                  onClick={() => onSelectMeeting(meeting.id)}
-                  className="flex w-full items-start justify-between gap-3 rounded-lg p-2 text-left hover:bg-stone-50"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-stone-900">
-                      {meeting.title || "Untitled Meeting"}
-                    </p>
-                    {snippet && (
-                      <p className="mt-0.5 truncate text-xs text-stone-500">
-                        {snippet}
-                      </p>
-                    )}
-                  </div>
-                  <span className="shrink-0 rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-medium text-stone-700">
-                    {meeting.status}
-                  </span>
-                </button>
-              </li>
-            ))
-          )}
-        </ul>
-      </section>
+        <button
+          type="button"
+          onClick={onOpenOnboarding}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-800 hover:bg-stone-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        >
+          <Wand2 className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+          Setup Wizard
+        </button>
+      </div>
 
-      <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-stone-900">
-              Local AI &amp; Audio Settings
+      {showSection("history") && (
+        <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
+              Meeting History (FTS5 Search)
             </h2>
-            <p className="text-xs text-stone-500">
-              Non-sensitive config persists in SQLite; API keys go straight to OS Keychain.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void handleTestAudio()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-800 hover:bg-stone-50"
-          >
-            <AudioLines className="h-3.5 w-3.5 text-stone-600" aria-hidden="true" />
-            Test Audio
-          </button>
-        </div>
-
-        {audioReport && (
-          <div
-            data-testid="audio-diagnostic-report"
-            className="mt-3 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs text-stone-700"
-          >
-            <p className="font-medium text-stone-900">{audioReport.message}</p>
-            <p className="mt-0.5 font-mono text-[11px] text-stone-500">
-              Mic RMS: {audioReport.levels.mic_rms.toFixed(3)} · System RMS:{" "}
-              {audioReport.levels.system_rms.toFixed(3)} · Fixture:{" "}
-              {audioReport.fixture_available ? "ready" : "missing"}
-            </p>
-          </div>
-        )}
-
-        <form onSubmit={(e) => void handleSaveSettingsSubmit(e)} className="mt-4 grid gap-4 sm:grid-cols-2">
-          <div>
-            <label htmlFor="stt-model-select" className="block text-xs font-medium text-stone-700">
-              Local Whisper Model
-            </label>
-            <select
-              id="stt-model-select"
-              value={settingsDraft.stt_model}
-              onChange={(e) =>
-                setSettingsDraft({
-                  ...settingsDraft,
-                  stt_model: e.target.value as SttModelOption,
-                })
-              }
-              className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900"
-            >
-              <option value="large-v3-turbo-q5">large-v3-turbo-q5 (Recommended)</option>
-              <option value="small-q5">small-q5 (Lightweight)</option>
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor="stt-backend-select" className="block text-xs font-medium text-stone-700">
-              STT Backend
-            </label>
-            <select
-              id="stt-backend-select"
-              value={settingsDraft.stt_backend}
-              onChange={(e) =>
-                setSettingsDraft({
-                  ...settingsDraft,
-                  stt_backend: e.target.value as SttBackendOption,
-                })
-              }
-              className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900"
-            >
-              <option value="whisper_cpp">whisper.cpp</option>
-              <option value="mlx_whisper">mlx-whisper (Apple Silicon)</option>
-              <option value="mock">Deterministic Mock STT</option>
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor="llm-backend-select" className="block text-xs font-medium text-stone-700">
-              LLM Backend (Lazy post-Stop)
-            </label>
-            <select
-              id="llm-backend-select"
-              value={settingsDraft.llm_backend}
-              onChange={(e) =>
-                setSettingsDraft({
-                  ...settingsDraft,
-                  llm_backend: e.target.value as LlmBackendOption,
-                })
-              }
-              className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900"
-            >
-              <option value="ollama">Ollama (keep_alive=&quot;0&quot;)</option>
-              <option value="llama_server">llama-server</option>
-              <option value="remote">BYOK OpenAI-Compatible Remote</option>
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor="llm-model-select" className="block text-xs font-medium text-stone-700">
-              LLM Model
-            </label>
-            <input
-              id="llm-model-select"
-              type="text"
-              list="helpy-llm-models"
-              value={settingsDraft.llm_model}
-              onChange={(e) =>
-                setSettingsDraft({ ...settingsDraft, llm_model: e.target.value })
-              }
-              className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900"
-            />
-            <datalist id="helpy-llm-models">
-              <option value="qwen2.5:7b-instruct-q4_K_M" />
-              <option value="gemma3:4b" />
-            </datalist>
-          </div>
-
-          <div>
-            <label htmlFor="llm-base-url" className="block text-xs font-medium text-stone-700">
-              LLM Base URL
-            </label>
-            <input
-              id="llm-base-url"
-              type="url"
-              value={settingsDraft.llm_base_url}
-              onChange={(e) =>
-                setSettingsDraft({ ...settingsDraft, llm_base_url: e.target.value })
-              }
-              className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="byok-key-name" className="block text-xs font-medium text-stone-700">
-              BYOK Keychain Key Name (Optional)
-            </label>
-            <input
-              id="byok-key-name"
-              type="text"
-              value={settingsDraft.byok_secret_key ?? ""}
-              onChange={(e) =>
-                setSettingsDraft({
-                  ...settingsDraft,
-                  byok_secret_key: e.target.value || null,
-                })
-              }
-              placeholder="byok_api_key"
-              className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900"
-            />
-          </div>
-
-          <div className="sm:col-span-2">
-            <label htmlFor="byok-secret-value" className="flex items-center gap-1.5 text-xs font-medium text-stone-700">
-              <KeyRound className="h-3.5 w-3.5 text-stone-500" aria-hidden="true" />
-              BYOK API Key Secret (Stored only in OS Keychain)
-            </label>
-            <input
-              id="byok-secret-value"
-              type="password"
-              value={byokSecretValue}
-              onChange={(e) => setByokSecretValue(e.target.value)}
-              placeholder="Enter secret token to store in Keychain (never written to SQLite)"
-              className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900"
-            />
-          </div>
-
-          <div className="flex items-center justify-between sm:col-span-2">
-            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-stone-700">
+            <div className="relative w-full sm:w-80">
+              <Search
+                className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-stone-400 dark:text-zinc-500"
+                aria-hidden="true"
+              />
               <input
-                type="checkbox"
-                checked={settingsDraft.auto_dispatch_enabled}
+                type="search"
+                aria-label="Search meetings"
+                value={searchQuery}
+                onChange={(e) => void handleSearchChange(e.target.value)}
+                placeholder="Search titles, notes, insights, transcripts..."
+                className="w-full rounded-lg border border-stone-200 bg-stone-50 py-2 pr-3 pl-9 text-xs text-stone-900 placeholder:text-stone-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+              />
+            </div>
+          </div>
+
+          <ul className="mt-4 divide-y divide-stone-100 dark:divide-zinc-800">
+            {displayedMeetings.length === 0 ? (
+              <li className="py-4 text-sm text-stone-500 dark:text-zinc-400">
+                No matching meetings found.
+              </li>
+            ) : (
+              displayedMeetings.map(({ meeting, snippet }) => (
+                <li key={meeting.id} className="py-3">
+                  <button
+                    type="button"
+                    onClick={() => onSelectMeeting(meeting.id)}
+                    className="flex w-full items-start justify-between gap-3 rounded-lg p-2 text-left hover:bg-stone-50 dark:hover:bg-zinc-800/70"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-stone-900 dark:text-zinc-100">
+                        {meeting.title || "Untitled Meeting"}
+                      </p>
+                      {snippet && (
+                        <p className="mt-0.5 truncate text-xs text-stone-500 dark:text-zinc-400">
+                          {snippet}
+                        </p>
+                      )}
+                    </div>
+                    <span className="shrink-0 rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-medium text-stone-700 dark:bg-zinc-800 dark:text-zinc-300">
+                      {meeting.status}
+                    </span>
+                  </button>
+                </li>
+              ))
+            )}
+          </ul>
+        </section>
+      )}
+
+      {showSection("analytics") && (
+        <AnalyticsPanel
+          analytics={analytics}
+          trackerInput={trackerInput}
+          onChangeTrackerInput={onChangeTrackerInput}
+          onApplyTrackers={onApplyTrackers}
+          onExportTelemetry={onExportTelemetry}
+        />
+      )}
+
+      {showSection("ai") && (
+        <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
+                AI Dual Mode, Presets &amp; Audio Settings
+              </h2>
+              <p className="text-xs text-stone-500 dark:text-zinc-400">
+                Non-sensitive config persists in SQLite; API keys go straight to OS Keychain.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleTestLlm()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-800 hover:bg-stone-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+                Test LLM
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleTestAudio()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-800 hover:bg-stone-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <AudioLines className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                Test Audio
+              </button>
+            </div>
+          </div>
+
+          {presets.length > 0 && (
+            <div className="mt-4">
+              <p className="text-[11px] font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
+                Quick Model Presets
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {presets.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => applyPreset(preset)}
+                    className="rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                  >
+                    {preset.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {llmFeedback && (
+            <p
+              data-testid="llm-connection-feedback"
+              className="mt-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2 text-xs text-indigo-700 dark:text-indigo-200"
+            >
+              {llmFeedback}
+            </p>
+          )}
+
+          {audioReport && (
+            <div
+              data-testid="audio-diagnostic-report"
+              className="mt-3 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs text-stone-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
+            >
+              <p className="font-medium text-stone-900 dark:text-zinc-100">
+                {audioReport.message}
+              </p>
+              <p className="mt-0.5 font-mono text-[11px] text-stone-500 dark:text-zinc-400">
+                Mic RMS: {audioReport.levels.mic_rms.toFixed(3)} · System RMS:{" "}
+                {audioReport.levels.system_rms.toFixed(3)} · Fixture:{" "}
+                {audioReport.fixture_available ? "ready" : "missing"}
+              </p>
+            </div>
+          )}
+
+          <form
+            onSubmit={(e) => void handleSaveSettingsSubmit(e)}
+            className="mt-4 grid gap-4 sm:grid-cols-2"
+          >
+            <div>
+              <label
+                htmlFor="execution-mode-select"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                Execution Mode
+              </label>
+              <select
+                id="execution-mode-select"
+                value={settingsDraft.execution_mode}
                 onChange={(e) =>
                   setSettingsDraft({
                     ...settingsDraft,
-                    auto_dispatch_enabled: e.target.checked,
+                    execution_mode: e.target.value as ExecutionMode,
                   })
                 }
-                className="h-4 w-4 rounded border-stone-300"
-              />
-              Enable auto-dispatch for connectors marked auto_dispatch
-            </label>
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              >
+                <option value="local">100% Local (Ollama + Whisper.cpp)</option>
+                <option value="cloud">Cloud Fast Start (OpenRouter + Groq)</option>
+                <option value="hybrid">Hybrid (Local + Cloud Fallback)</option>
+              </select>
+            </div>
 
-            <button
-              type="submit"
-              className="rounded-lg bg-stone-900 px-4 py-2 text-xs font-semibold text-white hover:bg-stone-800"
-            >
-              Save Settings
-            </button>
-          </div>
-        </form>
+            <div>
+              <label
+                htmlFor="theme-select"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                UI Theme
+              </label>
+              <select
+                id="theme-select"
+                value={settingsDraft.theme}
+                onChange={(e) =>
+                  setSettingsDraft({
+                    ...settingsDraft,
+                    theme: e.target.value as ThemeOption,
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              >
+                <option value="dark">Dark Mode</option>
+                <option value="light">Light Mode</option>
+                <option value="system">System Default</option>
+              </select>
+            </div>
 
-        {settingsFeedback && (
-          <p className="mt-3 text-xs font-medium text-emerald-700">{settingsFeedback}</p>
-        )}
-      </section>
+            <div>
+              <label
+                htmlFor="stt-model-select"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                Local Whisper Model
+              </label>
+              <select
+                id="stt-model-select"
+                value={settingsDraft.stt_model}
+                onChange={(e) =>
+                  setSettingsDraft({
+                    ...settingsDraft,
+                    stt_model: e.target.value as SttModelOption,
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              >
+                <option value="large-v3-turbo-q5">large-v3-turbo-q5 (Recommended)</option>
+                <option value="small-q5">small-q5 (Lightweight)</option>
+              </select>
+            </div>
 
-      <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
-        <div className="flex items-center gap-2">
-          <Plug className="h-4 w-4 text-stone-600" aria-hidden="true" />
-          <h2 className="text-base font-semibold text-stone-900">
-            Delivery Connectors
-          </h2>
-        </div>
+            <div>
+              <label
+                htmlFor="stt-backend-select"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                STT Backend
+              </label>
+              <select
+                id="stt-backend-select"
+                value={settingsDraft.stt_backend}
+                onChange={(e) =>
+                  setSettingsDraft({
+                    ...settingsDraft,
+                    stt_backend: e.target.value as SttBackendOption,
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              >
+                <option value="whisper_cpp">whisper.cpp</option>
+                <option value="mlx_whisper">mlx-whisper (Apple Silicon)</option>
+                <option value="groq_whisper">Groq Whisper Turbo (Cloud)</option>
+                <option value="openai_whisper">OpenAI Whisper (Cloud)</option>
+                <option value="mock">Deterministic Mock STT</option>
+              </select>
+            </div>
 
-        <ul className="mt-3 divide-y divide-stone-100">
-          {connectors.map((c) => (
-            <li
-              key={c.id}
-              className="flex flex-wrap items-center justify-between gap-3 py-2.5"
-            >
-              <div>
-                <p className="text-sm font-medium text-stone-900">
-                  {c.name}{" "}
-                  <span className="ml-1 rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[11px] text-stone-600">
-                    {c.connector_type}
-                  </span>
-                </p>
-                <p className="font-mono text-[11px] text-stone-500">{c.config_json}</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleTestConnector(c.id)}
-                  className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50"
-                >
-                  Test Connection
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Delete ${c.name}`}
-                  onClick={() => void onDeleteConnector(c.id)}
-                  className="rounded-lg border border-stone-200 p-1.5 text-stone-500 hover:bg-red-50 hover:text-red-600"
-                >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </div>
-            </li>
-          ))}
-        </ul>
+            <div>
+              <label
+                htmlFor="llm-backend-select"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                LLM Backend (Lazy post-Stop)
+              </label>
+              <select
+                id="llm-backend-select"
+                value={settingsDraft.llm_backend}
+                onChange={(e) =>
+                  setSettingsDraft({
+                    ...settingsDraft,
+                    llm_backend: e.target.value as LlmBackendOption,
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              >
+                <option value="ollama">Ollama (keep_alive=&quot;0&quot;)</option>
+                <option value="openrouter">OpenRouter (Free / Cloud)</option>
+                <option value="llama_server">llama-server</option>
+                <option value="remote">BYOK OpenAI-Compatible Remote</option>
+              </select>
+            </div>
 
-        {connectorFeedback && (
-          <p
-            data-testid="connector-feedback"
-            className="mt-3 rounded-lg bg-stone-100 px-3 py-2 text-xs text-stone-700"
-          >
-            {connectorFeedback}
-          </p>
-        )}
-
-        <form onSubmit={(e) => void handleSaveConnectorSubmit(e)} className="mt-5 grid gap-3 border-t border-stone-100 pt-4 sm:grid-cols-3">
-          <div>
-            <label htmlFor="conn-id" className="block text-xs font-medium text-stone-700">
-              Connector ID
-            </label>
-            <input
-              id="conn-id"
-              type="text"
-              value={connId}
-              onChange={(e) => setConnId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs"
-            />
-          </div>
-          <div>
-            <label htmlFor="conn-type" className="block text-xs font-medium text-stone-700">
-              Type
-            </label>
-            <select
-              id="conn-type"
-              value={connType}
-              onChange={(e) => {
-                const nextType = e.target.value;
-                setConnType(nextType);
-                setConnConfigJson(CONNECTOR_CONFIG_TEMPLATES[nextType] ?? "{}");
-              }}
-              className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs"
-            >
-              <option value="markdown">markdown</option>
-              <option value="telegram">telegram</option>
-              <option value="teams_webhook">teams_webhook</option>
-              <option value="smtp">smtp</option>
-              <option value="email_draft">email_draft</option>
-              <option value="webhook">webhook</option>
-              <option value="whatsapp">whatsapp</option>
-            </select>
-          </div>
-          <div>
-            <label htmlFor="conn-name" className="block text-xs font-medium text-stone-700">
-              Display Name
-            </label>
-            <input
-              id="conn-name"
-              type="text"
-              value={connName}
-              onChange={(e) => setConnName(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs"
-            />
-          </div>
-
-          <div className="sm:col-span-3">
-            <label htmlFor="conn-config-json" className="block text-xs font-medium text-stone-700">
-              Non-Secret Config JSON
-            </label>
-            <textarea
-              id="conn-config-json"
-              rows={3}
-              value={connConfigJson}
-              onChange={(e) => setConnConfigJson(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-stone-200 bg-stone-50 p-2.5 font-mono text-xs"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="conn-secret-key" className="block text-xs font-medium text-stone-700">
-              Keychain Secret Key (Optional)
-            </label>
-            <input
-              id="conn-secret-key"
-              type="text"
-              value={connSecretKey}
-              onChange={(e) => setConnSecretKey(e.target.value)}
-              placeholder="e.g. telegram_bot_token"
-              className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs"
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <label htmlFor="conn-secret-val" className="block text-xs font-medium text-stone-700">
-              Keychain Secret Value (Never persisted in SQLite)
-            </label>
-            <input
-              id="conn-secret-val"
-              type="password"
-              value={connSecretValue}
-              onChange={(e) => setConnSecretValue(e.target.value)}
-              placeholder="Secret token or password"
-              className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs"
-            />
-          </div>
-
-          <div className="flex items-center justify-between sm:col-span-3">
-            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-stone-700">
+            <div>
+              <label
+                htmlFor="llm-model-select"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                LLM Model
+              </label>
               <input
-                type="checkbox"
-                checked={connAutoDispatch}
-                onChange={(e) => setConnAutoDispatch(e.target.checked)}
-                className="h-4 w-4 rounded border-stone-300"
+                id="llm-model-select"
+                type="text"
+                list="helpy-llm-models"
+                value={settingsDraft.llm_model}
+                onChange={(e) =>
+                  setSettingsDraft({ ...settingsDraft, llm_model: e.target.value })
+                }
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
               />
-              Auto-dispatch after Stop when READY_FOR_REVIEW
-            </label>
-            <button
-              type="submit"
-              className="rounded-lg bg-stone-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-stone-800"
-            >
-              Save Connector
-            </button>
+              <datalist id="helpy-llm-models">
+                <option value="openrouter/free" />
+                <option value="qwen2.5:7b-instruct-q4_K_M" />
+                <option value="gemma3:4b" />
+              </datalist>
+            </div>
+
+            <div>
+              <label
+                htmlFor="llm-base-url"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                LLM Base URL
+              </label>
+              <input
+                id="llm-base-url"
+                type="url"
+                value={settingsDraft.llm_base_url}
+                onChange={(e) =>
+                  setSettingsDraft({ ...settingsDraft, llm_base_url: e.target.value })
+                }
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="byok-key-name"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                BYOK Keychain Key Name (Optional)
+              </label>
+              <input
+                id="byok-key-name"
+                type="text"
+                value={settingsDraft.byok_secret_key ?? ""}
+                onChange={(e) =>
+                  setSettingsDraft({
+                    ...settingsDraft,
+                    byok_secret_key: e.target.value || null,
+                  })
+                }
+                placeholder="byok_api_key"
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="openrouter-secret-value"
+                className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+                OpenRouter API Key (OS Keychain)
+              </label>
+              <input
+                id="openrouter-secret-value"
+                type="password"
+                value={openRouterKeyValue}
+                onChange={(e) => setOpenRouterKeyValue(e.target.value)}
+                placeholder="Stored as openrouter_api_key in Keychain"
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="groq-secret-value"
+                className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                Groq API Key (OS Keychain)
+              </label>
+              <input
+                id="groq-secret-value"
+                type="password"
+                value={groqKeyValue}
+                onChange={(e) => setGroqKeyValue(e.target.value)}
+                placeholder="Stored as groq_api_key in Keychain"
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="byok-secret-value"
+                className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-stone-500 dark:text-zinc-400" aria-hidden="true" />
+                BYOK API Key Secret (Stored only in OS Keychain)
+              </label>
+              <input
+                id="byok-secret-value"
+                type="password"
+                value={byokSecretValue}
+                onChange={(e) => setByokSecretValue(e.target.value)}
+                placeholder="Enter secret token to store in Keychain (never written to SQLite)"
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="custom-vocab-input"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                Custom Vocabulary Hints (Optional)
+              </label>
+              <input
+                id="custom-vocab-input"
+                type="text"
+                value={settingsDraft.custom_vocabulary ?? ""}
+                onChange={(e) =>
+                  setSettingsDraft({
+                    ...settingsDraft,
+                    custom_vocabulary: e.target.value || null,
+                  })
+                }
+                placeholder="Helpy, EventKit, OpenRouter, Silero"
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 sm:col-span-2">
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-stone-700 dark:text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={settingsDraft.auto_dispatch_enabled}
+                    onChange={(e) =>
+                      setSettingsDraft({
+                        ...settingsDraft,
+                        auto_dispatch_enabled: e.target.checked,
+                      })
+                    }
+                    className="h-4 w-4 rounded border-stone-300 dark:border-zinc-700"
+                  />
+                  Auto-dispatch
+                </label>
+
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-stone-700 dark:text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={settingsDraft.call_detector_enabled}
+                    onChange={(e) =>
+                      setSettingsDraft({
+                        ...settingsDraft,
+                        call_detector_enabled: e.target.checked,
+                      })
+                    }
+                    className="h-4 w-4 rounded border-stone-300 dark:border-zinc-700"
+                  />
+                  Call Detector
+                </label>
+
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-stone-700 dark:text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={settingsDraft.calendar_sync_enabled}
+                    onChange={(e) =>
+                      setSettingsDraft({
+                        ...settingsDraft,
+                        calendar_sync_enabled: e.target.checked,
+                      })
+                    }
+                    className="h-4 w-4 rounded border-stone-300 dark:border-zinc-700"
+                  />
+                  Calendar Sync
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+              >
+                Save Settings
+              </button>
+            </div>
+          </form>
+
+          {settingsFeedback && (
+            <p className="mt-3 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+              {settingsFeedback}
+            </p>
+          )}
+        </section>
+      )}
+
+      {showSection("connectors") && (
+        <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+          <div className="flex items-center gap-2">
+            <Plug className="h-4 w-4 text-indigo-400" aria-hidden="true" />
+            <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
+              Delivery Connectors
+            </h2>
           </div>
-        </form>
-      </section>
+
+          <ul className="mt-3 divide-y divide-stone-100 dark:divide-zinc-800">
+            {connectors.map((c) => (
+              <li
+                key={c.id}
+                className="flex flex-wrap items-center justify-between gap-3 py-2.5"
+              >
+                <div>
+                  <p className="text-sm font-medium text-stone-900 dark:text-zinc-100">
+                    {c.name}{" "}
+                    <span className="ml-1 rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[11px] text-stone-600 dark:bg-zinc-800 dark:text-zinc-300">
+                      {c.connector_type}
+                    </span>
+                  </p>
+                  <p className="font-mono text-[11px] text-stone-500 dark:text-zinc-400">
+                    {c.config_json}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleTestConnector(c.id)}
+                    className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  >
+                    Test Connection
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${c.name}`}
+                    onClick={() => void onDeleteConnector(c.id)}
+                    className="rounded-lg border border-stone-200 p-1.5 text-stone-500 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-red-500/10 dark:hover:text-red-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+
+          {connectorFeedback && (
+            <p
+              data-testid="connector-feedback"
+              className="mt-3 rounded-lg bg-stone-100 px-3 py-2 text-xs text-stone-700 dark:bg-zinc-800 dark:text-zinc-200"
+            >
+              {connectorFeedback}
+            </p>
+          )}
+
+          <form
+            onSubmit={(e) => void handleSaveConnectorSubmit(e)}
+            className="mt-5 grid gap-3 border-t border-stone-100 pt-4 sm:grid-cols-3 dark:border-zinc-800"
+          >
+            <div>
+              <label
+                htmlFor="conn-id"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                Connector ID
+              </label>
+              <input
+                id="conn-id"
+                type="text"
+                value={connId}
+                onChange={(e) => setConnId(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="conn-type"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                Type
+              </label>
+              <select
+                id="conn-type"
+                value={connType}
+                onChange={(e) => {
+                  const nextType = e.target.value;
+                  setConnType(nextType);
+                  setConnConfigJson(CONNECTOR_CONFIG_TEMPLATES[nextType] ?? "{}");
+                }}
+                className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              >
+                <option value="markdown">markdown</option>
+                <option value="telegram">telegram</option>
+                <option value="teams_webhook">teams_webhook</option>
+                <option value="smtp">smtp</option>
+                <option value="email_draft">email_draft</option>
+                <option value="webhook">webhook</option>
+                <option value="whatsapp">whatsapp</option>
+              </select>
+            </div>
+            <div>
+              <label
+                htmlFor="conn-name"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                Display Name
+              </label>
+              <input
+                id="conn-name"
+                type="text"
+                value={connName}
+                onChange={(e) => setConnName(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+            </div>
+
+            <div className="sm:col-span-3">
+              <label
+                htmlFor="conn-config-json"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                Non-Secret Config JSON
+              </label>
+              <textarea
+                id="conn-config-json"
+                rows={3}
+                value={connConfigJson}
+                onChange={(e) => setConnConfigJson(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-stone-50 p-2.5 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="conn-secret-key"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                Keychain Secret Key (Optional)
+              </label>
+              <input
+                id="conn-secret-key"
+                type="text"
+                value={connSecretKey}
+                onChange={(e) => setConnSecretKey(e.target.value)}
+                placeholder="e.g. telegram_bot_token"
+                className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="conn-secret-val"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                Keychain Secret Value (Never persisted in SQLite)
+              </label>
+              <input
+                id="conn-secret-val"
+                type="password"
+                value={connSecretValue}
+                onChange={(e) => setConnSecretValue(e.target.value)}
+                placeholder="Secret token or password"
+                className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+            </div>
+
+            <div className="flex items-center justify-between sm:col-span-3">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-stone-700 dark:text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={connAutoDispatch}
+                  onChange={(e) => setConnAutoDispatch(e.target.checked)}
+                  className="h-4 w-4 rounded border-stone-300 dark:border-zinc-700"
+                />
+                Auto-dispatch after Stop when READY_FOR_REVIEW
+              </label>
+              <button
+                type="submit"
+                className="rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+              >
+                Save Connector
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
     </div>
   );
 }

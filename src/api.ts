@@ -5,14 +5,23 @@ import type {
   AppSnapshot,
   AudioDiagnosticReport,
   AudioLevels,
+  CalendarEvent,
+  CalendarQueryResponse,
   Connector,
+  DailyMeetingStat,
+  DetectedCallEvent,
   DispatchReceipt,
   DispatchUpdatedEvent,
   Meeting,
+  MeetingAnalytics,
   MeetingDetail,
   MeetingInsights,
   MeetingSearchResult,
+  ModelPreset,
+  PreMeetingBrief,
+  TrackerHit,
   TranscriptSegment,
+  WorkspaceAnalytics,
 } from "./types";
 
 export interface HelpyClient {
@@ -43,12 +52,21 @@ export interface HelpyClient {
   saveSettings(settings: AppSettings): Promise<AppSettings>;
   saveSecret(key: string, value: string): Promise<void>;
   testAudioCapture(): Promise<AudioDiagnosticReport>;
+  getModelPresets(): Promise<ModelPreset[]>;
+  testLlmConnection(): Promise<string>;
+  getUpcomingCalendarEvents(): Promise<CalendarQueryResponse>;
+  getPreMeetingBrief(event: CalendarEvent): Promise<PreMeetingBrief>;
+  checkActiveCall(): Promise<DetectedCallEvent | null>;
+  dismissDetectedCall(appName: string): Promise<void>;
+  getWorkspaceAnalytics(trackerKeywords?: string[]): Promise<WorkspaceAnalytics>;
+  exportTelemetrySummary(trackerKeywords?: string[]): Promise<string>;
   onMeetingStateChanged(cb: (meeting: Meeting) => void): Promise<() => void>;
   onAudioLevels(cb: (levels: AudioLevels) => void): Promise<() => void>;
   onTranscriptSegment(cb: (segment: TranscriptSegment) => void): Promise<() => void>;
   onDispatchUpdated(cb: (event: DispatchUpdatedEvent) => void): Promise<() => void>;
   onTrayStartMeeting(cb: () => void): Promise<() => void>;
   onTrayStopMeeting(cb: () => void): Promise<() => void>;
+  onCallDetected(cb: (evt: DetectedCallEvent) => void): Promise<() => void>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -152,6 +170,42 @@ class TauriHelpyClient implements HelpyClient {
     return invoke<AudioDiagnosticReport>("test_audio_capture");
   }
 
+  getModelPresets(): Promise<ModelPreset[]> {
+    return invoke<ModelPreset[]>("get_model_presets");
+  }
+
+  testLlmConnection(): Promise<string> {
+    return invoke<string>("test_llm_connection");
+  }
+
+  getUpcomingCalendarEvents(): Promise<CalendarQueryResponse> {
+    return invoke<CalendarQueryResponse>("get_upcoming_calendar_events");
+  }
+
+  getPreMeetingBrief(event: CalendarEvent): Promise<PreMeetingBrief> {
+    return invoke<PreMeetingBrief>("get_pre_meeting_brief", { event });
+  }
+
+  checkActiveCall(): Promise<DetectedCallEvent | null> {
+    return invoke<DetectedCallEvent | null>("check_active_call");
+  }
+
+  dismissDetectedCall(appName: string): Promise<void> {
+    return invoke<void>("dismiss_detected_call", { appName });
+  }
+
+  getWorkspaceAnalytics(trackerKeywords?: string[]): Promise<WorkspaceAnalytics> {
+    return invoke<WorkspaceAnalytics>("get_workspace_analytics", {
+      trackerKeywords: trackerKeywords ?? null,
+    });
+  }
+
+  exportTelemetrySummary(trackerKeywords?: string[]): Promise<string> {
+    return invoke<string>("export_telemetry_summary", {
+      trackerKeywords: trackerKeywords ?? null,
+    });
+  }
+
   async onMeetingStateChanged(cb: (meeting: Meeting) => void): Promise<() => void> {
     const unlisten: UnlistenFn = await listen<Meeting>("meeting:state_changed", (e) =>
       cb(e.payload)
@@ -189,7 +243,77 @@ class TauriHelpyClient implements HelpyClient {
     const unlisten: UnlistenFn = await listen("tray:stop_meeting", () => cb());
     return unlisten;
   }
+
+  async onCallDetected(cb: (evt: DetectedCallEvent) => void): Promise<() => void> {
+    const unlisten: UnlistenFn = await listen<DetectedCallEvent>("call:detected", (e) =>
+      cb(e.payload)
+    );
+    return unlisten;
+  }
 }
+
+const DEFAULT_MODEL_PRESETS: ModelPreset[] = [
+  {
+    id: "openrouter-free",
+    name: "OpenRouter Free",
+    kind: "llm",
+    execution_mode: "cloud",
+    backend: "openrouter",
+    base_url: "https://openrouter.ai/api/v1",
+    model: "openrouter/free",
+    secret_key: "openrouter_api_key",
+    description: "Zero-cost cloud insights via OpenRouter free router with automatic schema fallback.",
+    is_free: true,
+  },
+  {
+    id: "ollama-qwen25-7b",
+    name: "Ollama Qwen 2.5 7B",
+    kind: "llm",
+    execution_mode: "local",
+    backend: "ollama",
+    base_url: "http://127.0.0.1:11434/v1",
+    model: "qwen2.5:7b-instruct-q4_K_M",
+    secret_key: null,
+    description: "High-accuracy local quantized 7B model with keep_alive=0 memory release.",
+    is_free: true,
+  },
+  {
+    id: "ollama-gemma3-4b",
+    name: "Ollama Gemma 3 4B",
+    kind: "llm",
+    execution_mode: "local",
+    backend: "ollama",
+    base_url: "http://127.0.0.1:11434/v1",
+    model: "gemma3:4b",
+    secret_key: null,
+    description: "Lightweight local 4B model for 8 GB laptops and fast post-call summaries.",
+    is_free: true,
+  },
+  {
+    id: "groq-whisper-turbo",
+    name: "Groq Whisper Turbo",
+    kind: "stt",
+    execution_mode: "cloud",
+    backend: "groq_whisper",
+    base_url: "https://api.groq.com/openai/v1/audio/transcriptions",
+    model: "whisper-large-v3-turbo",
+    secret_key: "groq_api_key",
+    description: "Ultra-fast cloud Whisper Large v3 Turbo transcription via Groq free tier.",
+    is_free: true,
+  },
+  {
+    id: "local-whisper-cpp",
+    name: "Local Whisper.cpp",
+    kind: "stt",
+    execution_mode: "local",
+    backend: "whisper_cpp",
+    base_url: "",
+    model: "large-v3-turbo-q5",
+    secret_key: null,
+    description: "100% offline quantized whisper.cpp speech-to-text on your machine.",
+    is_free: true,
+  },
+];
 
 export function createInMemoryHelpyClient(): HelpyClient {
   const nowSec = Math.floor(Date.now() / 1000);
@@ -249,6 +373,15 @@ export function createInMemoryHelpyClient(): HelpyClient {
     whisper_binary_path: null,
     whisper_model_path: null,
     auto_dispatch_enabled: true,
+    execution_mode: "local",
+    onboarding_completed: true,
+    stt_cloud_base_url: "https://api.groq.com/openai/v1/audio/transcriptions",
+    stt_cloud_model: "whisper-large-v3-turbo",
+    stt_secret_key: "groq_api_key",
+    call_detector_enabled: true,
+    calendar_sync_enabled: true,
+    theme: "dark",
+    custom_vocabulary: null,
   };
 
   const secrets = new Map<string, string>();
@@ -316,6 +449,23 @@ export function createInMemoryHelpyClient(): HelpyClient {
     ["mtg-demo-1", [false, false]],
   ]);
 
+  const upcomingEvents: CalendarEvent[] = [
+    {
+      id: "evt-demo-1",
+      title: "Q4 Local Privacy Architecture Follow-Up",
+      start_at: nowSec + 900,
+      end_at: nowSec + 2700,
+      attendees: [
+        { name: "Alice Chen", email: "alice@example.invalid" },
+        { name: "Marcus Vance", email: "marcus@example.invalid" },
+      ],
+      notes: "Review Obsidian vault export and memory budget benchmarks.",
+      meeting_url: "https://zoom.us/j/984112233",
+    },
+  ];
+
+  const dismissedApps = new Map<string, number>();
+
   let activeRecordingId: string | null = null;
   let nextSegmentId = 10;
 
@@ -323,6 +473,7 @@ export function createInMemoryHelpyClient(): HelpyClient {
   const levelListeners = new Set<(l: AudioLevels) => void>();
   const segmentListeners = new Set<(s: TranscriptSegment) => void>();
   const dispatchListeners = new Set<(e: DispatchUpdatedEvent) => void>();
+  const callDetectedListeners = new Set<(e: DetectedCallEvent) => void>();
 
   const getDetail = (id: string): MeetingDetail => {
     const meeting = meetings.find((m) => m.id === id);
@@ -368,6 +519,193 @@ export function createInMemoryHelpyClient(): HelpyClient {
       lines.push("", "## Manual Notes", detail.meeting.manual_notes.trim());
     }
     return lines.join("\n");
+  };
+
+  const computeAnalytics = (trackerKeywords: string[] = []): WorkspaceAnalytics => {
+    const dailyMap = new Map<string, { meeting_count: number; total_minutes: number }>();
+    const perMeeting: MeetingAnalytics[] = [];
+    const searchTexts: Array<{ id: string; text: string }> = [];
+
+    let totalDurationSec = 0;
+    let ratioSum = 0;
+    let ratioCount = 0;
+    let totalActions = 0;
+    let totalActionsDone = 0;
+    let followUpSum = 0;
+    let followUpCount = 0;
+    let totalDispatchesSent = 0;
+
+    for (const meeting of meetings) {
+      const segs = segmentsByMeeting.get(meeting.id) ?? [];
+      const logs = dispatchLogsByMeeting.get(meeting.id) ?? [];
+      const parsed: MeetingInsights | null = meeting.insights_json
+        ? (JSON.parse(meeting.insights_json) as MeetingInsights)
+        : null;
+      const title = meeting.title?.trim() || parsed?.title || "Untitled Meeting";
+      const durationSeconds =
+        meeting.ended_at != null
+          ? Math.max(0, meeting.ended_at - meeting.started_at)
+          : Math.floor(
+              segs.reduce((max, s) => Math.max(max, s.end_ms), 0) / 1000
+            );
+      totalDurationSec += durationSeconds;
+
+      let meTalkMs = 0;
+      let othersTalkMs = 0;
+      let longestMeMonologueMs = 0;
+      let activeSpan: [number, number] | null = null;
+
+      for (const seg of segs) {
+        const start = Math.max(0, seg.start_ms);
+        const end = Math.max(start, seg.end_ms);
+        const dur = end - start;
+        if (seg.speaker === "me") {
+          meTalkMs += dur;
+          if (activeSpan && start - activeSpan[1] <= 3000) {
+            activeSpan = [activeSpan[0], Math.max(activeSpan[1], end)];
+          } else {
+            if (activeSpan) {
+              longestMeMonologueMs = Math.max(
+                longestMeMonologueMs,
+                activeSpan[1] - activeSpan[0]
+              );
+            }
+            activeSpan = [start, end];
+          }
+        } else {
+          othersTalkMs += dur;
+          if (activeSpan) {
+            longestMeMonologueMs = Math.max(
+              longestMeMonologueMs,
+              activeSpan[1] - activeSpan[0]
+            );
+            activeSpan = null;
+          }
+        }
+      }
+      if (activeSpan) {
+        longestMeMonologueMs = Math.max(
+          longestMeMonologueMs,
+          activeSpan[1] - activeSpan[0]
+        );
+      }
+
+      const totalTalk = meTalkMs + othersTalkMs;
+      const talkToListenRatio = totalTalk > 0 ? meTalkMs / totalTalk : 0;
+      if (totalTalk > 0) {
+        ratioSum += talkToListenRatio;
+        ratioCount += 1;
+      }
+
+      const actionItemsTotal = parsed ? parsed.action_items.length : 0;
+      const riskAlertCount = parsed
+        ? parsed.follow_up_suggestions.filter((s) => s.type === "risk_alert").length
+        : 0;
+      const checks = actionChecksByMeeting.get(meeting.id) ?? [];
+      const actionItemsCompleted = checks
+        .slice(0, actionItemsTotal)
+        .filter(Boolean).length;
+      totalActions += actionItemsTotal;
+      totalActionsDone += actionItemsCompleted;
+
+      let firstSentAt: number | null = null;
+      for (const log of logs) {
+        if (log.status === "SENT") {
+          totalDispatchesSent += 1;
+          if (log.sent_at != null) {
+            firstSentAt =
+              firstSentAt == null ? log.sent_at : Math.min(firstSentAt, log.sent_at);
+          }
+        }
+      }
+
+      const speedToFollowUp =
+        meeting.ended_at != null && firstSentAt != null
+          ? Math.max(0, firstSentAt - meeting.ended_at)
+          : null;
+      if (speedToFollowUp != null) {
+        followUpSum += speedToFollowUp;
+        followUpCount += 1;
+      }
+
+      const dateStr = new Date(meeting.started_at * 1000).toISOString().slice(0, 10);
+      const prevDay = dailyMap.get(dateStr) ?? { meeting_count: 0, total_minutes: 0 };
+      dailyMap.set(dateStr, {
+        meeting_count: prevDay.meeting_count + 1,
+        total_minutes: prevDay.total_minutes + durationSeconds / 60,
+      });
+
+      const searchable = [
+        title,
+        meeting.manual_notes,
+        meeting.insights_json ?? "",
+        ...segs.map((s) => s.text),
+      ]
+        .join("\n")
+        .toLowerCase();
+      searchTexts.push({ id: meeting.id, text: searchable });
+
+      perMeeting.push({
+        meeting_id: meeting.id,
+        title,
+        started_at: meeting.started_at,
+        duration_seconds: durationSeconds,
+        me_talk_ms: meTalkMs,
+        others_talk_ms: othersTalkMs,
+        talk_to_listen_ratio: talkToListenRatio,
+        longest_me_monologue_ms: longestMeMonologueMs,
+        action_items_total: actionItemsTotal,
+        action_items_completed: actionItemsCompleted,
+        speed_to_follow_up_seconds: speedToFollowUp,
+        risk_alert_count: riskAlertCount,
+      });
+    }
+
+    const trackerHits: TrackerHit[] = trackerKeywords
+      .map((kw) => kw.trim())
+      .filter(Boolean)
+      .map((keyword) => {
+        const needle = keyword.toLowerCase();
+        let matchCount = 0;
+        const meetingIds: string[] = [];
+        for (const item of searchTexts) {
+          const matches = item.text.split(needle).length - 1;
+          if (matches > 0) {
+            matchCount += matches;
+            meetingIds.push(item.id);
+          }
+        }
+        return {
+          keyword,
+          match_count: matchCount,
+          meeting_ids: meetingIds,
+        };
+      });
+
+    const meetingsByDay: DailyMeetingStat[] = Array.from(dailyMap.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, stat]) => ({
+        date,
+        meeting_count: stat.meeting_count,
+        total_minutes: stat.total_minutes,
+      }));
+
+    const totalMeetings = perMeeting.length;
+    const totalCallMinutes = totalDurationSec / 60;
+
+    return {
+      total_meetings: totalMeetings,
+      total_call_minutes: totalCallMinutes,
+      avg_duration_minutes: totalMeetings > 0 ? totalCallMinutes / totalMeetings : 0,
+      avg_talk_to_listen_ratio: ratioCount > 0 ? ratioSum / ratioCount : 0,
+      action_completion_rate: totalActions > 0 ? totalActionsDone / totalActions : 0,
+      avg_speed_to_follow_up_seconds:
+        followUpCount > 0 ? followUpSum / followUpCount : null,
+      total_dispatches_sent: totalDispatchesSent,
+      meetings_by_day: meetingsByDay,
+      tracker_hits: trackerHits,
+      per_meeting: perMeeting,
+    };
   };
 
   return {
@@ -629,6 +967,129 @@ export function createInMemoryHelpyClient(): HelpyClient {
       };
     },
 
+    async getModelPresets(): Promise<ModelPreset[]> {
+      return DEFAULT_MODEL_PRESETS.map((p) => ({ ...p }));
+    },
+
+    async testLlmConnection(): Promise<string> {
+      return `Connected to ${settings.llm_model} (${settings.llm_backend}) at ${settings.llm_base_url}`;
+    },
+
+    async getUpcomingCalendarEvents(): Promise<CalendarQueryResponse> {
+      if (!settings.calendar_sync_enabled) {
+        return { status: "disabled", events: [] };
+      }
+      return {
+        status: "ok",
+        events: upcomingEvents.map((e) => ({ ...e })),
+      };
+    },
+
+    async getPreMeetingBrief(event: CalendarEvent): Promise<PreMeetingBrief> {
+      const tokens = event.title
+        .split(/\W+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 2);
+      const matched = new Map<string, MeetingSearchResult>();
+      for (const token of tokens) {
+        const hits = await this.searchMeetings(token);
+        for (const hit of hits) {
+          if (!matched.has(hit.meeting.id)) {
+            matched.set(hit.meeting.id, hit);
+          }
+        }
+      }
+      const relatedMeetings = Array.from(matched.values()).slice(0, 5);
+      let lastSummary: string | null = null;
+      const openActionItems: string[] = [];
+
+      for (const hit of relatedMeetings) {
+        if (!hit.meeting.insights_json) {
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(hit.meeting.insights_json) as MeetingInsights;
+          if (!lastSummary && parsed.executive_summary) {
+            lastSummary = parsed.executive_summary;
+          }
+          const checks = actionChecksByMeeting.get(hit.meeting.id) ?? [];
+          parsed.action_items.forEach((item, idx) => {
+            if (!checks[idx] && !openActionItems.includes(item.task)) {
+              openActionItems.push(item.task);
+            }
+          });
+        } catch {
+          // ignore malformed insights JSON in mock
+        }
+      }
+
+      return {
+        event: { ...event },
+        related_meetings: relatedMeetings,
+        open_action_items: openActionItems,
+        last_summary: lastSummary,
+      };
+    },
+
+    async checkActiveCall(): Promise<DetectedCallEvent | null> {
+      if (activeRecordingId || !settings.call_detector_enabled) {
+        return null;
+      }
+      const now = Math.floor(Date.now() / 1000);
+      const suppressedUntil = dismissedApps.get("Zoom") ?? 0;
+      if (now < suppressedUntil) {
+        return null;
+      }
+      return null;
+    },
+
+    async dismissDetectedCall(appName: string): Promise<void> {
+      dismissedApps.set(appName, Math.floor(Date.now() / 1000) + 300);
+    },
+
+    async getWorkspaceAnalytics(trackerKeywords?: string[]): Promise<WorkspaceAnalytics> {
+      return computeAnalytics(trackerKeywords ?? []);
+    },
+
+    async exportTelemetrySummary(trackerKeywords?: string[]): Promise<string> {
+      const analytics = computeAnalytics(trackerKeywords ?? []);
+      const totalActionItems = analytics.per_meeting.reduce(
+        (sum, m) => sum + m.action_items_total,
+        0
+      );
+      const totalActionItemsCompleted = analytics.per_meeting.reduce(
+        (sum, m) => sum + m.action_items_completed,
+        0
+      );
+      const totalRiskAlerts = analytics.per_meeting.reduce(
+        (sum, m) => sum + m.risk_alert_count,
+        0
+      );
+
+      return JSON.stringify(
+        {
+          schema_version: "helpy.edge_telemetry.v1",
+          total_meetings: analytics.total_meetings,
+          total_call_minutes: analytics.total_call_minutes,
+          avg_duration_minutes: analytics.avg_duration_minutes,
+          avg_talk_to_listen_ratio: analytics.avg_talk_to_listen_ratio,
+          action_completion_rate: analytics.action_completion_rate,
+          avg_speed_to_follow_up_seconds: analytics.avg_speed_to_follow_up_seconds,
+          total_dispatches_sent: analytics.total_dispatches_sent,
+          total_action_items: totalActionItems,
+          total_action_items_completed: totalActionItemsCompleted,
+          total_risk_alerts: totalRiskAlerts,
+          meetings_by_day: analytics.meetings_by_day,
+          tracker_keyword_counts: analytics.tracker_hits.map((h) => ({
+            keyword: h.keyword,
+            match_count: h.match_count,
+          })),
+        },
+        null,
+        2
+      );
+    },
+
     async onMeetingStateChanged(cb) {
       stateListeners.add(cb);
       return () => stateListeners.delete(cb);
@@ -655,6 +1116,11 @@ export function createInMemoryHelpyClient(): HelpyClient {
 
     async onTrayStopMeeting() {
       return () => {};
+    },
+
+    async onCallDetected(cb) {
+      callDetectedListeners.add(cb);
+      return () => callDetectedListeners.delete(cb);
     },
   };
 }
