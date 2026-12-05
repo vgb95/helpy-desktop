@@ -27,7 +27,9 @@ impl Database {
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;",
+             PRAGMA synchronous = NORMAL;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -16000;",
         )?;
         migrations::run_migrations(&mut conn)?;
         Ok(Self {
@@ -55,5 +57,39 @@ impl Database {
     /// Returns a repository backed by this database connection.
     pub fn repository(&self) -> MeetingRepository {
         MeetingRepository::new(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn v04_p1_sqlite_disk_open_enables_wal_and_performance_pragmas() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("wal_check.db");
+        let db = Database::open(&db_path).unwrap();
+        let conn = db.lock_conn().unwrap();
+
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+
+        let foreign_keys: i64 = conn
+            .query_row("PRAGMA foreign_keys;", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(foreign_keys, 1);
+
+        let temp_store: i64 = conn
+            .query_row("PRAGMA temp_store;", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(temp_store, 2);
+
+        let cache_size: i64 = conn
+            .query_row("PRAGMA cache_size;", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(cache_size, -16000);
     }
 }

@@ -10,6 +10,7 @@ pub mod domain;
 pub mod error;
 pub mod inference;
 pub mod llm;
+pub mod runtime;
 pub mod secrets;
 pub mod simulator;
 pub mod tray;
@@ -95,6 +96,10 @@ pub fn run() {
             commands::sign_out,
             commands::run_simulated_meeting,
             commands::get_team_admin_overview,
+            commands::get_local_runtime_status,
+            commands::provision_local_runtime,
+            commands::sync_telemetry_to_webapp,
+            commands::publish_shareable_summary,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Helpy");

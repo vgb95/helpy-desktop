@@ -34,6 +34,24 @@ pub enum AccountRole {
     Admin,
 }
 
+/// Subscription billing status for the signed-in workspace account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SubscriptionStatus {
+    #[default]
+    Active,
+    Trialing,
+    PastDue,
+}
+
+fn default_subscription_status() -> SubscriptionStatus {
+    SubscriptionStatus::Active
+}
+
+fn default_seats_licensed() -> u32 {
+    1
+}
+
 /// Non-sensitive authenticated session metadata persisted in SQLite `app_settings`.
 ///
 /// The actual session token and any license key live exclusively in `SecretStore`.
@@ -48,6 +66,12 @@ pub struct AuthSession {
     pub auth_method: String,
     pub signed_in_at: i64,
     pub session_secret_key: String,
+    #[serde(default = "default_subscription_status")]
+    pub subscription_status: SubscriptionStatus,
+    #[serde(default)]
+    pub trial_days_remaining: Option<u32>,
+    #[serde(default = "default_seats_licensed")]
+    pub seats_licensed: u32,
 }
 
 /// Input payload accepted by `sign_in` across local demo, email, SSO, and license modes.
@@ -106,9 +130,48 @@ impl AuthProvider for LocalAuthProvider {
         let display_override = non_empty_trimmed(req.display_name.as_deref());
         let mut license_to_store: Option<String> = None;
 
-        let (user_id, email, display_name, organization, plan, role, auth_method) = match mode
-            .as_str()
-        {
+        let (
+            user_id,
+            email,
+            display_name,
+            organization,
+            plan,
+            role,
+            auth_method,
+            subscription_status,
+            trial_days_remaining,
+            seats_licensed,
+        ) = match mode.as_str() {
+            "trial_pro" => {
+                let email = match non_empty_trimmed(req.email.as_deref()) {
+                    Some(raw) => validate_email(Some(&raw))?,
+                    None => "trial@helpy.ai".to_string(),
+                };
+                let display_name = display_override.unwrap_or_else(|| {
+                    if email == "trial@helpy.ai" {
+                        "Alex Rivera".to_string()
+                    } else {
+                        derive_name_from_email(&email)
+                    }
+                });
+                let organization = if email == "trial@helpy.ai" {
+                    "Helpy Pro Trial".to_string()
+                } else {
+                    derive_org_from_email(&email)
+                };
+                (
+                    format!("usr-trial-{}", Uuid::new_v4()),
+                    email,
+                    display_name,
+                    organization,
+                    AccountPlan::Pro,
+                    AccountRole::Member,
+                    "trial_pro".to_string(),
+                    SubscriptionStatus::Trialing,
+                    Some(14),
+                    1,
+                )
+            }
             "demo_pro" => (
                 "usr-demo-pro".to_string(),
                 "pro@helpy.ai".to_string(),
@@ -117,6 +180,9 @@ impl AuthProvider for LocalAuthProvider {
                 AccountPlan::Pro,
                 AccountRole::Member,
                 "demo_pro".to_string(),
+                SubscriptionStatus::Trialing,
+                Some(14),
+                1,
             ),
             "demo_admin" => (
                 "usr-demo-admin".to_string(),
@@ -126,6 +192,9 @@ impl AuthProvider for LocalAuthProvider {
                 AccountPlan::Enterprise,
                 AccountRole::Admin,
                 "demo_admin".to_string(),
+                SubscriptionStatus::Active,
+                None,
+                25,
             ),
             "guest" => (
                 "usr-local-guest".to_string(),
@@ -135,6 +204,9 @@ impl AuthProvider for LocalAuthProvider {
                 AccountPlan::Starter,
                 AccountRole::Member,
                 "guest".to_string(),
+                SubscriptionStatus::Active,
+                None,
+                1,
             ),
             "email" => {
                 let valid_email = validate_email(req.email.as_deref())?;
@@ -159,6 +231,9 @@ impl AuthProvider for LocalAuthProvider {
                     AccountPlan::Pro,
                     AccountRole::Member,
                     "email".to_string(),
+                    SubscriptionStatus::Trialing,
+                    Some(14),
+                    1,
                 )
             }
             "sso" => {
@@ -183,6 +258,9 @@ impl AuthProvider for LocalAuthProvider {
                     AccountPlan::Enterprise,
                     role,
                     "sso".to_string(),
+                    SubscriptionStatus::Active,
+                    None,
+                    25,
                 )
             }
             "license" => {
@@ -195,7 +273,7 @@ impl AuthProvider for LocalAuthProvider {
                         HelpyError::Validation("license key cannot be empty".to_string())
                     })?;
 
-                let (plan, role) = parse_license_tier(raw_key)?;
+                let (plan, role, seats_licensed) = parse_license_tier(raw_key)?;
                 license_to_store = Some(raw_key.to_string());
 
                 let email = match non_empty_trimmed(req.email.as_deref()) {
@@ -214,6 +292,9 @@ impl AuthProvider for LocalAuthProvider {
                     plan,
                     role,
                     "license".to_string(),
+                    SubscriptionStatus::Active,
+                    None,
+                    seats_licensed,
                 )
             }
             _ => {
@@ -242,6 +323,9 @@ impl AuthProvider for LocalAuthProvider {
             auth_method,
             signed_in_at: Utc::now().timestamp(),
             session_secret_key: AUTH_SESSION_SECRET_KEY.to_string(),
+            subscription_status,
+            trial_days_remaining,
+            seats_licensed,
         };
 
         let session_json = serde_json::to_string(&session).map_err(|e| {
@@ -320,13 +404,13 @@ fn validate_sso_domain(raw: Option<&str>) -> HelpyResult<String> {
     Ok(trimmed.to_ascii_lowercase())
 }
 
-fn parse_license_tier(key: &str) -> HelpyResult<(AccountPlan, AccountRole)> {
-    let (plan, role, suffix) = if let Some(rest) = key.strip_prefix("HLP-ENT-") {
-        (AccountPlan::Enterprise, AccountRole::Admin, rest)
+fn parse_license_tier(key: &str) -> HelpyResult<(AccountPlan, AccountRole, u32)> {
+    let (plan, role, seats_licensed, suffix) = if let Some(rest) = key.strip_prefix("HLP-ENT-") {
+        (AccountPlan::Enterprise, AccountRole::Admin, 50, rest)
     } else if let Some(rest) = key.strip_prefix("HLP-TEAM-") {
-        (AccountPlan::Team, AccountRole::Manager, rest)
+        (AccountPlan::Team, AccountRole::Manager, 10, rest)
     } else if let Some(rest) = key.strip_prefix("HLP-PRO-") {
-        (AccountPlan::Pro, AccountRole::Member, rest)
+        (AccountPlan::Pro, AccountRole::Member, 1, rest)
     } else {
         return Err(HelpyError::Validation(
             "invalid license key prefix; expected HLP-ENT-, HLP-TEAM-, or HLP-PRO-".to_string(),
@@ -339,7 +423,7 @@ fn parse_license_tier(key: &str) -> HelpyResult<(AccountPlan, AccountRole)> {
         ));
     }
 
-    Ok((plan, role))
+    Ok((plan, role, seats_licensed))
 }
 
 fn derive_name_from_email(email: &str) -> String {
@@ -542,5 +626,71 @@ mod tests {
         assert_eq!(provider.current_session(&repo).unwrap(), None);
         assert_eq!(secrets.get_secret(AUTH_SESSION_SECRET_KEY).unwrap(), None);
         assert_eq!(secrets.get_secret(LICENSE_KEY_SECRET_KEY).unwrap(), None);
+    }
+
+    #[test]
+    fn v04_p1_auth_trial_pro_subscription_tiers_and_v03_compat() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+        let secrets = InMemorySecretStore::new();
+        let provider = LocalAuthProvider::new();
+
+        // trial_pro mode
+        let trial = provider
+            .sign_in(
+                &SignInRequest {
+                    mode: "trial_pro".to_string(),
+                    email: None,
+                    password: None,
+                    license_key: None,
+                    sso_domain: None,
+                    display_name: None,
+                },
+                &repo,
+                &secrets,
+            )
+            .unwrap();
+        assert_eq!(trial.plan, AccountPlan::Pro);
+        assert_eq!(trial.role, AccountRole::Member);
+        assert_eq!(trial.subscription_status, SubscriptionStatus::Trialing);
+        assert_eq!(trial.trial_days_remaining, Some(14));
+        assert_eq!(trial.seats_licensed, 1);
+
+        // license tiers set seat counts and active subscription status
+        let ent = provider
+            .sign_in(
+                &SignInRequest {
+                    mode: "license".to_string(),
+                    email: Some("cto@acme.io".to_string()),
+                    password: None,
+                    license_key: Some("HLP-ENT-9999-ACME".to_string()),
+                    sso_domain: None,
+                    display_name: None,
+                },
+                &repo,
+                &secrets,
+            )
+            .unwrap();
+        assert_eq!(ent.plan, AccountPlan::Enterprise);
+        assert_eq!(ent.subscription_status, SubscriptionStatus::Active);
+        assert_eq!(ent.trial_days_remaining, None);
+        assert_eq!(ent.seats_licensed, 50);
+
+        // Backward compatibility with v0.3 AuthSession JSON missing v0.4 fields
+        let v03_json = r#"{
+            "user_id": "usr-demo-pro",
+            "email": "pro@helpy.ai",
+            "display_name": "Alex Rivera",
+            "organization": "Helpy Pro Workspace",
+            "plan": "pro",
+            "role": "member",
+            "auth_method": "demo_pro",
+            "signed_in_at": 1700000000,
+            "session_secret_key": "helpy_auth_session_token"
+        }"#;
+        let parsed: AuthSession = serde_json::from_str(v03_json).unwrap();
+        assert_eq!(parsed.subscription_status, SubscriptionStatus::Active);
+        assert_eq!(parsed.trial_days_remaining, None);
+        assert_eq!(parsed.seats_licensed, 1);
     }
 }

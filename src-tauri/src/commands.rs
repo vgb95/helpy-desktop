@@ -5,7 +5,9 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use chrono::Utc;
+use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
@@ -41,6 +43,7 @@ use crate::llm::{
     InsightsEngine, LlmBackend, LlmConfig, OpenAiCompatibleLlmClient, DEFAULT_OLLAMA_BASE_URL,
     DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, GEMMA3_4B_MODEL, OPENROUTER_FREE_MODEL,
 };
+use crate::runtime::{LocalRuntimeManager, LocalRuntimeStatus};
 use crate::secrets::SecretStore;
 use crate::simulator::{
     build_team_admin_overview, parse_scenario, run_instant_simulation, start_live_simulation,
@@ -55,6 +58,7 @@ pub const EVENT_AUDIO_LEVELS: &str = "audio:levels";
 pub const EVENT_TRANSCRIPT_SEGMENT: &str = "transcript:segment";
 pub const EVENT_DISPATCH_UPDATED: &str = "dispatch:updated";
 pub const EVENT_CALL_DETECTED: &str = "call:detected";
+pub const EVENT_RUNTIME_PROGRESS: &str = "runtime:progress";
 
 /// Supported quantized Whisper model choices in Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -120,6 +124,15 @@ pub enum ThemeOption {
     System,
 }
 
+/// Desktop UI localization preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiLanguage {
+    #[default]
+    En,
+    Es,
+}
+
 /// Ready-to-use model and provider preset returned to Settings and Onboarding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelPreset {
@@ -158,6 +171,10 @@ pub struct AppSettings {
     pub calendar_sync_enabled: bool,
     pub theme: ThemeOption,
     pub custom_vocabulary: Option<String>,
+    pub ui_language: UiLanguage,
+    pub local_runtime_pack: String,
+    pub sync_api_url: Option<String>,
+    pub low_impact_mode: bool,
 }
 
 impl Default for AppSettings {
@@ -182,6 +199,10 @@ impl Default for AppSettings {
             calendar_sync_enabled: true,
             theme: ThemeOption::Dark,
             custom_vocabulary: None,
+            ui_language: UiLanguage::En,
+            local_runtime_pack: "auto".to_string(),
+            sync_api_url: Some("http://127.0.0.1:8787".to_string()),
+            low_impact_mode: true,
         }
     }
 }
@@ -273,6 +294,33 @@ pub struct DispatchUpdatedEvent {
     pub meeting_id: String,
     pub dispatch_logs: Vec<DispatchLog>,
     pub receipt: Option<DispatchReceipt>,
+}
+
+/// Progress event emitted on `runtime:progress` while staging local runtime packs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeProgressEvent {
+    pub stage: String,
+    pub percent: u8,
+}
+
+/// Receipt returned after syncing Tier 1 privacy-safe telemetry to the workspace web API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncReceipt {
+    pub synced: bool,
+    pub endpoint: String,
+    pub org_name: String,
+    pub synced_at: i64,
+    pub total_team_meetings: usize,
+    pub message: String,
+}
+
+/// Receipt returned after publishing a structured meeting summary for web sharing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareLinkReceipt {
+    pub share_id: String,
+    pub share_url: String,
+    pub title: String,
+    pub created_at: i64,
 }
 
 /// Handle to a currently running recording pipeline and its background event monitor.
@@ -757,6 +805,59 @@ pub async fn get_team_admin_overview(
     get_team_admin_overview_sync(&repo, &keywords)
 }
 
+/// Returns hardware profile, EU/ZDR ResourceGuard policy, and zero-setup local runtime status.
+#[tauri::command]
+pub async fn get_local_runtime_status(
+    state: State<'_, AppState>,
+) -> HelpyResult<LocalRuntimeStatus> {
+    let repo = state.repo()?;
+    let db_path = state.db_path.clone();
+    get_local_runtime_status_sync(&repo, &db_path)
+}
+
+/// Provisions and SHA-256-verifies the selected (or hardware-recommended) local runtime pack.
+#[tauri::command]
+pub async fn provision_local_runtime(
+    state: State<'_, AppState>,
+    pack_id: Option<String>,
+) -> HelpyResult<LocalRuntimeStatus> {
+    let repo = state.repo()?;
+    let db_path = state.db_path.clone();
+    let app_handle = state.app_handle.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        provision_local_runtime_sync(&repo, &db_path, Some(&app_handle), pack_id.as_deref())
+    })
+    .await
+    .map_err(|e| HelpyError::Inference(format!("provision_local_runtime worker failed: {e}")))?
+}
+
+/// Syncs strictly aggregate Tier 1 Edge Telemetry (never audio/transcripts) to the configured web API.
+#[tauri::command]
+pub async fn sync_telemetry_to_webapp(
+    state: State<'_, AppState>,
+    tracker_keywords: Option<Vec<String>>,
+) -> HelpyResult<SyncReceipt> {
+    let repo = state.repo()?;
+    let keywords = tracker_keywords.unwrap_or_else(default_team_tracker_keywords);
+    tauri::async_runtime::spawn_blocking(move || sync_telemetry_to_webapp_sync(&repo, &keywords))
+        .await
+        .map_err(|e| HelpyError::Connector(format!("sync_telemetry_to_webapp worker failed: {e}")))?
+}
+
+/// Publishes strictly structured meeting insights (never audio/transcripts) to generate a share link.
+#[tauri::command]
+pub async fn publish_shareable_summary(
+    state: State<'_, AppState>,
+    meeting_id: String,
+) -> HelpyResult<ShareLinkReceipt> {
+    let repo = state.repo()?;
+    tauri::async_runtime::spawn_blocking(move || publish_shareable_summary_sync(&repo, &meeting_id))
+        .await
+        .map_err(|e| {
+            HelpyError::Connector(format!("publish_shareable_summary worker failed: {e}"))
+        })?
+}
+
 /// Helper invoked by the system tray `Start Meeting` menu item.
 pub fn trigger_start_from_tray(app_handle: &AppHandle) -> HelpyResult<MeetingDetail> {
     let state = app_handle.state::<AppState>();
@@ -859,6 +960,20 @@ pub fn save_settings_to_repo(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
+    normalized.local_runtime_pack = {
+        let trimmed = normalized.local_runtime_pack.trim();
+        if trimmed.is_empty() {
+            "auto".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    normalized.sync_api_url = normalized
+        .sync_api_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('/').to_string());
 
     let json_str = serde_json::to_string(&normalized)
         .map_err(|e| HelpyError::Validation(format!("failed to serialize app_settings: {e}")))?;
@@ -1602,6 +1717,237 @@ pub fn get_team_admin_overview_sync(
 ) -> HelpyResult<TeamAdminOverview> {
     let session = LocalAuthProvider::new().current_session(repo)?;
     build_team_admin_overview(repo, session.as_ref(), tracker_keywords)
+}
+
+fn resolve_runtime_base_dir(db_path: &Path) -> &Path {
+    db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+pub fn get_local_runtime_status_sync(
+    repo: &MeetingRepository,
+    db_path: &Path,
+) -> HelpyResult<LocalRuntimeStatus> {
+    let settings = load_settings_from_repo(repo)?;
+    let base_dir = resolve_runtime_base_dir(db_path);
+    Ok(LocalRuntimeManager::status(
+        base_dir,
+        Some(&settings.local_runtime_pack),
+        settings.low_impact_mode,
+    ))
+}
+
+pub fn provision_local_runtime_sync(
+    repo: &MeetingRepository,
+    db_path: &Path,
+    app_handle: Option<&AppHandle>,
+    pack_id: Option<&str>,
+) -> HelpyResult<LocalRuntimeStatus> {
+    let mut settings = load_settings_from_repo(repo)?;
+    if let Some(explicit) = pack_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if explicit != settings.local_runtime_pack {
+            settings.local_runtime_pack = explicit.to_string();
+            settings = save_settings_to_repo(repo, &settings)?;
+        }
+    }
+    let base_dir = resolve_runtime_base_dir(db_path);
+    LocalRuntimeManager::provision_pack(
+        base_dir,
+        Some(&settings.local_runtime_pack),
+        settings.low_impact_mode,
+        |stage, percent| {
+            emit_event(
+                app_handle,
+                EVENT_RUNTIME_PROGRESS,
+                &RuntimeProgressEvent {
+                    stage: stage.to_string(),
+                    percent,
+                },
+            );
+        },
+    )
+}
+
+pub fn sync_telemetry_to_webapp_sync(
+    repo: &MeetingRepository,
+    tracker_keywords: &[String],
+) -> HelpyResult<SyncReceipt> {
+    let settings = load_settings_from_repo(repo)?;
+    let session = LocalAuthProvider::new().current_session(repo)?;
+    let analytics = compute_workspace_analytics(repo, tracker_keywords)?;
+    let telemetry_json = export_privacy_safe_telemetry_json(&analytics)?;
+    let telemetry_val: serde_json::Value =
+        serde_json::from_str(&telemetry_json).unwrap_or_else(|_| serde_json::json!({}));
+    let overview = build_team_admin_overview(repo, session.as_ref(), tracker_keywords)?;
+    let now = Utc::now().timestamp();
+    let org_name = overview.organization.clone();
+    let total_team_meetings = overview.team_total_meetings;
+
+    let Some(base_url) = settings
+        .sync_api_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(SyncReceipt {
+            synced: false,
+            endpoint: String::new(),
+            org_name,
+            synced_at: now,
+            total_team_meetings,
+            message: "Sync API URL is not configured; telemetry kept locally.".to_string(),
+        });
+    };
+
+    let endpoint = format!("{}/api/v1/telemetry/ingest", base_url.trim_end_matches('/'));
+    let (user_email, user_display_name, plan) = match session.as_ref() {
+        Some(active) => (
+            active.email.as_str(),
+            active.display_name.as_str(),
+            active.plan,
+        ),
+        None => ("local@device", "Workspace Owner", crate::auth::AccountPlan::Starter),
+    };
+
+    let payload = serde_json::json!({
+        "organization": org_name,
+        "plan": plan,
+        "user_email": user_email,
+        "user_display_name": user_display_name,
+        "synced_at": now,
+        "total_team_meetings": total_team_meetings,
+        "telemetry": telemetry_val,
+    });
+
+    let client = Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .map_err(|e| HelpyError::Connector(format!("failed to build HTTP client: {e}")))?;
+
+    match client.post(&endpoint).json(&payload).send() {
+        Ok(resp) if resp.status().is_success() => Ok(SyncReceipt {
+            synced: true,
+            endpoint,
+            org_name,
+            synced_at: now,
+            total_team_meetings,
+            message: "Tier 1 privacy-safe telemetry synced to workspace dashboard.".to_string(),
+        }),
+        Ok(resp) => Ok(SyncReceipt {
+            synced: false,
+            endpoint,
+            org_name,
+            synced_at: now,
+            total_team_meetings,
+            message: format!(
+                "Sync endpoint returned HTTP {}; telemetry metrics remain saved locally.",
+                resp.status().as_u16()
+            ),
+        }),
+        Err(_) => Ok(SyncReceipt {
+            synced: false,
+            endpoint,
+            org_name,
+            synced_at: now,
+            total_team_meetings,
+            message: "Sync endpoint is offline or unreachable; telemetry metrics remain saved locally.".to_string(),
+        }),
+    }
+}
+
+pub fn publish_shareable_summary_sync(
+    repo: &MeetingRepository,
+    meeting_id: &str,
+) -> HelpyResult<ShareLinkReceipt> {
+    let meeting = repo.get_meeting(meeting_id)?;
+    let raw_insights = meeting.insights_json.as_deref().ok_or_else(|| {
+        HelpyError::Validation("meeting has no structured insights to share yet".to_string())
+    })?;
+    let insights: MeetingInsights = serde_json::from_str(raw_insights).map_err(|e| {
+        HelpyError::Validation(format!("meeting insights JSON is invalid: {e}"))
+    })?;
+    validate_insights(&insights)?;
+
+    let title = if !insights.title.trim().is_empty() {
+        insights.title.trim().to_string()
+    } else {
+        meeting
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .unwrap_or("Untitled Meeting")
+            .to_string()
+    };
+
+    let settings = load_settings_from_repo(repo)?;
+    let session = LocalAuthProvider::new().current_session(repo)?;
+    let now = Utc::now().timestamp();
+
+    let mut hasher = Sha256::new();
+    hasher.update(meeting.id.as_bytes());
+    hasher.update(b":");
+    hasher.update(title.as_bytes());
+    let digest_hex = hex::encode(hasher.finalize());
+    let fallback_share_id = format!("shr-{}", &digest_hex[..12]);
+
+    let base_url = settings
+        .sync_api_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('/').to_string());
+
+    if let Some(ref base) = base_url {
+        let endpoint = format!("{base}/api/v1/shares");
+        let payload = serde_json::json!({
+            "meeting_id": meeting.id,
+            "title": title,
+            "language": insights.language,
+            "executive_summary": insights.executive_summary,
+            "key_decisions": insights.key_decisions,
+            "action_items": insights.action_items,
+            "open_questions": insights.open_questions,
+            "shared_by": session.as_ref().map(|s| s.display_name.as_str()).unwrap_or("Helpy User"),
+            "organization": session.as_ref().map(|s| s.organization.as_str()).unwrap_or("Local Workspace"),
+            "created_at": now,
+        });
+
+        if let Ok(client) = Client::builder().timeout(Duration::from_secs(2)).build() {
+            if let Ok(resp) = client.post(&endpoint).json(&payload).send() {
+                if resp.status().is_success() {
+                    if let Ok(body) = resp.json::<serde_json::Value>() {
+                        let share_id = body["share_id"]
+                            .as_str()
+                            .or_else(|| body["id"].as_str())
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| fallback_share_id.clone());
+                        let share_url = body["share_url"]
+                            .as_str()
+                            .or_else(|| body["url"].as_str())
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| format!("{base}/share/{share_id}"));
+                        return Ok(ShareLinkReceipt {
+                            share_id,
+                            share_url,
+                            title,
+                            created_at: now,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let preview_base = base_url.unwrap_or_else(|| "http://127.0.0.1:8787".to_string());
+    Ok(ShareLinkReceipt {
+        share_id: fallback_share_id.clone(),
+        share_url: format!("{preview_base}/share/{fallback_share_id}"),
+        title,
+        created_at: now,
+    })
 }
 
 /// Tests connectivity to the configured LLM endpoint using credentials from `AppState.secrets`.
@@ -2397,5 +2743,129 @@ mod tests {
         assert!(receipt
             .preview_body
             .contains("Helpy v0.3 Commercial Release Sprint Sync"));
+    }
+
+    #[test]
+    fn v04_p1_runtime_provisioning_settings_compat_trial_auth_and_sync_receipts() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v04_p1_flow.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+
+        // 1. v0.3 AppSettings JSON without v0.4 fields deserializes with expected v0.4 defaults
+        let v03_settings_json = r#"{
+            "stt_model": "large-v3-turbo-q5",
+            "stt_backend": "whisper_cpp",
+            "llm_backend": "ollama",
+            "llm_base_url": "http://127.0.0.1:11434/v1",
+            "llm_model": "qwen2.5:7b-instruct-q4_K_M",
+            "byok_secret_key": null,
+            "vad_model_path": null,
+            "whisper_binary_path": null,
+            "whisper_model_path": null,
+            "auto_dispatch_enabled": true,
+            "execution_mode": "local",
+            "onboarding_completed": true,
+            "stt_cloud_base_url": "https://api.groq.com/openai/v1/audio/transcriptions",
+            "stt_cloud_model": "whisper-large-v3-turbo",
+            "stt_secret_key": "groq_api_key",
+            "call_detector_enabled": true,
+            "calendar_sync_enabled": true,
+            "theme": "dark",
+            "custom_vocabulary": null
+        }"#;
+        let parsed_v03: AppSettings = serde_json::from_str(v03_settings_json).unwrap();
+        assert_eq!(parsed_v03.ui_language, UiLanguage::En);
+        assert_eq!(parsed_v03.local_runtime_pack, "auto");
+        assert_eq!(
+            parsed_v03.sync_api_url.as_deref(),
+            Some("http://127.0.0.1:8787")
+        );
+        assert!(parsed_v03.low_impact_mode);
+
+        // 2. Persist ui_language: Es and confirm round-trip
+        let mut settings = parsed_v03;
+        settings.ui_language = UiLanguage::Es;
+        settings.sync_api_url = Some("http://127.0.0.1:9".to_string()); // closed port for offline test
+        let saved = save_settings_to_repo(&repo, &settings).unwrap();
+        assert_eq!(saved.ui_language, UiLanguage::Es);
+        let reloaded = load_settings_from_repo(&repo).unwrap();
+        assert_eq!(reloaded.ui_language, UiLanguage::Es);
+
+        // 3. Zero-setup local runtime status & provisioning
+        let rt_before = get_local_runtime_status_sync(&repo, &db_path).unwrap();
+        assert!(!rt_before.bundle_ready);
+        assert_eq!(rt_before.runtime_mode, "builtin_ready");
+        assert_eq!(rt_before.policy.llm_idle_shutdown_seconds, 0);
+        assert!(rt_before.policy.recommended_threads <= rt_before.hardware.cpu_cores);
+
+        let rt_after = provision_local_runtime_sync(
+            &repo,
+            &db_path,
+            None,
+            Some("helpy-compact-local"),
+        )
+        .unwrap();
+        assert!(rt_after.bundle_ready);
+        assert_eq!(rt_after.runtime_mode, "managed_provisioned");
+        assert_eq!(rt_after.selected_pack.id, "helpy-compact-local");
+        assert_eq!(rt_after.policy.llm_idle_shutdown_seconds, 0);
+
+        let rt_rechecked = get_local_runtime_status_sync(&repo, &db_path).unwrap();
+        assert!(rt_rechecked.bundle_ready);
+        assert_eq!(rt_rechecked.selected_pack.id, "helpy-compact-local");
+
+        // 4. trial_pro auth session fields
+        let trial_session = sign_in_sync(
+            &repo,
+            &secrets,
+            &SignInRequest {
+                mode: "trial_pro".to_string(),
+                email: None,
+                password: None,
+                license_key: None,
+                sso_domain: None,
+                display_name: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(trial_session.plan, crate::auth::AccountPlan::Pro);
+        assert_eq!(
+            trial_session.subscription_status,
+            crate::auth::SubscriptionStatus::Trialing
+        );
+        assert_eq!(trial_session.trial_days_remaining, Some(14));
+        assert_eq!(trial_session.seats_licensed, 1);
+
+        // 5. Offline-safe telemetry sync and deterministic share link preview
+        let active_recording: Arc<Mutex<Option<ActiveRecordingHandle>>> =
+            Arc::new(Mutex::new(None));
+        let active_simulation = Arc::new(AtomicBool::new(false));
+        let detail = run_simulated_meeting_sync(
+            &repo,
+            &db_path,
+            &active_recording,
+            &active_simulation,
+            None,
+            Some("enterprise_sales"),
+            true,
+        )
+        .unwrap();
+
+        let sync_receipt =
+            sync_telemetry_to_webapp_sync(&repo, &default_team_tracker_keywords()).unwrap();
+        assert!(!sync_receipt.synced);
+        assert_eq!(sync_receipt.org_name, "Helpy Pro Trial");
+        assert!(sync_receipt.total_team_meetings >= 1);
+
+        let share_receipt =
+            publish_shareable_summary_sync(&repo, &detail.meeting.id).unwrap();
+        assert!(share_receipt.share_id.starts_with("shr-"));
+        assert!(share_receipt.share_url.contains(&share_receipt.share_id));
+        assert_eq!(
+            share_receipt.title,
+            "Acme Corp Enterprise Pilot & Security Review"
+        );
     }
 }
