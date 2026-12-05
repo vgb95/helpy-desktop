@@ -26,5 +26,21 @@ Helpy (MVP v0.1) was built in `/Users/valentin/Code/Helpy` on branch `feat/mvp-v
 
 - Subagent orchestration ran via Antigravity `invoke_subagent` and was persisted 1-to-1 into ASF `ExecutionLedger` and `FileBridge` (`t3_requests.jsonl`, `t3_responses.jsonl`).
 - Offline builds use crates vendored in `.toolchain/vendor` because `cmake`, `pkg-config`, and `protoc` are not installed on the host.
-- Gates executing Rust tests with real `127.0.0.1` loopback TCP mock HTTP servers (`P3`, `P4`, `P5`, `G4`) require unsandboxed execution (`BypassSandbox: true`) on macOS because Seatbelt blocks loopback TCP connections inside the sandbox.
+- Gates executing Rust tests with real `127.0.0.1` loopback TCP mock HTTP servers (`P3`, `P4`, `P5`, `V2_1`, `G4`) require unsandboxed execution (`BypassSandbox: true`) on macOS because Seatbelt blocks loopback TCP connections inside the sandbox.
 - Workflow status reaches `ACCEPTANCE` upon technical verification; `COMPLETE` remains reserved for human sign-off (`role = "human"`).
+
+---
+
+## 5. Helpy v0.2 ("Daily Driver + Addys Killer + Analytics Core") Cycle (`feat/v0.2-daily-driver`)
+
+### v0.2 Commits & Scope
+- `0cdac0a` — **Roadmap & ASF Cycle Reopen**: Saved [docs/04-product-roadmap-v0.2-to-enterprise.md](04-product-roadmap-v0.2-to-enterprise.md), added `v02_p1`/`v02_p2`/`v02_p3` checks to `scripts/check_ci.py`, registered `SPEC-HELPY-V0.2`, `AC7`–`AC10`, gates `V2_1`–`V2_3`, and tasks `TASK-V2-1`..`TASK-V2-REV`.
+- `3d6abf6` — **v0.2 Phase 1 (`TASK-V2-1`)**: Dual Local/Cloud AI (`LlmBackend::OpenRouter` with `openrouter/free`, `HTTP-Referer`/`X-Title`, and automatic `json_schema` fallback on HTTP 400/422; `CloudWhisperStt` for Groq/OpenAI multipart WAV uploads; backward-compatible v0.2 `AppSettings`).
+- `497bb7a` — **v0.2 Phase 2 (`TASK-V2-2`)**: macOS `CallDetector` (`src-tauri/src/detector/mod.rs`), native Objective-C `EventKit` calendar shim (`src-tauri/macos/eventkit_calendar.m`) + FTS5-backed `PreMeetingBrief` (`src-tauri/src/calendar/mod.rs`), and Conversation & Management Analytics (`src-tauri/src/analytics/mod.rs`) with PII-free Level 1 Edge Telemetry JSON export.
+- `0920d02` — **v0.2 Phase 3 (`TASK-V2-3`)**: Modern Dark/Light UI v2 (`OnboardingModal`, `CommandPalette` `Cmd+K`, `AnalyticsPanel`, upgraded `MenuHeader`, `ActiveMeetingView`, `PostMeetingView`, `HistorySettingsView`), 25 registered Tauri IPC commands, 10s background Call Detector poller, `V02Features.test.tsx`, updated `README.md`, and rebuilt `Helpy.app`.
+
+### v0.2 Worker Delegations
+- `TASK-V2-1` (`862c0530-b79b-4354-871d-4d9ec16e2a9e`) — Implementation
+- `TASK-V2-2` (`30c561bd-59ff-486b-883b-99f1de1001c4`) — Implementation
+- `TASK-V2-3` (`df3f9b24-288d-4564-8408-8c36f2368fea`) — Implementation
+- `TASK-V2-REV` (`f0a55852-39c1-4f41-8368-55fffd13d514`) — Independent QA Review (`PASS` on `AC7`–`AC10`, `AC1`–`AC6` regression check, Keychain isolation, and repository hygiene)
