@@ -4,6 +4,8 @@ __pycache__/
 .DS_Store
 node_modules/
 dist/
+webapp/dist/
+webapp/.data/
 src-tauri/target/
 .toolchain/
 .workflow/.lock

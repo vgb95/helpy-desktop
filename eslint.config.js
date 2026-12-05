@@ -5,7 +5,15 @@ import tseslint from "typescript-eslint";
 
 export default tseslint.config(
   {
-    ignores: ["dist/**", "src-tauri/**", "node_modules/**", ".toolchain/**", ".workflow/**"],
+    ignores: [
+      "dist/**",
+      "webapp/dist/**",
+      "webapp/.data/**",
+      "src-tauri/**",
+      "node_modules/**",
+      ".toolchain/**",
+      ".workflow/**",
+    ],
   },
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
