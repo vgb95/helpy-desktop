@@ -28,7 +28,7 @@ All plans include the bundled EU/ZDR local runtime, bilingual EN/ES UI, and a fu
 3. **Zero-Rerender Live Audio Meters (`src/components/AudioMeters.tsx`)**:
    - Subscribes directly to `audio:levels` events inside an isolated leaf component so high-frequency meter updates never re-render `<App />` or interrupt typing in Manual Notes.
 4. **Tier 1 Edge Telemetry Sync & Shareable Recaps (`webapp/server/index.mjs`)**:
-   - **Desktop `Helpy.app` <-> Web Portal (`http://127.0.0.1:8787`)**: Syncs strictly aggregate KPIs, follow-up SLAs, and tracker keyword counts (`POST /api/v1/telemetry/sync`). Raw audio, transcripts, and manual notes are rejected (`400`) if ever included.
+   - **Desktop `Helpy.app` <-> Web Portal (`http://127.0.0.1:8787`)**: Syncs strictly aggregate KPIs, follow-up SLAs, and tracker keyword counts (`POST /api/v1/telemetry/ingest`). Raw audio, transcripts, and manual notes are rejected (`422`) if ever included.
    - **Bot-Free Client Recaps (`POST /api/v1/shares` -> `/s/:id`)**: Publishes structured executive summaries, key decisions, and action items with zero raw audio or transcript lines.
 5. **Keychain-Isolated Secrets (`src-tauri/src/secrets/mod.rs`)**:
    - Session tokens (`helpy_auth_session_token`), license keys (`helpy_license_key`), OpenRouter keys, Groq keys, BYOK LLM keys, and connector credentials live strictly in the OS Keychain (`SecretStore`) and are never written to SQLite or logs.

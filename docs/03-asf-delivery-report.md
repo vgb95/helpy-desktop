@@ -58,3 +58,23 @@ Helpy (MVP v0.1) was built in `/Users/valentin/Code/Helpy` on branch `feat/mvp-v
 - `TASK-V3-1` (`0b2f3c04-d1f2-4a60-b04c-1bcfccd18968`) — Implementation
 - `TASK-V3-2` (`81a25b00-a9ef-4361-ae50-eda8e584a8c8`) — Implementation
 - `TASK-V3-REV` (`7aa175b3-033c-4c72-afe1-5f18970a36a5`) — Independent QA Review (`PASS` on `AC11`–`AC14`, `AC1`–`AC10` regression check, Keychain isolation, first-run AuthGate + Onboarding precedence, and repository hygiene)
+
+---
+
+## 7. Helpy v0.4 ("EU/ZDR Bundled Local Engine, Paid Commercial Tiers, Bilingual EN/ES UI, Web App & Sync API") Cycle (`feat/v0.4-commercial-platform`)
+
+### v0.4 Commits & Scope
+- `2b364c8` — **ASF v0.7.0 Cycle Bootstrap**: Reopened from `ACCEPTANCE` onto `feat/v0.4-commercial-platform`, added `VERSION` (`0.4.0`) and `RELEASE.md`, extended `scripts/check_ci.py`, `.workflow/gates.json`, and `.workflow/config.json` with `V4_1`–`V4_3`, recorded `SPEC-CRITIQUE`, and registered `SPEC-HELPY-V0.4`, requirements `R15`–`R19`, criteria `AC15`–`AC19`, `AC-PROD`, `AC-ADE`, `AC-GATES`, and tasks `TASK-V4-1`..`TASK-V4-REV`.
+- `2d29229` — **v0.4 Phase 1 (`TASK-V4-1`)**: Zero-setup `LocalRuntimeManager` with host CPU/RAM/Apple Silicon detection, `ResourceGuardPolicy` thread caps & `0 MB` idle LLM RAM (`src-tauri/src/runtime/mod.rs`), deterministic offline staging (`scripts/bundle_local_runtime.py`), SQLite WAL & performance pragmas (`src-tauri/src/db/mod.rs`), paid `trial_pro` subscription metadata (`src-tauri/src/auth/mod.rs`), `UiLanguage` (`En` | `Es`), and 4 new runtime/sync/share Tauri IPC commands (34 total registered in `src-tauri/src/lib.rs`).
+- `badfa61` — **v0.4 Phase 2 (`TASK-V4-2`)**: Companion Web App & zero-dep Node Sync API (`webapp/server/index.mjs`: `/health`, `/api/v1/pricing` paid-only 3 plans, `/api/v1/auth/login`, HTTP `422` Tier-1 privacy guard on `/api/v1/telemetry/ingest`, live Team Overview, `/api/v1/shares` & `/s/:id` recaps), bilingual EN/ES Web App SPA (`webapp/src/`, `vite.config.webapp.ts`), and live HTTP acceptance probe (`scripts/verify_runtime_acceptance.py`).
+- `8e45279` — **v0.4 Phase 3 (`TASK-V4-3`)**: Bilingual EN/ES Desktop UI v4 (`src/i18n/`), zero-rerender `AudioMeters.tsx` leaf subscription, Vite `react-vendor`/`lucide-icons` chunk splitting + `React.lazy` routes, paid-only `AuthGate` (`Start 14-Day Pro Trial`, no Free tier), EU/ZDR Bundled Local Engine `OnboardingModal`, Web Sync & Recap Share UI, `V04Features.test.tsx` (14/14 Vitest green), `v04_p3_` Rust test (54/54 Cargo tests green), `README.md` solid-product documentation, and rebuilt native `Helpy.app` (v0.4.0).
+
+### v0.4 Worker Delegations
+- `TASK-V4-1` (`bbba635a-ca98-485b-8739-1b3fbbc91d74`) — Implementation (`v0.4 Local Runtime and Core Engineer`)
+- `TASK-V4-2` (`f8138c58-9793-41ea-85f5-f9fd48741d2f`) — Implementation (`v0.4 Web App and Sync API Engineer`)
+- `TASK-V4-3` (`99de6eae-584c-4ffe-8f68-8d712b205f38`) — Implementation (`v0.4 Bilingual Commercial UI and Performance Engineer`)
+- `TASK-V4-REV` (`95044fe6-80e0-45de-84f7-a54a4c8e86c5`) — Independent Read-Only QA & Security Audit (`PASS` across `AC1`–`AC19`, `AC-PROD`, `AC-ADE`, `AC-GATES`, `product_readiness`, Keychain isolation, HTTP `422` Tier-1 privacy guard, EN/ES i18n parity, `AudioMeters`, code splitting, and `Helpy.app` 0.4.0)
+
+### Live Runtime & Product Readiness Notes
+- `asf.product.product_readiness("/Users/valentin/Code/Helpy", store)` passes with `ok: True` and `blockers: []`.
+- Live HTTP acceptance (`scripts/verify_runtime_acceptance.py`) boots `webapp/server/index.mjs` on an ephemeral `127.0.0.1` port and verifies `/health`, 3 paid-only plans (`zero_free_tier: true`), commercial login tokens, HTTP `422` rejection of `transcript_segments`, live telemetry ingestion incrementing team totals, share link round-trip, and built SPA routes `/` and `/s/:id`.
