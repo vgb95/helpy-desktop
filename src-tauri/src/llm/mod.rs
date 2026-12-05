@@ -11,7 +11,8 @@ use crate::secrets::{redact_secret, SecretStore};
 
 pub use client::{
     LlmBackend, LlmConfig, LlmProvider, LlmRawResponse, OpenAiCompatibleLlmClient,
-    DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL, GEMMA3_4B_MODEL,
+    DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, GEMMA3_4B_MODEL,
+    OPENROUTER_FREE_MODEL,
 };
 pub use prompt::{build_insights_messages, ChatMessage};
 pub use schema::{
@@ -872,5 +873,115 @@ mod tests {
         let final_meeting = repo.get_meeting(&meeting_id).unwrap();
         let serialized_meeting = serde_json::to_string(&final_meeting).unwrap();
         assert!(!serialized_meeting.contains(byok_secret));
+    }
+
+    #[test]
+    fn v02_p1_openrouter_headers_and_json_schema_fallback_succeeds() {
+        let (_db, repo, meeting_id) = setup_finalizing_meeting(None);
+        let secret_store: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+        let openrouter_secret = "helpy-openrouter-test-token-alpha-1234";
+        secret_store
+            .set_secret("openrouter_api_key", openrouter_secret)
+            .unwrap();
+
+        let server = MockHttpServer::start(vec![
+            MockHttpResponse {
+                status_line: "400 Bad Request",
+                body: json!({
+                    "error": {
+                        "message": "json_schema is not supported on this free provider"
+                    }
+                })
+                .to_string(),
+            },
+            MockHttpResponse {
+                status_line: "200 OK",
+                body: openai_envelope(&valid_insights_json_string()),
+            },
+            MockHttpResponse {
+                status_line: "200 OK",
+                body: json!({
+                    "data": [
+                        { "id": OPENROUTER_FREE_MODEL }
+                    ]
+                })
+                .to_string(),
+            },
+        ]);
+
+        let default_or = LlmConfig::openrouter_free("openrouter_api_key");
+        assert_eq!(default_or.backend, LlmBackend::OpenRouter);
+        assert_eq!(default_or.base_url, DEFAULT_OPENROUTER_BASE_URL);
+        assert_eq!(default_or.model, OPENROUTER_FREE_MODEL);
+
+        let config = LlmConfig {
+            base_url: server.base_url.clone(),
+            ..default_or
+        };
+        let engine = InsightsEngine::new(config.clone());
+        let insights = engine
+            .generate_for_meeting_with_store(&repo, &meeting_id, Arc::clone(&secret_store), false)
+            .unwrap();
+        assert_eq!(insights.title, "Q4 Architecture Review");
+
+        let client = OpenAiCompatibleLlmClient::new(config, Arc::clone(&secret_store));
+        let conn_status = client.test_connection().unwrap();
+        assert!(conn_status.contains("200"));
+        assert!(conn_status.contains("1 models available"));
+
+        let recorded = server.recorded_requests();
+        assert_eq!(recorded.len(), 3);
+
+        // 1. First request sends OpenRouter attribution headers, Bearer token, and json_schema
+        assert!(recorded[0].method_path.starts_with("POST /v1/chat/completions"));
+        assert_eq!(
+            recorded[0].headers.get("http-referer").map(String::as_str),
+            Some("https://helpy.ai")
+        );
+        assert_eq!(
+            recorded[0].headers.get("x-title").map(String::as_str),
+            Some("Helpy Desktop")
+        );
+        assert_eq!(
+            recorded[0].headers.get("authorization").map(String::as_str),
+            Some("Bearer helpy-openrouter-test-token-alpha-1234")
+        );
+        assert_eq!(
+            recorded[0].body["response_format"]["type"],
+            json!("json_schema")
+        );
+
+        // 2. Fallback retry omits response_format while retaining OpenRouter headers and auth
+        assert!(recorded[1].method_path.starts_with("POST /v1/chat/completions"));
+        assert!(recorded[1].body.get("response_format").is_none());
+        assert_eq!(
+            recorded[1].headers.get("http-referer").map(String::as_str),
+            Some("https://helpy.ai")
+        );
+        assert_eq!(
+            recorded[1].headers.get("x-title").map(String::as_str),
+            Some("Helpy Desktop")
+        );
+        assert_eq!(
+            recorded[1].headers.get("authorization").map(String::as_str),
+            Some("Bearer helpy-openrouter-test-token-alpha-1234")
+        );
+
+        // 3. test_connection hits GET /v1/models with OpenRouter attribution headers and Bearer auth
+        assert!(recorded[2].method_path.starts_with("GET /v1/models"));
+        assert_eq!(
+            recorded[2].headers.get("http-referer").map(String::as_str),
+            Some("https://helpy.ai")
+        );
+        assert_eq!(
+            recorded[2].headers.get("x-title").map(String::as_str),
+            Some("Helpy Desktop")
+        );
+        assert_eq!(
+            recorded[2].headers.get("authorization").map(String::as_str),
+            Some("Bearer helpy-openrouter-test-token-alpha-1234")
+        );
+
+        server.join();
     }
 }

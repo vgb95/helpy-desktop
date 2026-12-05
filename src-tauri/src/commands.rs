@@ -21,14 +21,16 @@ use crate::domain::{
 };
 use crate::error::{HelpyError, HelpyResult};
 use crate::inference::{
-    AudioInferencePipeline, DeterministicMockStt, SileroOnnxVad, SpeechChunkerConfig, SttEngine,
-    WhisperBackend, WhisperLocalStt, WhisperModelVariant,
+    AudioInferencePipeline, CloudWhisperStt, DeterministicMockStt, SileroOnnxVad,
+    SpeechChunkerConfig, SttEngine, WhisperBackend, WhisperLocalStt, WhisperModelVariant,
+    DEFAULT_GROQ_STT_MODEL, DEFAULT_GROQ_STT_URL, DEFAULT_OPENAI_STT_MODEL, DEFAULT_OPENAI_STT_URL,
 };
 use crate::llm::schema::{
     validate_insights, MeetingInsights, MeetingLanguage,
 };
 use crate::llm::{
-    InsightsEngine, LlmBackend, LlmConfig, DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL,
+    InsightsEngine, LlmBackend, LlmConfig, OpenAiCompatibleLlmClient, DEFAULT_OLLAMA_BASE_URL,
+    DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, GEMMA3_4B_MODEL, OPENROUTER_FREE_MODEL,
 };
 use crate::secrets::SecretStore;
 
@@ -59,7 +61,7 @@ impl From<SttModelOption> for WhisperModelVariant {
     }
 }
 
-/// Supported local/mock STT backend choices in Settings.
+/// Supported local/mock/cloud STT backend choices in Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SttBackendOption {
@@ -67,6 +69,9 @@ pub enum SttBackendOption {
     WhisperCpp,
     MlxWhisper,
     Mock,
+    GroqWhisper,
+    #[serde(rename = "openai_whisper")]
+    OpenAiWhisper,
 }
 
 /// Supported LLM provider backend choices in Settings.
@@ -77,6 +82,43 @@ pub enum LlmBackendOption {
     Ollama,
     LlamaServer,
     Remote,
+    #[serde(rename = "openrouter")]
+    OpenRouter,
+}
+
+/// High-level execution mode controlling local vs cloud inference defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionMode {
+    #[default]
+    Local,
+    Cloud,
+    Hybrid,
+}
+
+/// Desktop UI color theme preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeOption {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+/// Ready-to-use model and provider preset returned to Settings and Onboarding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelPreset {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub execution_mode: ExecutionMode,
+    pub backend: String,
+    pub base_url: String,
+    pub model: String,
+    pub secret_key: Option<String>,
+    pub description: String,
+    pub is_free: bool,
 }
 
 /// Non-sensitive application settings persisted in SQLite `app_settings`.
@@ -93,6 +135,15 @@ pub struct AppSettings {
     pub whisper_binary_path: Option<String>,
     pub whisper_model_path: Option<String>,
     pub auto_dispatch_enabled: bool,
+    pub execution_mode: ExecutionMode,
+    pub onboarding_completed: bool,
+    pub stt_cloud_base_url: String,
+    pub stt_cloud_model: String,
+    pub stt_secret_key: Option<String>,
+    pub call_detector_enabled: bool,
+    pub calendar_sync_enabled: bool,
+    pub theme: ThemeOption,
+    pub custom_vocabulary: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -108,6 +159,15 @@ impl Default for AppSettings {
             whisper_binary_path: None,
             whisper_model_path: None,
             auto_dispatch_enabled: true,
+            execution_mode: ExecutionMode::Local,
+            onboarding_completed: false,
+            stt_cloud_base_url: DEFAULT_GROQ_STT_URL.to_string(),
+            stt_cloud_model: DEFAULT_GROQ_STT_MODEL.to_string(),
+            stt_secret_key: Some("groq_api_key".to_string()),
+            call_detector_enabled: true,
+            calendar_sync_enabled: true,
+            theme: ThemeOption::Dark,
+            custom_vocabulary: None,
         }
     }
 }
@@ -116,12 +176,18 @@ impl AppSettings {
     /// Converts non-sensitive UI settings into an `LlmConfig` (secret key name only).
     pub fn to_llm_config(&self) -> LlmConfig {
         let base_url = if self.llm_base_url.trim().is_empty() {
-            DEFAULT_OLLAMA_BASE_URL.to_string()
+            match self.llm_backend {
+                LlmBackendOption::OpenRouter => DEFAULT_OPENROUTER_BASE_URL.to_string(),
+                _ => DEFAULT_OLLAMA_BASE_URL.to_string(),
+            }
         } else {
             self.llm_base_url.trim().to_string()
         };
         let model = if self.llm_model.trim().is_empty() {
-            DEFAULT_OLLAMA_MODEL.to_string()
+            match self.llm_backend {
+                LlmBackendOption::OpenRouter => OPENROUTER_FREE_MODEL.to_string(),
+                _ => DEFAULT_OLLAMA_MODEL.to_string(),
+            }
         } else {
             self.llm_model.trim().to_string()
         };
@@ -129,6 +195,7 @@ impl AppSettings {
             LlmBackendOption::Ollama => LlmBackend::Ollama,
             LlmBackendOption::LlamaServer => LlmBackend::LlamaServer,
             LlmBackendOption::Remote => LlmBackend::OpenAiCompatibleRemote,
+            LlmBackendOption::OpenRouter => LlmBackend::OpenRouter,
         };
         let byok_secret_key = self
             .byok_secret_key
@@ -146,6 +213,11 @@ impl AppSettings {
             timeout_secs: 120,
         }
     }
+}
+
+/// Builds an `LlmConfig` from persisted non-sensitive `AppSettings`.
+pub fn build_llm_config(settings: &AppSettings) -> LlmConfig {
+    settings.to_llm_config()
 }
 
 /// Complete meeting view returned to the UI.
@@ -281,12 +353,14 @@ pub async fn start_meeting(
     use_fixture_audio: Option<bool>,
 ) -> HelpyResult<MeetingDetail> {
     let repo = state.repo()?;
+    let secrets = Arc::clone(&state.secrets);
     let active_arc = Arc::clone(&state.active_recording);
     let app_handle = state.app_handle.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         start_meeting_sync(
             &repo,
+            &secrets,
             &active_arc,
             Some(&app_handle),
             title,
@@ -494,8 +568,9 @@ pub async fn test_audio_capture(state: State<'_, AppState>) -> HelpyResult<Audio
 pub fn trigger_start_from_tray(app_handle: &AppHandle) -> HelpyResult<MeetingDetail> {
     let state = app_handle.state::<AppState>();
     let repo = state.repo()?;
+    let secrets = Arc::clone(&state.secrets);
     let active_arc = Arc::clone(&state.active_recording);
-    start_meeting_sync(&repo, &active_arc, Some(app_handle), None, false)
+    start_meeting_sync(&repo, &secrets, &active_arc, Some(app_handle), None, false)
 }
 
 /// Helper invoked by the system tray `Stop Meeting` menu item.
@@ -553,6 +628,40 @@ pub fn save_settings_to_repo(
         .map(ToString::to_string);
     normalized.whisper_model_path = normalized
         .whisper_model_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    normalized.stt_cloud_base_url = {
+        let trimmed = normalized.stt_cloud_base_url.trim();
+        if trimmed.is_empty() {
+            match normalized.stt_backend {
+                SttBackendOption::OpenAiWhisper => DEFAULT_OPENAI_STT_URL.to_string(),
+                _ => DEFAULT_GROQ_STT_URL.to_string(),
+            }
+        } else {
+            trimmed.to_string()
+        }
+    };
+    normalized.stt_cloud_model = {
+        let trimmed = normalized.stt_cloud_model.trim();
+        if trimmed.is_empty() {
+            match normalized.stt_backend {
+                SttBackendOption::OpenAiWhisper => DEFAULT_OPENAI_STT_MODEL.to_string(),
+                _ => DEFAULT_GROQ_STT_MODEL.to_string(),
+            }
+        } else {
+            trimmed.to_string()
+        }
+    };
+    normalized.stt_secret_key = normalized
+        .stt_secret_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    normalized.custom_vocabulary = normalized
+        .custom_vocabulary
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -710,6 +819,7 @@ pub fn dispatch_meeting_sync(
 
 pub fn start_meeting_sync(
     repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
     active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
     app_handle: Option<&AppHandle>,
     title: Option<String>,
@@ -745,7 +855,7 @@ pub fn start_meeting_sync(
     let vad_me = Box::new(SileroOnnxVad::load_or_fallback(vad_path.as_deref())?);
     let vad_others = Box::new(SileroOnnxVad::load_or_fallback(vad_path.as_deref())?);
 
-    let stt = build_stt_engine(&settings)?;
+    let stt = build_stt_engine(&settings, secrets)?;
     let capturer = build_audio_capturer(use_fixture_audio)?;
 
     let mut pipeline = AudioInferencePipeline::new(
@@ -913,7 +1023,7 @@ fn run_post_stop_insights_and_auto_dispatch(
     stt_is_loaded: bool,
 ) -> HelpyResult<()> {
     let settings = load_settings_from_repo(repo)?;
-    let llm_config = settings.to_llm_config();
+    let llm_config = build_llm_config(&settings);
 
     if repo.get_meeting(meeting_id)?.status == MeetingStatus::FinalizingTranscript {
         repo.transition_meeting_status(meeting_id, MeetingStatus::GeneratingInsights)?;
@@ -1058,10 +1168,142 @@ fn sample_preview_payload() -> MeetingExportPayload {
     }
 }
 
-fn build_stt_engine(settings: &AppSettings) -> HelpyResult<Box<dyn SttEngine>> {
+/// Returns ready-to-use local and free cloud model presets for Settings and Onboarding.
+pub fn get_model_presets_sync() -> Vec<ModelPreset> {
+    vec![
+        ModelPreset {
+            id: "openrouter-free".to_string(),
+            name: "OpenRouter Free".to_string(),
+            kind: "llm".to_string(),
+            execution_mode: ExecutionMode::Cloud,
+            backend: "openrouter".to_string(),
+            base_url: DEFAULT_OPENROUTER_BASE_URL.to_string(),
+            model: OPENROUTER_FREE_MODEL.to_string(),
+            secret_key: Some("openrouter_api_key".to_string()),
+            description: "Zero-cost cloud insights via OpenRouter free router with automatic schema fallback.".to_string(),
+            is_free: true,
+        },
+        ModelPreset {
+            id: "ollama-qwen25-7b".to_string(),
+            name: "Ollama Qwen 2.5 7B".to_string(),
+            kind: "llm".to_string(),
+            execution_mode: ExecutionMode::Local,
+            backend: "ollama".to_string(),
+            base_url: DEFAULT_OLLAMA_BASE_URL.to_string(),
+            model: DEFAULT_OLLAMA_MODEL.to_string(),
+            secret_key: None,
+            description: "High-accuracy local quantized 7B model with keep_alive=0 memory release.".to_string(),
+            is_free: true,
+        },
+        ModelPreset {
+            id: "ollama-gemma3-4b".to_string(),
+            name: "Ollama Gemma 3 4B".to_string(),
+            kind: "llm".to_string(),
+            execution_mode: ExecutionMode::Local,
+            backend: "ollama".to_string(),
+            base_url: DEFAULT_OLLAMA_BASE_URL.to_string(),
+            model: GEMMA3_4B_MODEL.to_string(),
+            secret_key: None,
+            description: "Lightweight local 4B model for 8 GB laptops and fast post-call summaries.".to_string(),
+            is_free: true,
+        },
+        ModelPreset {
+            id: "groq-whisper-turbo".to_string(),
+            name: "Groq Whisper Turbo".to_string(),
+            kind: "stt".to_string(),
+            execution_mode: ExecutionMode::Cloud,
+            backend: "groq_whisper".to_string(),
+            base_url: DEFAULT_GROQ_STT_URL.to_string(),
+            model: DEFAULT_GROQ_STT_MODEL.to_string(),
+            secret_key: Some("groq_api_key".to_string()),
+            description: "Ultra-fast cloud Whisper Large v3 Turbo transcription via Groq free tier.".to_string(),
+            is_free: true,
+        },
+        ModelPreset {
+            id: "local-whisper-cpp".to_string(),
+            name: "Local Whisper.cpp".to_string(),
+            kind: "stt".to_string(),
+            execution_mode: ExecutionMode::Local,
+            backend: "whisper_cpp".to_string(),
+            base_url: String::new(),
+            model: "large-v3-turbo-q5".to_string(),
+            secret_key: None,
+            description: "100% offline quantized whisper.cpp speech-to-text on your machine.".to_string(),
+            is_free: true,
+        },
+    ]
+}
+
+/// Tests connectivity to the configured LLM endpoint using credentials from `AppState.secrets`.
+pub fn test_llm_connection_sync(state: &AppState) -> HelpyResult<String> {
+    let repo = state.repo()?;
+    test_llm_connection_with_repo(&repo, &state.secrets)
+}
+
+/// Tests connectivity to the configured LLM endpoint using explicit repository and secret store handles.
+pub fn test_llm_connection_with_repo(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+) -> HelpyResult<String> {
+    let settings = load_settings_from_repo(repo)?;
+    let config = build_llm_config(&settings);
+    let client = OpenAiCompatibleLlmClient::new(config, Arc::clone(secrets));
+    client.test_connection()
+}
+
+pub fn build_stt_engine(
+    settings: &AppSettings,
+    secrets: &Arc<dyn SecretStore>,
+) -> HelpyResult<Box<dyn SttEngine>> {
     let variant: WhisperModelVariant = settings.stt_model.into();
     match settings.stt_backend {
         SttBackendOption::Mock => Ok(Box::new(DeterministicMockStt::new(variant))),
+        SttBackendOption::GroqWhisper => {
+            let endpoint_url = if settings.stt_cloud_base_url.trim().is_empty() {
+                DEFAULT_GROQ_STT_URL.to_string()
+            } else {
+                settings.stt_cloud_base_url.trim().to_string()
+            };
+            let model = if settings.stt_cloud_model.trim().is_empty() {
+                DEFAULT_GROQ_STT_MODEL.to_string()
+            } else {
+                settings.stt_cloud_model.trim().to_string()
+            };
+            let secret_key = settings
+                .stt_secret_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("groq_api_key")
+                .to_string();
+            Ok(Box::new(
+                CloudWhisperStt::new(endpoint_url, model, secret_key, Arc::clone(secrets))
+                    .with_prompt(settings.custom_vocabulary.clone()),
+            ))
+        }
+        SttBackendOption::OpenAiWhisper => {
+            let endpoint_url = if settings.stt_cloud_base_url.trim().is_empty() {
+                DEFAULT_OPENAI_STT_URL.to_string()
+            } else {
+                settings.stt_cloud_base_url.trim().to_string()
+            };
+            let model = if settings.stt_cloud_model.trim().is_empty() {
+                DEFAULT_OPENAI_STT_MODEL.to_string()
+            } else {
+                settings.stt_cloud_model.trim().to_string()
+            };
+            let secret_key = settings
+                .stt_secret_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("openai_api_key")
+                .to_string();
+            Ok(Box::new(
+                CloudWhisperStt::new(endpoint_url, model, secret_key, Arc::clone(secrets))
+                    .with_prompt(settings.custom_vocabulary.clone()),
+            ))
+        }
         SttBackendOption::WhisperCpp => {
             let binary = resolve_binary_path(
                 settings.whisper_binary_path.as_deref(),
@@ -1287,6 +1529,7 @@ mod tests {
             whisper_binary_path: None,
             whisper_model_path: None,
             auto_dispatch_enabled: false,
+            ..AppSettings::default()
         };
         save_settings_to_repo(&repo, &updated).unwrap();
         let reloaded = load_settings_from_repo(&repo).unwrap();
@@ -1368,5 +1611,78 @@ mod tests {
         assert!(receipt.dry_run);
         assert!(receipt.preview_body.contains("Updated Review Title"));
         assert!(Path::new(&dir.path()).read_dir().unwrap().next().is_none());
+    }
+
+    #[test]
+    fn v02_p1_settings_v01_json_deserializes_with_v02_defaults() {
+        let v01_json = r#"{
+            "stt_model": "small-q5",
+            "stt_backend": "whisper_cpp",
+            "llm_backend": "ollama",
+            "llm_base_url": "http://127.0.0.1:11434/v1",
+            "llm_model": "qwen2.5:7b-instruct-q4_K_M",
+            "byok_secret_key": null,
+            "vad_model_path": null,
+            "whisper_binary_path": null,
+            "whisper_model_path": null,
+            "auto_dispatch_enabled": true
+        }"#;
+
+        let parsed: AppSettings = serde_json::from_str(v01_json).unwrap();
+        assert_eq!(parsed.stt_model, SttModelOption::SmallQ5);
+        assert_eq!(parsed.stt_backend, SttBackendOption::WhisperCpp);
+        assert_eq!(parsed.llm_backend, LlmBackendOption::Ollama);
+        assert_eq!(parsed.execution_mode, ExecutionMode::Local);
+        assert!(!parsed.onboarding_completed);
+        assert_eq!(parsed.stt_cloud_base_url, DEFAULT_GROQ_STT_URL);
+        assert_eq!(parsed.stt_cloud_model, DEFAULT_GROQ_STT_MODEL);
+        assert_eq!(parsed.stt_secret_key.as_deref(), Some("groq_api_key"));
+        assert!(parsed.call_detector_enabled);
+        assert!(parsed.calendar_sync_enabled);
+        assert_eq!(parsed.theme, ThemeOption::Dark);
+        assert_eq!(parsed.custom_vocabulary, None);
+
+        // Verify OpenRouter config wiring with empty URL/model falling back to OpenRouter defaults
+        let openrouter_settings = AppSettings {
+            llm_backend: LlmBackendOption::OpenRouter,
+            llm_base_url: String::new(),
+            llm_model: String::new(),
+            byok_secret_key: Some("openrouter_api_key".to_string()),
+            ..parsed.clone()
+        };
+        let llm_cfg = build_llm_config(&openrouter_settings);
+        assert_eq!(llm_cfg.backend, LlmBackend::OpenRouter);
+        assert_eq!(llm_cfg.base_url, DEFAULT_OPENROUTER_BASE_URL);
+        assert_eq!(llm_cfg.model, OPENROUTER_FREE_MODEL);
+        assert_eq!(
+            llm_cfg.byok_secret_key.as_deref(),
+            Some("openrouter_api_key")
+        );
+
+        // Verify GroqWhisper STT wiring via build_stt_engine
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+        secrets
+            .set_secret("groq_api_key", "helpy-groq-test-token-settings")
+            .unwrap();
+        let groq_settings = AppSettings {
+            stt_backend: SttBackendOption::GroqWhisper,
+            execution_mode: ExecutionMode::Hybrid,
+            custom_vocabulary: Some("Helpy, OpenRouter".to_string()),
+            ..parsed
+        };
+        let mut stt = build_stt_engine(&groq_settings, &secrets).unwrap();
+        assert!(!stt.is_loaded());
+        stt.load().unwrap();
+        assert!(stt.is_loaded());
+        stt.unload();
+        assert!(!stt.is_loaded());
+
+        // Verify model presets include OpenRouter Free and Groq Whisper Turbo
+        let presets = get_model_presets_sync();
+        assert!(presets.iter().any(|p| p.id == "openrouter-free" && p.is_free));
+        assert!(presets.iter().any(|p| p.id == "groq-whisper-turbo" && p.is_free));
+        assert!(presets.iter().any(|p| p.id == "ollama-qwen25-7b"));
+        assert!(presets.iter().any(|p| p.id == "ollama-gemma3-4b"));
+        assert!(presets.iter().any(|p| p.id == "local-whisper-cpp"));
     }
 }
