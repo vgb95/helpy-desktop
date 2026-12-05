@@ -44,3 +44,17 @@ Helpy (MVP v0.1) was built in `/Users/valentin/Code/Helpy` on branch `feat/mvp-v
 - `TASK-V2-2` (`30c561bd-59ff-486b-883b-99f1de1001c4`) — Implementation
 - `TASK-V2-3` (`df3f9b24-288d-4564-8408-8c36f2368fea`) — Implementation
 - `TASK-V2-REV` (`f0a55852-39c1-4f41-8368-55fffd13d514`) — Independent QA Review (`PASS` on `AC7`–`AC10`, `AC1`–`AC6` regression check, Keychain isolation, and repository hygiene)
+
+---
+
+## 6. Helpy v0.3 ("Commercial SaaS UX, AuthGate, 2-Min Simulator & Team Admin Console") Cycle (`feat/v0.3-commercial-ux`)
+
+### v0.3 Commits & Scope
+- `4e7a13b` — **ASF Cycle Bootstrap**: Reopened from `ACCEPTANCE` onto `feat/v0.3-commercial-ux`, added `v03_p1`/`v03_p2` checks to `scripts/check_ci.py`, registered `SPEC-HELPY-V0.3`, requirements `R11`–`R14`, criteria `AC11`–`AC14`, gates `V3_1`–`V3_2`, and tasks `TASK-V3-1`..`TASK-V3-REV`.
+- `4388287` — **v0.3 Phase 1 (`TASK-V3-1`)**: Keychain-backed commercial authentication (`src-tauri/src/auth/mod.rs` supporting `demo_pro`, `demo_admin`, `guest`, `email`, `sso`, and `license` modes with zero secrets in SQLite), dual-channel 2-minute Meeting Simulator + live accelerated replay & PII-free `TeamAdminOverview` (`src-tauri/src/simulator/mod.rs`), `conn-demo-markdown` auto-seeding, and 5 new Tauri IPC commands (30 registered in `src-tauri/src/lib.rs`).
+- `8e9811d` — **v0.3 Phase 2 (`TASK-V3-2`)**: Commercial Desktop UI v3 (`AuthGate.tsx`, 240px `Sidebar.tsx`, `AdminConsoleView.tsx`, full-screen first-run `OnboardingModal.tsx` with Interactive Demo Sandbox, split-pane `ActiveMeetingView.tsx`, upgraded `App.tsx`, `MenuHeader.tsx`, `CommandPalette.tsx`), `V03Features.test.tsx`, `README.md` v0.3 update, and rebuilt native `Helpy.app` (v0.3.0).
+
+### v0.3 Worker Delegations
+- `TASK-V3-1` (`0b2f3c04-d1f2-4a60-b04c-1bcfccd18968`) — Implementation
+- `TASK-V3-2` (`81a25b00-a9ef-4361-ae50-eda8e584a8c8`) — Implementation
+- `TASK-V3-REV` (`7aa175b3-033c-4c72-afe1-5f18970a36a5`) — Independent QA Review (`PASS` on `AC11`–`AC14`, `AC1`–`AC10` regression check, Keychain isolation, first-run AuthGate + Onboarding precedence, and repository hygiene)
