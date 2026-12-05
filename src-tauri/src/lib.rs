@@ -1,7 +1,10 @@
+pub mod analytics;
 pub mod audio;
+pub mod calendar;
 pub mod commands;
 pub mod connectors;
 pub mod db;
+pub mod detector;
 pub mod domain;
 pub mod error;
 pub mod inference;
