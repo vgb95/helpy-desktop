@@ -56,7 +56,8 @@
         "G4",
         "P5",
         "V2_3",
-        "V3_2"
+        "V3_2",
+        "V4_3"
       ],
       "timeout_seconds": 120
     },
@@ -292,6 +293,66 @@
       "description": "v0.3 Phase 2: Commercial UI v3, AuthGate, first-run onboarding, 2-min simulator UI, and Admin Console",
       "requires": [
         "V3_1"
+      ],
+      "timeout_seconds": 540
+    },
+    "V4_1": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "v04_p1"
+      ],
+      "artifacts": [
+        "src-tauri/src/runtime/mod.rs",
+        "src-tauri/src/db/mod.rs",
+        "src-tauri/src/auth/mod.rs",
+        "src-tauri/src/commands.rs",
+        "scripts/bundle_local_runtime.py"
+      ],
+      "cwd": ".",
+      "description": "v0.4 Phase 1: Bundled Zero-Setup Local Runtime, SQLite WAL, Paid Subscriptions, and Sync IPC",
+      "requires": [
+        "V3_2"
+      ],
+      "timeout_seconds": 540
+    },
+    "V4_2": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "v04_p2"
+      ],
+      "artifacts": [
+        "webapp/server/index.mjs",
+        "webapp/src/App.tsx",
+        "scripts/verify_runtime_acceptance.py"
+      ],
+      "cwd": ".",
+      "description": "v0.4 Phase 2: Helpy Web App, Multi-Tenant Sync API, and Live Runtime Acceptance",
+      "requires": [
+        "V4_1"
+      ],
+      "timeout_seconds": 540
+    },
+    "V4_3": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "v04_p3"
+      ],
+      "artifacts": [
+        "src/i18n/en.json",
+        "src/i18n/es.json",
+        "src/components/AudioMeters.tsx",
+        "src/__tests__/V04Features.test.tsx",
+        "src/App.tsx",
+        "VERSION",
+        "RELEASE.md"
+      ],
+      "cwd": ".",
+      "description": "v0.4 Phase 3: Bilingual EN/ES UI v4, Code-Splitting, Zero-Rerender Meters, and Solid Product Docs",
+      "requires": [
+        "V4_2"
       ],
       "timeout_seconds": 540
     }
