@@ -143,6 +143,31 @@ def check_phase5() -> tuple[bool, dict[str, object]]:
     return rust_ok, {"check": "phase5", "ok": rust_ok, "steps": results}
 
 
+def check_phase_v02_p3() -> tuple[bool, dict[str, object]]:
+    steps = [
+        ("typecheck", ["npm", "run", "typecheck"]),
+        ("lint", ["npm", "run", "lint"]),
+        ("ui_test", ["npm", "run", "test"]),
+        ("build", ["npm", "run", "build"]),
+    ]
+    results: dict[str, object] = {}
+    for name, argv in steps:
+        code, output = run_cmd(argv, timeout=300)
+        results[name] = {"ok": code == 0, "exit_code": code, "output": output[-2000:]}
+        if code != 0:
+            return False, {"check": "v02_p3", "ok": False, "failed_step": name, "steps": results}
+
+    rust_ok, rust_report = check_phase_rust("v02_p3_", [
+        "src/components/OnboardingModal.tsx",
+        "src/components/CommandPalette.tsx",
+        "src/components/AnalyticsPanel.tsx",
+        "src/__tests__/V02Features.test.tsx",
+        "src-tauri/src/commands.rs",
+    ])
+    results["rust_v02_p3"] = rust_report
+    return rust_ok, {"check": "v02_p3", "ok": rust_ok, "steps": results}
+
+
 def check_compile() -> tuple[bool, dict[str, object]]:
     py_code, py_out = run_cmd(["python3", "-m", "compileall", "-q", "scripts"])
     rust_code, rust_out = run_cmd(
@@ -188,6 +213,9 @@ def main() -> int:
             "phase3",
             "phase4",
             "phase5",
+            "v02_p1",
+            "v02_p2",
+            "v02_p3",
             "compile",
             "test_all",
         ],
@@ -221,6 +249,21 @@ def main() -> int:
         ])
     elif args.check == "phase5":
         ok, report = check_phase5()
+    elif args.check == "v02_p1":
+        ok, report = check_phase_rust("v02_p1_", [
+            "src-tauri/src/llm/client.rs",
+            "src-tauri/src/inference/stt.rs",
+            "src-tauri/src/commands.rs",
+        ])
+    elif args.check == "v02_p2":
+        ok, report = check_phase_rust("v02_p2_", [
+            "src-tauri/src/detector/mod.rs",
+            "src-tauri/src/calendar/mod.rs",
+            "src-tauri/src/analytics/mod.rs",
+            "src-tauri/macos/eventkit_calendar.m",
+        ])
+    elif args.check == "v02_p3":
+        ok, report = check_phase_v02_p3()
     elif args.check == "compile":
         ok, report = check_compile()
     else:

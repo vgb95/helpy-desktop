@@ -54,7 +54,8 @@
         "G2",
         "G3",
         "G4",
-        "P5"
+        "P5",
+        "V2_3"
       ],
       "timeout_seconds": 120
     },
@@ -194,6 +195,63 @@
       "description": "Phase 5: React 19 4-view UI, Tauri IPC, E2E WAV pipeline, and 30m memory budget tests",
       "requires": [
         "P4"
+      ],
+      "timeout_seconds": 540
+    },
+    "V2_1": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "v02_p1"
+      ],
+      "artifacts": [
+        "src-tauri/src/llm/client.rs",
+        "src-tauri/src/inference/stt.rs",
+        "src-tauri/src/commands.rs"
+      ],
+      "cwd": ".",
+      "description": "v0.2 Phase 1: Dual Local/Cloud AI (OpenRouter free + fallback, Groq Cloud Whisper STT, backward-compatible settings)",
+      "requires": [
+        "P5"
+      ],
+      "timeout_seconds": 540
+    },
+    "V2_2": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "v02_p2"
+      ],
+      "artifacts": [
+        "src-tauri/src/detector/mod.rs",
+        "src-tauri/src/calendar/mod.rs",
+        "src-tauri/src/analytics/mod.rs",
+        "src-tauri/macos/eventkit_calendar.m"
+      ],
+      "cwd": ".",
+      "description": "v0.2 Phase 2: macOS Call Detector, native EventKit Calendar + Pre-Meeting Brief, and Conversation/Management Analytics",
+      "requires": [
+        "V2_1"
+      ],
+      "timeout_seconds": 540
+    },
+    "V2_3": {
+      "argv": [
+        "python3",
+        "scripts/check_ci.py",
+        "v02_p3"
+      ],
+      "artifacts": [
+        "src/App.tsx",
+        "src/components/OnboardingModal.tsx",
+        "src/components/CommandPalette.tsx",
+        "src/components/AnalyticsPanel.tsx",
+        "src-tauri/src/commands.rs"
+      ],
+      "cwd": ".",
+      "description": "v0.2 Phase 3: Modern Desktop UI v2, Onboarding, Command Palette, Analytics Dashboard, and Tauri IPC wiring",
+      "requires": [
+        "V2_2"
       ],
       "timeout_seconds": 540
     }
