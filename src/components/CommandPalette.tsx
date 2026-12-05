@@ -14,6 +14,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import type { MeetingSearchResult, ViewTab } from "../types";
 
 interface CommandPaletteProps {
@@ -43,6 +44,7 @@ export function CommandPalette({
   onRunAudioTest,
   onSignOut,
 }: CommandPaletteProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<MeetingSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
@@ -96,7 +98,9 @@ export function CommandPalette({
   const quickActions = [
     {
       id: "toggle-recording",
-      label: isRecording ? "Stop Meeting" : "Start Meeting",
+      label: isRecording
+        ? t("commandPalette.stopMeeting")
+        : t("commandPalette.startMeeting"),
       icon: isRecording ? Square : Mic,
       onRun: () => {
         onToggleRecording();
@@ -105,7 +109,7 @@ export function CommandPalette({
     },
     {
       id: "simulate-meeting",
-      label: "Simulate 2-Minute Meeting",
+      label: t("commandPalette.simulateMeeting"),
       icon: Play,
       onRun: () => {
         onSimulateMeeting();
@@ -114,7 +118,7 @@ export function CommandPalette({
     },
     {
       id: "open-onboarding",
-      label: "Open Setup Wizard",
+      label: t("commandPalette.openSetupWizard"),
       icon: Wand2,
       onRun: () => {
         onClose();
@@ -123,7 +127,7 @@ export function CommandPalette({
     },
     {
       id: "go-meeting",
-      label: "Go to Meeting",
+      label: t("commandPalette.goMeeting"),
       icon: FileText,
       onRun: () => {
         onNavigateTab("meeting");
@@ -132,7 +136,7 @@ export function CommandPalette({
     },
     {
       id: "go-insights",
-      label: "Go to Insights",
+      label: t("commandPalette.goInsights"),
       icon: Sparkles,
       onRun: () => {
         onNavigateTab("insights");
@@ -141,7 +145,7 @@ export function CommandPalette({
     },
     {
       id: "go-analytics",
-      label: "Open Analytics Dashboard",
+      label: t("commandPalette.openAnalytics"),
       icon: BarChart3,
       onRun: () => {
         onNavigateTab("analytics");
@@ -150,7 +154,7 @@ export function CommandPalette({
     },
     {
       id: "go-admin",
-      label: "Open Team Admin Console",
+      label: t("commandPalette.openAdmin"),
       icon: Building2,
       onRun: () => {
         onNavigateTab("admin");
@@ -159,7 +163,7 @@ export function CommandPalette({
     },
     {
       id: "go-history",
-      label: "Go to History & Settings",
+      label: t("commandPalette.goHistory"),
       icon: History,
       onRun: () => {
         onNavigateTab("history");
@@ -168,7 +172,7 @@ export function CommandPalette({
     },
     {
       id: "run-audio-test",
-      label: "Run Audio Test",
+      label: t("commandPalette.runAudioTest"),
       icon: AudioLines,
       onRun: () => {
         onRunAudioTest();
@@ -178,7 +182,7 @@ export function CommandPalette({
     },
     {
       id: "sign-out",
-      label: "Sign Out",
+      label: t("commandPalette.signOut"),
       icon: LogOut,
       onRun: () => {
         onSignOut();
@@ -198,7 +202,7 @@ export function CommandPalette({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Command Palette"
+      aria-label={t("commandPalette.dialogAria")}
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 px-4 pt-20 backdrop-blur-sm"
     >
@@ -211,15 +215,15 @@ export function CommandPalette({
           <input
             type="search"
             autoFocus
-            aria-label="Command Palette Search"
+            aria-label={t("commandPalette.searchAria")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search meetings via FTS5 or run a quick action..."
+            placeholder={t("commandPalette.searchPlaceholder")}
             className="w-full bg-transparent text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-500"
           />
           <button
             type="button"
-            aria-label="Close command palette"
+            aria-label={t("commandPalette.closeAria")}
             onClick={onClose}
             className="rounded-md p-1 text-stone-400 hover:bg-stone-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
           >
@@ -231,11 +235,12 @@ export function CommandPalette({
           {query.trim() && (
             <div>
               <p className="px-2 pb-1.5 text-[11px] font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
-                Meeting Search Results {searching ? "(Searching...)" : ""}
+                {t("commandPalette.searchResults")}{" "}
+                {searching ? t("commandPalette.searching") : ""}
               </p>
               {results.length === 0 ? (
                 <p className="px-2 py-2 text-xs text-stone-500 dark:text-zinc-400">
-                  No meetings matched &ldquo;{query.trim()}&rdquo;.
+                  {t("commandPalette.noMatch")} &ldquo;{query.trim()}&rdquo;.
                 </p>
               ) : (
                 <ul className="space-y-1">
@@ -251,7 +256,7 @@ export function CommandPalette({
                       >
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-xs font-semibold">
-                            {hit.meeting.title || "Untitled Meeting"}
+                            {hit.meeting.title || t("meeting.untitledMeeting")}
                           </p>
                           {hit.snippet && (
                             <p className="truncate text-[11px] text-stone-500 dark:text-zinc-400">
@@ -272,7 +277,7 @@ export function CommandPalette({
 
           <div>
             <p className="px-2 pb-1.5 text-[11px] font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
-              Quick Actions
+              {t("commandPalette.quickActions")}
             </p>
             <ul className="space-y-1">
               {filteredActions.map((action) => {

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Link2,
   Mail,
   MessageSquare,
   RefreshCw,
@@ -10,6 +11,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import type {
   ActionOwner,
   ActionPriority,
@@ -19,6 +21,7 @@ import type {
   FollowUpSuggestion,
   Meeting,
   MeetingInsights,
+  ShareLinkReceipt,
   SuggestionType,
   TranscriptSegment,
 } from "../types";
@@ -42,29 +45,27 @@ interface PostMeetingViewProps {
     dryRun: boolean;
     force: boolean;
   }) => Promise<DispatchReceipt>;
+  onPublishShareLink?: (meetingId: string) => Promise<ShareLinkReceipt>;
 }
 
-const SUGGESTION_META: Record<
-  SuggestionType,
-  { label: string; badge: string }
-> = {
+const SUGGESTION_STYLE: Record<SuggestionType, { labelKey: string; badge: string }> = {
   email_draft: {
-    label: "Email Draft",
+    labelKey: "insights.suggestionEmailDraft",
     badge:
       "border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300",
   },
   chat_message: {
-    label: "Chat Message",
+    labelKey: "insights.suggestionChatMessage",
     badge:
       "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300",
   },
   question_unresolved: {
-    label: "Unresolved Question",
+    labelKey: "insights.suggestionQuestionUnresolved",
     badge:
       "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300",
   },
   risk_alert: {
-    label: "Risk Alert",
+    labelKey: "insights.suggestionRiskAlert",
     badge:
       "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300",
   },
@@ -85,7 +86,9 @@ export function PostMeetingView({
   onRetryMeeting,
   onUpdateInsights,
   onDispatchMeeting,
+  onPublishShareLink,
 }: PostMeetingViewProps) {
+  const { t } = useI18n();
   const parsedInsights = useMemo<MeetingInsights | null>(() => {
     if (!meeting?.insights_json) {
       return null;
@@ -101,6 +104,10 @@ export function PostMeetingView({
   const [checksDraft, setChecksDraft] = useState<boolean[]>(actionChecks);
   const [editingSummary, setEditingSummary] = useState(false);
 
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareReceipt, setShareReceipt] = useState<ShareLinkReceipt | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
+
   const [modalConnector, setModalConnector] = useState<Connector | null>(null);
   const [previewBody, setPreviewBody] = useState("");
   const [forceResend, setForceResend] = useState(false);
@@ -115,11 +122,16 @@ export function PostMeetingView({
     setChecksDraft(actionChecks);
   }, [actionChecks]);
 
+  useEffect(() => {
+    setShareReceipt(null);
+    setShareError(null);
+  }, [meeting?.id]);
+
   if (!meeting) {
     return (
       <section className="rounded-2xl border border-stone-200 bg-white p-8 text-center shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
         <p className="text-sm text-stone-600 dark:text-zinc-400">
-          Select a meeting from History or record a new meeting to inspect insights.
+          {t("insights.emptySelect")}
         </p>
       </section>
     );
@@ -149,7 +161,23 @@ export function PostMeetingView({
   const followUpSpeed =
     meeting.ended_at != null && firstSentAt != null
       ? `${Math.max(0, firstSentAt - meeting.ended_at)}s`
-      : "Pending";
+      : t("insights.pending");
+
+  const handleCreateShareLink = async () => {
+    if (!onPublishShareLink) {
+      return;
+    }
+    setShareBusy(true);
+    setShareError(null);
+    try {
+      const receipt = await onPublishShareLink(meeting.id);
+      setShareReceipt(receipt);
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setShareBusy(false);
+    }
+  };
 
   const handleSaveInsights = async (
     nextInsights: MeetingInsights,
@@ -236,7 +264,7 @@ export function PostMeetingView({
           ) ?? enabledConnectors[0];
 
     if (!preferred) {
-      setModalStatus("Configure and enable a connector in Settings to dispatch drafts.");
+      setModalStatus(t("insights.noConnectors"));
       return;
     }
 
@@ -286,10 +314,12 @@ export function PostMeetingView({
             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-500" aria-hidden="true" />
             <div>
               <p className="text-sm font-semibold">
-                Meeting processing failed at {meeting.last_valid_status ?? "UNKNOWN"}
+                {t("insights.failedAt", {
+                  status: meeting.last_valid_status ?? "UNKNOWN",
+                })}
               </p>
               <p className="mt-0.5 text-xs text-red-700 dark:text-red-300">
-                {meeting.last_error ?? "An unexpected error interrupted processing."}
+                {meeting.last_error ?? t("insights.failedFallback")}
               </p>
             </div>
           </div>
@@ -299,7 +329,7 @@ export function PostMeetingView({
             className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-500"
           >
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            Retry
+            {t("insights.retry")}
           </button>
         </section>
       )}
@@ -308,7 +338,9 @@ export function PostMeetingView({
         <div className="flex items-center gap-2.5">
           <Clock className="h-4 w-4 text-indigo-400" aria-hidden="true" />
           <div>
-            <p className="text-[11px] text-stone-500 dark:text-zinc-400">Duration</p>
+            <p className="text-[11px] text-stone-500 dark:text-zinc-400">
+              {t("insights.duration")}
+            </p>
             <p className="font-mono text-sm font-semibold text-stone-900 dark:text-zinc-100">
               {Math.floor(durationSec / 60)}m {durationSec % 60}s
             </p>
@@ -316,9 +348,10 @@ export function PostMeetingView({
         </div>
         <div>
           <div className="flex items-center justify-between text-[11px] text-stone-500 dark:text-zinc-400">
-            <span>Talk-to-Listen</span>
+            <span>{t("insights.talkToListen")}</span>
             <span className="font-mono">
-              Me {meTalkPct}% / Others {100 - meTalkPct}%
+              {t("insights.meShort")} {meTalkPct}% / {t("insights.othersShort")}{" "}
+              {100 - meTalkPct}%
             </span>
           </div>
           <div className="mt-1.5 flex h-2 w-full overflow-hidden rounded-full bg-stone-200 dark:bg-zinc-800">
@@ -327,7 +360,9 @@ export function PostMeetingView({
           </div>
         </div>
         <div className="sm:text-right">
-          <p className="text-[11px] text-stone-500 dark:text-zinc-400">Follow-Up Speed</p>
+          <p className="text-[11px] text-stone-500 dark:text-zinc-400">
+            {t("insights.followUpSpeed")}
+          </p>
           <p className="font-mono text-sm font-semibold text-amber-600 dark:text-amber-400">
             {followUpSpeed}
           </p>
@@ -338,41 +373,82 @@ export function PostMeetingView({
         <section className="rounded-2xl border border-stone-200 bg-white p-8 text-center shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
           <Sparkles className="mx-auto mb-2 h-6 w-6 text-indigo-400" aria-hidden="true" />
           <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
-            No structured insights generated yet
+            {t("insights.noInsightsTitle")}
           </h2>
           <p className="mt-1 text-sm text-stone-500 dark:text-zinc-400">
-            Stop an active recording to run lazy post-call LLM insight extraction.
+            {t("insights.noInsightsBody")}
           </p>
         </section>
       ) : (
         <>
           <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="text-lg font-semibold text-stone-900 dark:text-zinc-100">
                   {insightsDraft.title}
                 </h2>
                 <p className="text-xs text-stone-500 dark:text-zinc-400">
-                  Language: {insightsDraft.language.toUpperCase()} · Status: {meeting.status}
+                  {t("insights.languageStatus", {
+                    lang: insightsDraft.language.toUpperCase(),
+                    status: meeting.status,
+                  })}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setEditingSummary((prev) => !prev)}
-                className="rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-              >
-                {editingSummary ? "Done" : "Edit Summary"}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {onPublishShareLink && (
+                  <button
+                    type="button"
+                    disabled={shareBusy}
+                    onClick={() => void handleCreateShareLink()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-500/20 disabled:opacity-50 dark:text-indigo-300"
+                  >
+                    <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    {shareBusy
+                      ? t("insights.creatingShareLink")
+                      : t("insights.createShareLink")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setEditingSummary((prev) => !prev)}
+                  className="rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                >
+                  {editingSummary ? t("insights.done") : t("insights.editSummary")}
+                </button>
+              </div>
             </div>
+
+            {shareReceipt && (
+              <div
+                data-testid="share-link-banner"
+                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-200"
+              >
+                <div>
+                  <p className="font-semibold">
+                    {t("insights.shareLinkCreated")}: {shareReceipt.title}
+                  </p>
+                  <p className="font-mono text-[11px]">{shareReceipt.share_url}</p>
+                </div>
+                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-semibold">
+                  {shareReceipt.share_id}
+                </span>
+              </div>
+            )}
+
+            {shareError && (
+              <p className="mt-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+                {shareError}
+              </p>
+            )}
 
             <div className="mt-4">
               <h3 className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
-                Executive Summary
+                {t("insights.executiveSummary")}
               </h3>
               {editingSummary ? (
                 <div className="mt-2 space-y-2">
                   <textarea
-                    aria-label="Executive Summary Editor"
+                    aria-label={t("insights.executiveSummaryEditor")}
                     rows={3}
                     value={insightsDraft.executive_summary}
                     onChange={(e) =>
@@ -391,7 +467,7 @@ export function PostMeetingView({
                     }}
                     className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
                   >
-                    Save Summary
+                    {t("insights.saveSummary")}
                   </button>
                 </div>
               ) : (
@@ -404,7 +480,7 @@ export function PostMeetingView({
             {insightsDraft.key_decisions.length > 0 && (
               <div className="mt-5">
                 <h3 className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
-                  Key Decisions
+                  {t("insights.keyDecisions")}
                 </h3>
                 <ul className="mt-2 space-y-1.5">
                   {insightsDraft.key_decisions.map((decision, idx) => (
@@ -427,10 +503,14 @@ export function PostMeetingView({
           <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
-                Action Items
+                {t("insights.actionItems")}
               </h3>
               <span className="font-mono text-xs text-stone-500 dark:text-zinc-400">
-                {completedActionCount}/{totalActionCount} completed ({completionPct}%)
+                {t("insights.completedProgress", {
+                  done: completedActionCount,
+                  total: totalActionCount,
+                  pct: completionPct,
+                })}
               </span>
             </div>
             <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-stone-100 dark:bg-zinc-800">
@@ -442,7 +522,7 @@ export function PostMeetingView({
 
             {insightsDraft.action_items.length === 0 ? (
               <p className="mt-3 text-sm text-stone-500 dark:text-zinc-400">
-                No action items extracted.
+                {t("insights.noActionItems")}
               </p>
             ) : (
               <ul className="mt-3 divide-y divide-stone-100 dark:divide-zinc-800">
@@ -474,32 +554,32 @@ export function PostMeetingView({
                       <div className="flex items-center gap-2">
                         {item.due_hint && (
                           <span className="rounded-md bg-stone-100 px-2 py-0.5 text-xs text-stone-600 dark:bg-zinc-800 dark:text-zinc-300">
-                            Due: {item.due_hint}
+                            {t("insights.duePrefix", { due: item.due_hint })}
                           </span>
                         )}
                         <select
-                          aria-label={`Owner for ${item.task}`}
+                          aria-label={t("insights.ownerFor", { task: item.task })}
                           value={item.owner}
                           onChange={(e) =>
                             void handleUpdateOwner(idx, e.target.value as ActionOwner)
                           }
                           className="rounded-md border border-stone-200 bg-white px-2 py-1 text-xs text-stone-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
                         >
-                          <option value="me">me</option>
-                          <option value="other">other</option>
-                          <option value="unassigned">unassigned</option>
+                          <option value="me">{t("insights.ownerMe")}</option>
+                          <option value="other">{t("insights.ownerOther")}</option>
+                          <option value="unassigned">{t("insights.ownerUnassigned")}</option>
                         </select>
                         <select
-                          aria-label={`Priority for ${item.task}`}
+                          aria-label={t("insights.priorityFor", { task: item.task })}
                           value={item.priority}
                           onChange={(e) =>
                             void handleUpdatePriority(idx, e.target.value as ActionPriority)
                           }
                           className={`rounded-md px-2 py-1 text-xs font-medium ${PRIORITY_STYLES[item.priority]}`}
                         >
-                          <option value="high">high</option>
-                          <option value="medium">medium</option>
-                          <option value="low">low</option>
+                          <option value="high">{t("insights.priorityHigh")}</option>
+                          <option value="medium">{t("insights.priorityMedium")}</option>
+                          <option value="low">{t("insights.priorityLow")}</option>
                         </select>
                       </div>
                     </li>
@@ -511,16 +591,16 @@ export function PostMeetingView({
 
           <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
             <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
-              Action Inbox &amp; Follow-Up Suggestions
+              {t("insights.actionInbox")}
             </h3>
             {insightsDraft.follow_up_suggestions.length === 0 ? (
               <p className="mt-2 text-sm text-stone-500 dark:text-zinc-400">
-                No follow-up suggestions for this meeting.
+                {t("insights.noSuggestions")}
               </p>
             ) : (
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
                 {insightsDraft.follow_up_suggestions.map((suggestion, idx) => {
-                  const meta = SUGGESTION_META[suggestion.type];
+                  const meta = SUGGESTION_STYLE[suggestion.type];
                   return (
                     <article
                       key={`${suggestion.title}-${idx}`}
@@ -535,7 +615,7 @@ export function PostMeetingView({
                           ) : (
                             <MessageSquare className="h-3 w-3" aria-hidden="true" />
                           )}
-                          {meta.label}
+                          {t(meta.labelKey)}
                         </span>
                         <h4 className="mt-2 text-sm font-semibold text-stone-900 dark:text-zinc-100">
                           {suggestion.title}
@@ -551,7 +631,7 @@ export function PostMeetingView({
                         className="mt-3 inline-flex w-fit items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-800 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                       >
                         <Send className="h-3 w-3" aria-hidden="true" />
-                        Draft Dispatch
+                        {t("insights.draftDispatch")}
                       </button>
                     </article>
                   );
@@ -562,7 +642,7 @@ export function PostMeetingView({
             {insightsDraft.open_questions.length > 0 && (
               <div className="mt-5 border-t border-stone-100 pt-4 dark:border-zinc-800">
                 <h4 className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
-                  Open Questions
+                  {t("insights.openQuestions")}
                 </h4>
                 <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-stone-700 dark:text-zinc-300">
                   {insightsDraft.open_questions.map((q, idx) => (
@@ -577,10 +657,10 @@ export function PostMeetingView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
-                  Connector Dispatch
+                  {t("insights.connectorDispatch")}
                 </h3>
                 <p className="text-xs text-stone-500 dark:text-zinc-400">
-                  Preview and edit any export payload before delivery.
+                  {t("insights.connectorDispatchSubtitle")}
                 </p>
               </div>
             </div>
@@ -588,7 +668,7 @@ export function PostMeetingView({
             <div className="mt-3 flex flex-wrap gap-2">
               {enabledConnectors.length === 0 ? (
                 <p className="text-xs text-stone-500 dark:text-zinc-400">
-                  No enabled connectors. Add one in History &amp; Settings.
+                  {t("insights.noConnectors")}
                 </p>
               ) : (
                 enabledConnectors.map((connector) => (
@@ -599,7 +679,7 @@ export function PostMeetingView({
                     className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-medium text-stone-800 hover:bg-stone-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
                   >
                     <Send className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-                    Dispatch to {connector.name}
+                    {t("insights.dispatchTo", { name: connector.name })}
                   </button>
                 ))
               )}
@@ -608,7 +688,7 @@ export function PostMeetingView({
             {dispatchLogs.length > 0 && (
               <div className="mt-4 border-t border-stone-100 pt-3 dark:border-zinc-800">
                 <h4 className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
-                  Delivery Audit Log
+                  {t("insights.deliveryAuditLog")}
                 </h4>
                 <ul className="mt-2 space-y-1.5">
                   {dispatchLogs.map((log) => (
@@ -650,15 +730,15 @@ export function PostMeetingView({
             <div className="flex items-center justify-between border-b border-stone-100 pb-3 dark:border-zinc-800">
               <div>
                 <h3 className="text-base font-semibold">
-                  Editable Dispatch Preview — {modalConnector.name}
+                  {t("insights.modalTitle", { name: modalConnector.name })}
                 </h3>
                 <p className="text-xs text-stone-500 dark:text-zinc-400">
-                  Connector type: {modalConnector.connector_type}
+                  {t("insights.connectorType", { type: modalConnector.connector_type })}
                 </p>
               </div>
               <button
                 type="button"
-                aria-label="Close preview modal"
+                aria-label={t("insights.closePreviewModal")}
                 onClick={() => setModalConnector(null)}
                 className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
               >
@@ -671,7 +751,7 @@ export function PostMeetingView({
                 htmlFor="dispatch-preview-textarea"
                 className="mb-1.5 block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                Rendered Payload
+                {t("insights.renderedPayload")}
               </label>
               <textarea
                 id="dispatch-preview-textarea"
@@ -699,7 +779,7 @@ export function PostMeetingView({
                   onChange={(e) => setForceResend(e.target.checked)}
                   className="h-4 w-4 rounded border-stone-300 dark:border-zinc-700"
                 />
-                Force Resend
+                {t("insights.forceResend")}
               </label>
 
               <div className="flex items-center gap-2">
@@ -709,7 +789,7 @@ export function PostMeetingView({
                   onClick={() => void handleRunModalDispatch(true)}
                   className="rounded-lg border border-stone-300 bg-white px-3.5 py-2 text-xs font-medium text-stone-800 hover:bg-stone-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
                 >
-                  Dry Run
+                  {t("insights.dryRun")}
                 </button>
                 <button
                   type="button"
@@ -718,7 +798,7 @@ export function PostMeetingView({
                   className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
                 >
                   <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                  Send Now
+                  {t("insights.sendNow")}
                 </button>
               </div>
             </div>

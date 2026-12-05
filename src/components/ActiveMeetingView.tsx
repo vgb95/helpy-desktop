@@ -9,8 +9,9 @@ import {
   Play,
   Plus,
   Sparkles,
-  Volume2,
 } from "lucide-react";
+import type { HelpyClient } from "../api";
+import { useI18n } from "../i18n";
 import type {
   AppSettings,
   AudioLevels,
@@ -20,11 +21,13 @@ import type {
   SimulationScenario,
   TranscriptSegment,
 } from "../types";
+import { AudioMeters } from "./AudioMeters";
 
 interface ActiveMeetingViewProps {
+  client: HelpyClient;
   meeting: Meeting | null;
   segments: TranscriptSegment[];
-  audioLevels: AudioLevels;
+  initialAudioLevels: AudioLevels;
   isRecording: boolean;
   isSimulating: boolean;
   selectedScenario: SimulationScenario;
@@ -52,10 +55,6 @@ function formatOffsetMs(ms: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
-function meterWidthPercent(rms: number): number {
-  return Math.round(Math.min(1, Math.max(0, rms * 3.5)) * 100);
-}
-
 function formatEventTime(epochSec: number): string {
   return new Date(epochSec * 1000).toLocaleTimeString([], {
     hour: "2-digit",
@@ -63,12 +62,11 @@ function formatEventTime(epochSec: number): string {
   });
 }
 
-const EQ_BAR_DELAYS = ["0ms", "120ms", "240ms", "360ms", "180ms", "90ms", "270ms"];
-
 export function ActiveMeetingView({
+  client,
   meeting,
   segments,
-  audioLevels,
+  initialAudioLevels,
   isRecording,
   isSimulating,
   selectedScenario,
@@ -80,10 +78,13 @@ export function ActiveMeetingView({
   onStartMeeting,
   onSimulateMeeting,
 }: ActiveMeetingViewProps) {
+  const { t } = useI18n();
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [notesDraft, setNotesDraft] = useState(meeting?.manual_notes ?? "");
   const [transcriptExpanded, setTranscriptExpanded] = useState(true);
-  const [saveLabel, setSaveLabel] = useState("Synced");
+  const [saveStatusKey, setSaveStatusKey] = useState<
+    "meeting.synced" | "meeting.saving" | "meeting.savedLocally"
+  >("meeting.synced");
 
   useEffect(() => {
     setNotesDraft(meeting?.manual_notes ?? "");
@@ -104,9 +105,9 @@ export function ActiveMeetingView({
     if (!meeting) {
       return;
     }
-    setSaveLabel("Saving...");
+    setSaveStatusKey("meeting.saving");
     onUpdateManualNotes(meeting.id, value);
-    window.setTimeout(() => setSaveLabel("Saved locally"), 120);
+    window.setTimeout(() => setSaveStatusKey("meeting.savedLocally"), 120);
   };
 
   const handleInsertChip = (prefix: string) => {
@@ -126,7 +127,7 @@ export function ActiveMeetingView({
           </div>
           <div>
             <p className="text-[11px] font-semibold tracking-wide text-indigo-500 uppercase dark:text-indigo-400">
-              Upcoming Calendar Brief · {formatEventTime(upcomingEvent.start_at)} -{" "}
+              {t("meeting.calendarPrefix")} · {formatEventTime(upcomingEvent.start_at)} -{" "}
               {formatEventTime(upcomingEvent.end_at)}
             </p>
             <h3 className="mt-0.5 text-sm font-semibold text-stone-900 dark:text-zinc-100">
@@ -134,9 +135,9 @@ export function ActiveMeetingView({
             </h3>
             {upcomingEvent.attendees.length > 0 && (
               <p className="mt-0.5 text-xs text-stone-500 dark:text-zinc-400">
-                Attendees:{" "}
+                {t("meeting.attendees")}:{" "}
                 {upcomingEvent.attendees
-                  .map((a) => a.name || a.email || "Guest")
+                  .map((a) => a.name || a.email || t("meeting.guest"))
                   .join(", ")}
               </p>
             )}
@@ -149,7 +150,7 @@ export function ActiveMeetingView({
             className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
           >
             <Mic className="h-3.5 w-3.5" aria-hidden="true" />
-            Start with Brief
+            {t("meeting.startWithBrief")}
           </button>
         )}
       </div>
@@ -158,14 +159,18 @@ export function ActiveMeetingView({
         <div className="mt-3 space-y-2 border-t border-indigo-500/20 pt-3 text-xs">
           {preMeetingBrief.last_summary && (
             <p className="text-stone-700 dark:text-zinc-300">
-              <strong className="text-stone-900 dark:text-zinc-100">Last context:</strong>{" "}
+              <strong className="text-stone-900 dark:text-zinc-100">
+                {t("meeting.lastContext")}
+              </strong>{" "}
               {preMeetingBrief.last_summary}
             </p>
           )}
           {preMeetingBrief.open_action_items.length > 0 && (
             <div>
               <p className="font-semibold text-stone-800 dark:text-zinc-200">
-                Open follow-ups ({preMeetingBrief.open_action_items.length}):
+                {t("meeting.openFollowUps", {
+                  count: preMeetingBrief.open_action_items.length,
+                })}
               </p>
               <ul className="mt-1 list-disc space-y-0.5 pl-4 text-stone-600 dark:text-zinc-400">
                 {preMeetingBrief.open_action_items.slice(0, 3).map((item, idx) => (
@@ -191,11 +196,10 @@ export function ActiveMeetingView({
                 <Mic className="h-5 w-5" aria-hidden="true" />
               </div>
               <h2 className="mt-4 text-base font-semibold text-stone-900 dark:text-zinc-100">
-                Start Live Recording
+                {t("meeting.startLiveTitle")}
               </h2>
               <p className="mt-1.5 text-xs leading-relaxed text-stone-600 dark:text-zinc-400">
-                Helpy captures your microphone and system audio locally without joining as a bot.
-                Your manual notes take priority when insights are generated after Stop.
+                {t("meeting.startLiveDesc")}
               </p>
             </div>
 
@@ -205,7 +209,7 @@ export function ActiveMeetingView({
               className="mt-5 inline-flex w-fit items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500"
             >
               <Mic className="h-4 w-4" aria-hidden="true" />
-              Start Recording
+              {t("meeting.startRecording")}
             </button>
           </div>
 
@@ -216,15 +220,14 @@ export function ActiveMeetingView({
                   <Sparkles className="h-5 w-5" aria-hidden="true" />
                 </div>
                 <span className="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                  Zero API Keys Required
+                  {t("meeting.zeroKeysBadge")}
                 </span>
               </div>
               <h2 className="mt-4 text-base font-semibold text-stone-900 dark:text-zinc-100">
-                Simulate 2-Min Call (No Keys Needed)
+                {t("meeting.simTitle")}
               </h2>
               <p className="mt-1.5 text-xs leading-relaxed text-stone-600 dark:text-zinc-400">
-                Experience dual-speaker diarization, executive insights, and Markdown vault export
-                with a 2-minute interactive simulation.
+                {t("meeting.simDesc")}
               </p>
 
               <div className="mt-4">
@@ -232,7 +235,7 @@ export function ActiveMeetingView({
                   htmlFor="idle-sim-scenario"
                   className="block text-[11px] font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400"
                 >
-                  Simulation Scenario
+                  {t("meeting.simScenarioLabel")}
                 </label>
                 <select
                   id="idle-sim-scenario"
@@ -240,8 +243,8 @@ export function ActiveMeetingView({
                   onChange={(e) => onChangeScenario(e.target.value as SimulationScenario)}
                   className="mt-1 w-full rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 focus:border-emerald-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 >
-                  <option value="enterprise_sales">Enterprise Sales Discovery (2m)</option>
-                  <option value="product_sprint">Product Sprint Review (2m)</option>
+                  <option value="enterprise_sales">{t("meeting.scenarioSales")}</option>
+                  <option value="product_sprint">{t("meeting.scenarioSprint")}</option>
                 </select>
               </div>
             </div>
@@ -253,7 +256,7 @@ export function ActiveMeetingView({
               className="mt-5 inline-flex w-fit items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:opacity-50"
             >
               <Play className="h-4 w-4" aria-hidden="true" />
-              {isSimulating ? "Running 2-Min Simulation..." : "Launch 2-Min Demo Call"}
+              {isSimulating ? t("meeting.runningSim") : t("meeting.launchDemo")}
             </button>
           </div>
         </section>
@@ -262,7 +265,6 @@ export function ActiveMeetingView({
   }
 
   const timerDisplay = formatTimer(meeting.started_at, meeting.ended_at, nowSec);
-  const eqActive = isRecording || isSimulating;
 
   return (
     <div className="space-y-4">
@@ -270,9 +272,7 @@ export function ActiveMeetingView({
         <div className="flex items-center justify-between rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs text-rose-700 dark:text-rose-200">
           <span className="inline-flex items-center gap-2 font-semibold">
             <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
-            {isSimulating
-              ? "Interactive 2-Min Call Simulation Active · Streaming Dual-Channel Audio"
-              : "Recording Live HUD · Dual-channel capture active"}
+            {isSimulating ? t("meeting.simActiveHud") : t("meeting.recordingHud")}
           </span>
           <span className="font-mono text-xs">{timerDisplay}</span>
         </div>
@@ -291,47 +291,47 @@ export function ActiveMeetingView({
                 htmlFor="manual-notes-editor"
                 className="text-sm font-semibold text-stone-900 dark:text-zinc-100"
               >
-                Manual Notes (Markdown)
+                {t("meeting.manualNotesHeading")}
               </label>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => handleInsertChip("Decision")}
+                onClick={() => handleInsertChip(t("meeting.chipDecision"))}
                 className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2 py-1 text-[11px] font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
               >
                 <Plus className="h-3 w-3" aria-hidden="true" />
-                Decision
+                {t("meeting.chipDecision")}
               </button>
               <button
                 type="button"
-                onClick={() => handleInsertChip("Action")}
+                onClick={() => handleInsertChip(t("meeting.chipAction"))}
                 className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2 py-1 text-[11px] font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
               >
                 <Plus className="h-3 w-3" aria-hidden="true" />
-                Action
+                {t("meeting.chipAction")}
               </button>
               <button
                 type="button"
-                onClick={() => handleInsertChip("Risk")}
+                onClick={() => handleInsertChip(t("meeting.chipRisk"))}
                 className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2 py-1 text-[11px] font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
               >
                 <Plus className="h-3 w-3" aria-hidden="true" />
-                Risk
+                {t("meeting.chipRisk")}
               </button>
               <span className="ml-1 text-[11px] text-stone-500 dark:text-zinc-400">
-                {saveLabel}
+                {t(saveStatusKey)}
               </span>
             </div>
           </div>
 
           <textarea
             id="manual-notes-editor"
-            aria-label="Manual Notes"
+            aria-label={t("meeting.manualNotesAria")}
             rows={14}
             value={notesDraft}
             onChange={(e) => handleNotesChange(e.target.value)}
-            placeholder="- Capture decisions, owners, and key context. Manual notes override transcript ambiguity."
+            placeholder={t("meeting.manualNotesPlaceholder")}
             className="min-h-[300px] w-full flex-1 rounded-xl border border-stone-200 bg-stone-50/70 p-4 font-mono text-sm text-stone-800 placeholder:text-stone-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-950"
           />
         </section>
@@ -349,75 +349,29 @@ export function ActiveMeetingView({
                     {timerDisplay}
                   </span>
                   <span className="max-w-[180px] truncate rounded-md bg-stone-100 px-2 py-0.5 text-xs font-medium text-stone-700 dark:bg-zinc-800 dark:text-zinc-300">
-                    {meeting.title || "Untitled Meeting"}
+                    {meeting.title || t("meeting.untitledMeeting")}
                   </span>
                 </div>
-              </div>
-
-              {/* Animated Dual-Channel Equalizer */}
-              <div
-                aria-hidden="true"
-                className="flex h-7 items-end gap-1 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 dark:border-zinc-800 dark:bg-zinc-950"
-              >
-                {EQ_BAR_DELAYS.map((delay, idx) => (
-                  <span
-                    key={idx}
-                    className={`w-1 rounded-full ${
-                      eqActive
-                        ? "helpy-eq-bar h-4 bg-gradient-to-t from-emerald-500 to-indigo-500"
-                        : "h-1.5 bg-stone-300 dark:bg-zinc-700"
-                    }`}
-                    style={eqActive ? { animationDelay: delay } : undefined}
-                  />
-                ))}
               </div>
             </div>
 
             <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] text-stone-600 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-400">
               <Cpu className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
               <span>
-                Silero VAD + {settings.stt_backend} ({settings.stt_model}) · LLM unloaded during call
+                {t("meeting.llmUnloadedBadge", {
+                  backend: settings.stt_backend,
+                  model: settings.stt_model,
+                })}
               </span>
             </div>
 
-            <div className="mt-4 space-y-3">
-              <div>
-                <div className="mb-1 flex items-center justify-between text-xs text-stone-600 dark:text-zinc-400">
-                  <span className="inline-flex items-center gap-1 font-medium">
-                    <Mic className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
-                    Mic (Me)
-                  </span>
-                  <span className="font-mono text-[11px]">
-                    {audioLevels.mic_rms.toFixed(3)}
-                  </span>
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-stone-100 dark:bg-zinc-800">
-                  <div
-                    data-testid="meter-mic"
-                    className="h-full rounded-full bg-emerald-500 transition-all duration-150"
-                    style={{ width: `${meterWidthPercent(audioLevels.mic_rms)}%` }}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <div className="mb-1 flex items-center justify-between text-xs text-stone-600 dark:text-zinc-400">
-                  <span className="inline-flex items-center gap-1 font-medium">
-                    <Volume2 className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-                    System (Others)
-                  </span>
-                  <span className="font-mono text-[11px]">
-                    {audioLevels.system_rms.toFixed(3)}
-                  </span>
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-stone-100 dark:bg-zinc-800">
-                  <div
-                    data-testid="meter-system"
-                    className="h-full rounded-full bg-indigo-500 transition-all duration-150"
-                    style={{ width: `${meterWidthPercent(audioLevels.system_rms)}%` }}
-                  />
-                </div>
-              </div>
+            <div className="mt-3">
+              <AudioMeters
+                client={client}
+                initialLevels={initialAudioLevels}
+                isRecording={isRecording}
+                isSimulating={isSimulating}
+              />
             </div>
           </section>
 
@@ -429,10 +383,10 @@ export function ActiveMeetingView({
             >
               <div className="flex items-center gap-2">
                 <span className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
-                  Live Transcript
+                  {t("meeting.liveTranscript")}
                 </span>
                 <span className="rounded-full bg-stone-100 px-2 py-0.5 text-xs text-stone-600 dark:bg-zinc-800 dark:text-zinc-300">
-                  {segments.length} segments
+                  {t("meeting.segmentsCount", { count: segments.length })}
                 </span>
               </div>
               {transcriptExpanded ? (
@@ -446,7 +400,7 @@ export function ActiveMeetingView({
               <div className="max-h-72 overflow-y-auto border-t border-stone-100 px-4 py-3.5 dark:border-zinc-800">
                 {segments.length === 0 ? (
                   <p className="text-xs text-stone-500 dark:text-zinc-400">
-                    Waiting for voiced speech chunks (15-30s bursts via Silero VAD)...
+                    {t("meeting.waitingSpeech")}
                   </p>
                 ) : (
                   <ul className="space-y-2">
@@ -462,7 +416,9 @@ export function ActiveMeetingView({
                               : "bg-indigo-100 text-indigo-800 dark:bg-indigo-500/15 dark:text-indigo-300"
                           }`}
                         >
-                          {seg.speaker === "me" ? "Me" : "Others"}
+                          {seg.speaker === "me"
+                            ? t("meeting.speakerMe")
+                            : t("meeting.speakerOthers")}
                         </span>
                         <div className="min-w-0 flex-1">
                           <span className="mr-2 font-mono text-[11px] text-stone-400 dark:text-zinc-500">

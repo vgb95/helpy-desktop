@@ -15,6 +15,9 @@ import type {
   DetectedCallEvent,
   DispatchReceipt,
   DispatchUpdatedEvent,
+  HardwareProfile,
+  LocalModelPack,
+  LocalRuntimeStatus,
   Meeting,
   MeetingAnalytics,
   MeetingDetail,
@@ -22,8 +25,11 @@ import type {
   MeetingSearchResult,
   ModelPreset,
   PreMeetingBrief,
+  ShareLinkReceipt,
   SignInRequest,
   SimulationScenario,
+  SubscriptionStatus,
+  SyncReceipt,
   TeamAdminOverview,
   TeamMemberTelemetry,
   TrackerHit,
@@ -76,6 +82,10 @@ export interface HelpyClient {
   dismissDetectedCall(appName: string): Promise<void>;
   getWorkspaceAnalytics(trackerKeywords?: string[]): Promise<WorkspaceAnalytics>;
   exportTelemetrySummary(trackerKeywords?: string[]): Promise<string>;
+  getLocalRuntimeStatus(): Promise<LocalRuntimeStatus>;
+  provisionLocalRuntime(packId?: string | null): Promise<LocalRuntimeStatus>;
+  syncTelemetryToWebapp(trackerKeywords?: string[]): Promise<SyncReceipt>;
+  publishShareableSummary(meetingId: string): Promise<ShareLinkReceipt>;
   onMeetingStateChanged(cb: (meeting: Meeting) => void): Promise<() => void>;
   onAudioLevels(cb: (levels: AudioLevels) => void): Promise<() => void>;
   onTranscriptSegment(cb: (segment: TranscriptSegment) => void): Promise<() => void>;
@@ -247,6 +257,28 @@ class TauriHelpyClient implements HelpyClient {
   exportTelemetrySummary(trackerKeywords?: string[]): Promise<string> {
     return invoke<string>("export_telemetry_summary", {
       trackerKeywords: trackerKeywords ?? null,
+    });
+  }
+
+  getLocalRuntimeStatus(): Promise<LocalRuntimeStatus> {
+    return invoke<LocalRuntimeStatus>("get_local_runtime_status");
+  }
+
+  provisionLocalRuntime(packId?: string | null): Promise<LocalRuntimeStatus> {
+    return invoke<LocalRuntimeStatus>("provision_local_runtime", {
+      packId: packId ?? null,
+    });
+  }
+
+  syncTelemetryToWebapp(trackerKeywords?: string[]): Promise<SyncReceipt> {
+    return invoke<SyncReceipt>("sync_telemetry_to_webapp", {
+      trackerKeywords: trackerKeywords ?? null,
+    });
+  }
+
+  publishShareableSummary(meetingId: string): Promise<ShareLinkReceipt> {
+    return invoke<ShareLinkReceipt>("publish_shareable_summary", {
+      meetingId,
     });
   }
 
@@ -624,6 +656,9 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
           auth_method: "demo_pro",
           signed_in_at: nowSec,
           session_secret_key: "helpy_auth_session_token",
+          subscription_status: "trialing",
+          trial_days_remaining: 14,
+          seats_licensed: 1,
         };
   const sampleInsights: MeetingInsights = {
     title: "Q4 Local Privacy Architecture Sync",
@@ -690,6 +725,74 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
     calendar_sync_enabled: true,
     theme: "dark",
     custom_vocabulary: null,
+    ui_language: "en",
+    local_runtime_pack: "auto",
+    sync_api_url: "http://127.0.0.1:8787",
+    low_impact_mode: true,
+  };
+
+  let bundleReady = false;
+  const localModelPacks: LocalModelPack[] = [
+    {
+      id: "helpy-compact-local",
+      name: "Helpy Compact Local",
+      vad_component: "Silero VAD v5 ONNX",
+      stt_component: "Whisper Small Q5",
+      llm_component: "Gemma 3 4B Q4",
+      disk_mb: 2850,
+      peak_ram_mb: 1450,
+      recommended_min_ram_gb: 8,
+      description:
+        "Low-footprint local stack for 8-11 GB machines: Silero VAD v5 ONNX, Whisper Small Q5, and Gemma 3 4B Q4.",
+    },
+    {
+      id: "helpy-pro-local",
+      name: "Helpy Pro Local",
+      vad_component: "Silero VAD v5 ONNX",
+      stt_component: "Whisper Large v3 Turbo Q5",
+      llm_component: "Qwen 2.5 7B Instruct Q4_K_M",
+      disk_mb: 5400,
+      peak_ram_mb: 1650,
+      recommended_min_ram_gb: 12,
+      description:
+        "High-accuracy local stack for 12+ GB machines: Silero VAD v5 ONNX, Whisper Large v3 Turbo Q5, and Qwen 2.5 7B Instruct Q4_K_M.",
+    },
+  ];
+  const hardwareProfile: HardwareProfile = {
+    os: "macos",
+    arch: "aarch64",
+    cpu_cores: 8,
+    total_ram_gb: 16,
+    is_apple_silicon: true,
+  };
+  const buildLocalRuntimeStatus = (packOverride?: string | null): LocalRuntimeStatus => {
+    const requestedPack = (packOverride ?? settings.local_runtime_pack ?? "auto").trim();
+    const autoPack =
+      hardwareProfile.total_ram_gb < 12 ? localModelPacks[0] : localModelPacks[1];
+    const selectedPack =
+      requestedPack && requestedPack !== "auto"
+        ? localModelPacks.find((p) => p.id === requestedPack) ?? autoPack
+        : autoPack;
+    const recommendedThreads = settings.low_impact_mode ? 4 : 7;
+    const policy = {
+      recommended_threads: recommendedThreads,
+      background_qos: settings.low_impact_mode,
+      llm_idle_shutdown_seconds: 0,
+      max_call_ram_mb: hardwareProfile.total_ram_gb < 12 ? 1500 : 1800,
+      eu_zdr_local_compliant: true,
+    };
+    return {
+      hardware: { ...hardwareProfile },
+      policy,
+      selected_pack: { ...selectedPack },
+      available_packs: localModelPacks.map((p) => ({ ...p })),
+      runtime_dir: "~/Library/Application Support/ai.helpy.desktop/runtime",
+      bundle_ready: bundleReady,
+      runtime_mode: bundleReady ? "managed_provisioned" : "builtin_ready",
+      status_message: bundleReady
+        ? `Local runtime '${selectedPack.name}' provisioned and SHA-256 verified (${recommendedThreads} threads, max ${policy.max_call_ram_mb} MB RAM).`
+        : `Zero-setup pack '${selectedPack.name}' selected for ${hardwareProfile.total_ram_gb} GB RAM; ready to stage locally with one click.`,
+    };
   };
 
   const secrets = new Map<string, string>();
@@ -1126,14 +1229,34 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       let plan: AccountPlan = "pro";
       let role: AccountRole = "member";
       let authMethod = mode;
+      let subscriptionStatus: SubscriptionStatus = "active";
+      let trialDaysRemaining: number | null = null;
+      let seatsLicensed = 1;
 
-      if (mode === "demo_pro") {
+      if (mode === "trial_pro") {
+        const cleanEmail = request.email?.trim().toLowerCase();
+        email = cleanEmail && cleanEmail.includes("@") ? cleanEmail : "trial@helpy.ai";
+        userId = `usr-trial-${Date.now()}`;
+        displayName =
+          displayOverride ??
+          (email === "trial@helpy.ai" ? "Alex Rivera" : deriveNameFromEmail(email));
+        organization =
+          email === "trial@helpy.ai" ? "Helpy Pro Trial" : deriveOrgFromEmail(email);
+        plan = "pro";
+        role = "member";
+        subscriptionStatus = "trialing";
+        trialDaysRemaining = 14;
+        seatsLicensed = 1;
+      } else if (mode === "demo_pro") {
         userId = "usr-demo-pro";
         email = "pro@helpy.ai";
         displayName = displayOverride ?? "Alex Rivera";
         organization = "Helpy Pro Workspace";
         plan = "pro";
         role = "member";
+        subscriptionStatus = "trialing";
+        trialDaysRemaining = 14;
+        seatsLicensed = 1;
       } else if (mode === "demo_admin") {
         userId = "usr-demo-admin";
         email = "admin@acme-corp.io";
@@ -1141,6 +1264,9 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         organization = "Acme Corp";
         plan = "enterprise";
         role = "admin";
+        subscriptionStatus = "active";
+        trialDaysRemaining = null;
+        seatsLicensed = 25;
       } else if (mode === "guest") {
         userId = "usr-local-guest";
         email = "local@device";
@@ -1148,6 +1274,9 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         organization = "Local Workspace";
         plan = "starter";
         role = "member";
+        subscriptionStatus = "active";
+        trialDaysRemaining = null;
+        seatsLicensed = 1;
       } else if (mode === "email") {
         const cleanEmail = request.email?.trim().toLowerCase() ?? "";
         if (!cleanEmail || !cleanEmail.includes("@") || /\s/.test(cleanEmail)) {
@@ -1162,6 +1291,9 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         organization = deriveOrgFromEmail(cleanEmail);
         plan = "pro";
         role = "member";
+        subscriptionStatus = "trialing";
+        trialDaysRemaining = 14;
+        seatsLicensed = 1;
       } else if (mode === "sso") {
         const cleanDomain = request.sso_domain?.trim().toLowerCase() ?? "";
         if (!cleanDomain || !cleanDomain.includes(".") || /\s/.test(cleanDomain)) {
@@ -1174,17 +1306,23 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         userId = `usr-${Date.now()}`;
         plan = "enterprise";
         role = email.startsWith("admin@") ? "admin" : "manager";
+        subscriptionStatus = "active";
+        trialDaysRemaining = null;
+        seatsLicensed = 25;
       } else if (mode === "license") {
         const rawKey = request.license_key?.trim() ?? "";
         if (rawKey.startsWith("HLP-ENT-") && rawKey.slice(8).length >= 4) {
           plan = "enterprise";
           role = "admin";
+          seatsLicensed = 25;
         } else if (rawKey.startsWith("HLP-TEAM-") && rawKey.slice(9).length >= 4) {
           plan = "team";
           role = "manager";
+          seatsLicensed = 5;
         } else if (rawKey.startsWith("HLP-PRO-") && rawKey.slice(8).length >= 4) {
           plan = "pro";
           role = "member";
+          seatsLicensed = 1;
         } else {
           throw new Error("Invalid license key prefix; expected HLP-ENT-, HLP-TEAM-, or HLP-PRO-.");
         }
@@ -1194,6 +1332,8 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         organization = deriveOrgFromEmail(email);
         displayName = displayOverride ?? deriveNameFromEmail(email);
         userId = `usr-${Date.now()}`;
+        subscriptionStatus = "active";
+        trialDaysRemaining = null;
       } else {
         throw new Error(`Unsupported sign-in mode: ${request.mode}`);
       }
@@ -1210,6 +1350,9 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         auth_method: authMethod,
         signed_in_at: Math.floor(Date.now() / 1000),
         session_secret_key: "helpy_auth_session_token",
+        subscription_status: subscriptionStatus,
+        trial_days_remaining: trialDaysRemaining,
+        seats_licensed: seatsLicensed,
       };
       return { ...authSession };
     },
@@ -1818,6 +1961,54 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         null,
         2
       );
+    },
+
+    async getLocalRuntimeStatus(): Promise<LocalRuntimeStatus> {
+      return buildLocalRuntimeStatus();
+    },
+
+    async provisionLocalRuntime(packId?: string | null): Promise<LocalRuntimeStatus> {
+      const normalizedPack = packId?.trim() || settings.local_runtime_pack || "auto";
+      settings = {
+        ...settings,
+        local_runtime_pack: normalizedPack,
+      };
+      bundleReady = true;
+      return buildLocalRuntimeStatus(normalizedPack);
+    },
+
+    async syncTelemetryToWebapp(trackerKeywords?: string[]): Promise<SyncReceipt> {
+      const overview = await this.getTeamAdminOverview(trackerKeywords);
+      const base = settings.sync_api_url?.trim().replace(/\/+$/, "") || "";
+      const synced = Boolean(base);
+      return {
+        synced,
+        endpoint: synced ? `${base}/api/v1/telemetry/sync` : "",
+        org_name: overview.organization,
+        synced_at: Math.floor(Date.now() / 1000),
+        total_team_meetings: overview.team_total_meetings,
+        message: synced
+          ? "Tier 1 privacy-safe telemetry synced to workspace dashboard."
+          : "Sync API URL is not configured; telemetry metrics remain saved locally.",
+      };
+    },
+
+    async publishShareableSummary(meetingId: string): Promise<ShareLinkReceipt> {
+      const detail = getDetail(meetingId);
+      const insights = detail.meeting.insights_json
+        ? (JSON.parse(detail.meeting.insights_json) as MeetingInsights)
+        : null;
+      const title =
+        insights?.title?.trim() || detail.meeting.title?.trim() || "Untitled Meeting";
+      const suffix = meetingId.replace(/[^a-zA-Z0-9]/g, "").slice(-8) || "preview";
+      const shareId = `shr-${suffix}`;
+      const base = settings.sync_api_url?.trim().replace(/\/+$/, "") || "http://127.0.0.1:8787";
+      return {
+        share_id: shareId,
+        share_url: `${base}/s/${shareId}`,
+        title,
+        created_at: Math.floor(Date.now() / 1000),
+      };
     },
 
     async onMeetingStateChanged(cb) {

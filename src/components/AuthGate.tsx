@@ -10,6 +10,7 @@ import {
   Sparkles,
   UserCheck,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import type { SignInRequest } from "../types";
 
 interface AuthGateProps {
@@ -21,6 +22,7 @@ interface AuthGateProps {
 type AuthTab = "email" | "license" | "sso";
 
 export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
+  const { language, setLanguage, t } = useI18n();
   const [activeTab, setActiveTab] = useState<AuthTab>("email");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -58,7 +60,9 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
     }
   };
 
-  const handleQuickAccess = async (mode: "demo_pro" | "demo_admin" | "guest") => {
+  const handleQuickAccess = async (
+    mode: "demo_pro" | "demo_admin" | "trial_pro"
+  ) => {
     setLocalError(null);
     try {
       await onSignIn({ mode });
@@ -71,15 +75,37 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
 
   return (
     <main
-      aria-label="Sign in to Helpy"
-      className="helpy-workspace-glow flex min-h-screen items-center justify-center bg-stone-50 px-4 py-8 text-stone-900 dark:bg-zinc-950 dark:text-zinc-100"
+      aria-label={t("auth.ariaLabel")}
+      className="helpy-workspace-glow relative flex min-h-screen items-center justify-center bg-stone-50 px-4 py-8 text-stone-900 dark:bg-zinc-950 dark:text-zinc-100"
     >
+      {/* Top-right EN / ES language switcher */}
+      <div
+        data-testid="language-switcher"
+        className="absolute top-4 right-4 inline-flex items-center gap-1 rounded-full border border-stone-200 bg-white/90 p-1 shadow-xs backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/90"
+      >
+        {(["en", "es"] as const).map((lang) => (
+          <button
+            key={lang}
+            type="button"
+            aria-pressed={language === lang}
+            onClick={() => setLanguage(lang)}
+            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase transition ${
+              language === lang
+                ? "bg-indigo-600 text-white"
+                : "text-stone-600 hover:text-stone-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+            }`}
+          >
+            {lang.toUpperCase()}
+          </button>
+        ))}
+      </div>
+
       <div className="grid w-full max-w-6xl items-center gap-8 lg:grid-cols-12">
         {/* Left commercial showcase column */}
         <section className="space-y-6 lg:col-span-7 lg:pr-6">
           <div className="inline-flex items-center gap-2 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-xs font-semibold text-indigo-600 dark:text-indigo-300">
             <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>v0.3 Commercial Studio</span>
+            <span>{t("auth.versionBadge")}</span>
           </div>
 
           <div className="flex items-center gap-3.5">
@@ -88,16 +114,24 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
             </div>
             <div>
               <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">
-                Meeting intelligence without the bot.
+                {t("auth.headline")}
               </h1>
             </div>
           </div>
 
           <p className="max-w-2xl text-sm leading-relaxed text-stone-600 sm:text-base dark:text-zinc-400">
-            Helpy captures dual-channel microphone and system audio locally on macOS, prioritizes
-            your live Markdown notes, and generates structured executive insights after Stop—with
-            zero meeting-bot intrusion.
+            {t("auth.subheadline")}
           </p>
+
+          {/* Compact paid-only commercial pricing strip */}
+          <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/8 px-4 py-3 dark:bg-indigo-500/10">
+            <p className="text-xs font-semibold text-indigo-700 dark:text-indigo-200">
+              {t("auth.pricingStrip")}
+            </p>
+            <p className="mt-1 text-[11px] text-stone-600 dark:text-zinc-400">
+              {t("auth.noFreeTierNote")}
+            </p>
+          </div>
 
           <div className="grid gap-3.5 sm:grid-cols-3">
             <div className="rounded-2xl border border-stone-200 bg-white/80 p-4 shadow-xs backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/70">
@@ -105,10 +139,10 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
                 <Play className="h-4 w-4" aria-hidden="true" />
               </div>
               <h2 className="mt-3 text-xs font-semibold text-stone-900 dark:text-zinc-100">
-                Zero-Key 2-Min Simulator
+                {t("auth.card1Title")}
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-stone-500 dark:text-zinc-400">
-                Test full dual-speaker diarization, insights, and Markdown vault export immediately.
+                {t("auth.card1Body")}
               </p>
             </div>
 
@@ -117,10 +151,10 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
                 <Cpu className="h-4 w-4" aria-hidden="true" />
               </div>
               <h2 className="mt-3 text-xs font-semibold text-stone-900 dark:text-zinc-100">
-                Dual Local / OpenRouter AI
+                {t("auth.card2Title")}
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-stone-500 dark:text-zinc-400">
-                Run offline Ollama &amp; Whisper.cpp or connect OpenRouter Free and Groq Whisper.
+                {t("auth.card2Body")}
               </p>
             </div>
 
@@ -129,10 +163,10 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
                 <Lock className="h-4 w-4" aria-hidden="true" />
               </div>
               <h2 className="mt-3 text-xs font-semibold text-stone-900 dark:text-zinc-100">
-                Tier-1 Edge Privacy &amp; Keychain
+                {t("auth.card3Title")}
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-stone-500 dark:text-zinc-400">
-                Raw transcripts never leave your laptop. Secrets live strictly in macOS Keychain.
+                {t("auth.card3Body")}
               </p>
             </div>
           </div>
@@ -142,26 +176,26 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
         <section className="rounded-3xl border border-stone-200 bg-white/90 p-6 shadow-2xl backdrop-blur-xl sm:p-7 lg:col-span-5 dark:border-zinc-800 dark:bg-zinc-900/85">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-lg font-semibold tracking-tight">Sign in to Helpy</h2>
+              <h2 className="text-lg font-semibold tracking-tight">{t("auth.signInTitle")}</h2>
               <p className="text-xs text-stone-500 dark:text-zinc-400">
-                Local-first session · Tokens stored only in OS Keychain
+                {t("auth.signInSubtitle")}
               </p>
             </div>
             <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-300">
-              Desktop Secure
+              {t("auth.desktopSecure")}
             </span>
           </div>
 
           <div
             role="tablist"
-            aria-label="Sign in methods"
+            aria-label={t("auth.tabsLabel")}
             className="mt-5 grid grid-cols-3 gap-1 rounded-xl border border-stone-200 bg-stone-100 p-1 dark:border-zinc-800 dark:bg-zinc-950"
           >
             {(
               [
-                ["email", "Email"],
-                ["license", "License Key"],
-                ["sso", "Enterprise SSO"],
+                ["email", t("auth.tabEmail")],
+                ["license", t("auth.tabLicense")],
+                ["sso", t("auth.tabSso")],
               ] as Array<[AuthTab, string]>
             ).map(([tabId, label]) => (
               <button
@@ -193,14 +227,14 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
                     className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
                   >
                     <Mail className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-                    Email address
+                    {t("auth.emailAddress")}
                   </label>
                   <input
                     id="auth-email"
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="alex@company.com"
+                    placeholder={t("auth.emailPlaceholder")}
                     className="mt-1 w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
@@ -210,14 +244,14 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
                     className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
                   >
                     <Lock className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-                    Password
+                    {t("auth.password")}
                   </label>
                   <input
                     id="auth-password"
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter workspace passphrase"
+                    placeholder={t("auth.passwordPlaceholder")}
                     className="mt-1 w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
@@ -232,14 +266,14 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
                     className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
                   >
                     <KeyRound className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-                    License Key
+                    {t("auth.licenseKey")}
                   </label>
                   <input
                     id="auth-license-key"
                     type="text"
                     value={licenseKey}
                     onChange={(e) => setLicenseKey(e.target.value)}
-                    placeholder="HLP-ENT-..., HLP-TEAM-..., or HLP-PRO-..."
+                    placeholder={t("auth.licensePlaceholder")}
                     className="mt-1 w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 font-mono text-xs text-stone-900 placeholder:text-stone-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
@@ -248,14 +282,14 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
                     htmlFor="auth-license-email"
                     className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
                   >
-                    Account Email (Optional)
+                    {t("auth.accountEmailOptional")}
                   </label>
                   <input
                     id="auth-license-email"
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="owner@company.com"
+                    placeholder={t("auth.ownerEmailPlaceholder")}
                     className="mt-1 w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
@@ -270,14 +304,14 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
                     className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
                   >
                     <Building2 className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-                    Organization SSO Domain
+                    {t("auth.ssoDomain")}
                   </label>
                   <input
                     id="auth-sso-domain"
                     type="text"
                     value={ssoDomain}
                     onChange={(e) => setSsoDomain(e.target.value)}
-                    placeholder="acme-corp.io"
+                    placeholder={t("auth.ssoDomainPlaceholder")}
                     className="mt-1 w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
@@ -286,14 +320,14 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
                     htmlFor="auth-sso-email"
                     className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
                   >
-                    Work Email (Optional)
+                    {t("auth.workEmailOptional")}
                   </label>
                   <input
                     id="auth-sso-email"
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="admin@acme-corp.io"
+                    placeholder={t("auth.ssoEmailPlaceholder")}
                     className="mt-1 w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-900 placeholder:text-stone-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
@@ -314,14 +348,14 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
               disabled={isBusy}
               className="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-500 disabled:opacity-50"
             >
-              {isBusy ? "Signing in..." : "Sign In"}
+              {isBusy ? t("auth.signingIn") : t("auth.signInButton")}
             </button>
           </form>
 
           <div className="my-5 flex items-center gap-3">
             <div className="h-px flex-1 bg-stone-200 dark:bg-zinc-800" />
             <span className="text-[11px] font-medium text-stone-500 uppercase dark:text-zinc-400">
-              1-Click Instant Access
+              {t("auth.instantAccessDivider")}
             </span>
             <div className="h-px flex-1 bg-stone-200 dark:bg-zinc-800" />
           </div>
@@ -335,10 +369,10 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
             >
               <span className="inline-flex items-center gap-2">
                 <UserCheck className="h-4 w-4 text-indigo-500" aria-hidden="true" />
-                Try as Pro User
+                {t("auth.tryProUser")}
               </span>
               <span className="rounded-full bg-indigo-500/20 px-2 py-0.5 text-[10px] font-bold uppercase">
-                PRO
+                {t("auth.proBadge")}
               </span>
             </button>
 
@@ -350,22 +384,22 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
             >
               <span className="inline-flex items-center gap-2">
                 <Building2 className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-                Try as Team Admin
+                {t("auth.tryTeamAdmin")}
               </span>
               <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold uppercase">
-                ENTERPRISE
+                {t("auth.enterpriseBadge")}
               </span>
             </button>
 
             <button
               type="button"
               disabled={isBusy}
-              onClick={() => void handleQuickAccess("guest")}
-              className="flex w-full items-center justify-between rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2 text-left text-xs font-medium text-stone-700 transition hover:bg-stone-100 disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              onClick={() => void handleQuickAccess("trial_pro")}
+              className="flex w-full items-center justify-between rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-left text-xs font-semibold text-amber-700 transition hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-200"
             >
-              <span>Continue Free (Local)</span>
-              <span className="rounded-full bg-stone-200 px-2 py-0.5 text-[10px] font-semibold uppercase text-stone-700 dark:bg-zinc-800 dark:text-zinc-300">
-                STARTER
+              <span>{t("auth.startProTrial")}</span>
+              <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold uppercase">
+                {t("auth.trialBadge")}
               </span>
             </button>
           </div>

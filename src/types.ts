@@ -113,6 +113,63 @@ export type SttBackendOption =
 export type LlmBackendOption = "ollama" | "llama_server" | "remote" | "openrouter";
 export type ExecutionMode = "local" | "cloud" | "hybrid";
 export type ThemeOption = "dark" | "light" | "system";
+export type UiLanguage = "en" | "es";
+export type SubscriptionStatus = "active" | "trialing" | "past_due";
+
+export interface HardwareProfile {
+  os: string;
+  arch: string;
+  cpu_cores: number;
+  total_ram_gb: number;
+  is_apple_silicon: boolean;
+}
+
+export interface ResourceGuardPolicy {
+  recommended_threads: number;
+  background_qos: boolean;
+  llm_idle_shutdown_seconds: number;
+  max_call_ram_mb: number;
+  eu_zdr_local_compliant: boolean;
+}
+
+export interface LocalModelPack {
+  id: string;
+  name: string;
+  vad_component: string;
+  stt_component: string;
+  llm_component: string;
+  disk_mb: number;
+  peak_ram_mb: number;
+  recommended_min_ram_gb: number;
+  description: string;
+}
+
+export interface LocalRuntimeStatus {
+  hardware: HardwareProfile;
+  policy: ResourceGuardPolicy;
+  selected_pack: LocalModelPack;
+  available_packs: LocalModelPack[];
+  runtime_dir: string;
+  bundle_ready: boolean;
+  runtime_mode: string;
+  status_message: string;
+}
+
+export interface SyncReceipt {
+  synced: boolean;
+  endpoint: string;
+  org_name: string;
+  synced_at: number;
+  total_team_meetings: number;
+  message: string;
+}
+
+export interface ShareLinkReceipt {
+  share_id: string;
+  share_url: string;
+  title: string;
+  created_at: number;
+}
 
 export interface ModelPreset {
   id: string;
@@ -220,6 +277,10 @@ export interface AppSettings {
   calendar_sync_enabled: boolean;
   theme: ThemeOption;
   custom_vocabulary: string | null;
+  ui_language: UiLanguage;
+  local_runtime_pack: string;
+  sync_api_url: string | null;
+  low_impact_mode: boolean;
 }
 
 export type AccountPlan = "starter" | "pro" | "team" | "enterprise";
@@ -235,6 +296,9 @@ export interface AuthSession {
   auth_method: string;
   signed_in_at: number;
   session_secret_key: string;
+  subscription_status?: SubscriptionStatus;
+  trial_days_remaining?: number | null;
+  seats_licensed?: number;
 }
 
 export interface SignInRequest {

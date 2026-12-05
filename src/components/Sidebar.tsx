@@ -12,6 +12,7 @@ import {
   Square,
   Wand2,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import type {
   AccountPlan,
   AuthSession,
@@ -46,12 +47,6 @@ const PLAN_BADGE_STYLES: Record<AccountPlan, string> = {
     "border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300",
 };
 
-const MODE_LABELS: Record<ExecutionMode, string> = {
-  local: "Local",
-  cloud: "Cloud",
-  hybrid: "Hybrid",
-};
-
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) {
@@ -79,10 +74,18 @@ export function Sidebar({
   onOpenOnboarding,
   onSignOut,
 }: SidebarProps) {
+  const { t } = useI18n();
   const isProcessing =
     status === "FINALIZING_TRANSCRIPT" ||
     status === "GENERATING_INSIGHTS" ||
     status === "DISPATCHING";
+
+  const modeLabel =
+    executionMode === "cloud"
+      ? t("sidebar.modeCloud")
+      : executionMode === "hybrid"
+        ? t("sidebar.modeHybrid")
+        : t("sidebar.modeLocal");
 
   const navItems: Array<{
     id: ViewTab;
@@ -90,26 +93,26 @@ export function Sidebar({
     icon: typeof Mic;
     badge?: string | number | null;
   }> = [
-    { id: "meeting", label: "Meeting", icon: Mic },
+    { id: "meeting", label: t("sidebar.navMeeting"), icon: Mic },
     {
       id: "insights",
-      label: "Insights",
+      label: t("sidebar.navInsights"),
       icon: Sparkles,
       badge: openActionItemsCount > 0 ? openActionItemsCount : null,
     },
-    { id: "analytics", label: "Analytics", icon: BarChart3 },
+    { id: "analytics", label: t("sidebar.navAnalytics"), icon: BarChart3 },
     {
       id: "admin",
-      label: "Admin Console",
+      label: t("sidebar.navAdmin"),
       icon: Building2,
       badge: authSession.plan === "team" ? "TEAM" : "ENT",
     },
-    { id: "history", label: "History & Settings", icon: Settings2 },
+    { id: "history", label: t("sidebar.navHistory"), icon: Settings2 },
   ];
 
   return (
     <aside
-      aria-label="Workspace navigation"
+      aria-label={t("sidebar.navAriaLabel")}
       className="flex w-full shrink-0 flex-col justify-between border-b border-stone-200 bg-white/95 p-4 backdrop-blur md:sticky md:top-0 md:h-screen md:w-60 md:border-r md:border-b-0 dark:border-zinc-800 dark:bg-zinc-950/95"
     >
       <div className="space-y-5">
@@ -120,7 +123,7 @@ export function Sidebar({
               <ShieldCheck className="h-4.5 w-4.5" aria-hidden="true" />
             </div>
             <div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-sm font-bold tracking-tight text-stone-900 dark:text-zinc-100">
                   Helpy
                 </span>
@@ -129,6 +132,17 @@ export function Sidebar({
                 >
                   {authSession.plan}
                 </span>
+                {authSession.subscription_status === "trialing" &&
+                  authSession.trial_days_remaining != null && (
+                    <span
+                      data-testid="trial-days-badge"
+                      className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+                    >
+                      {t("sidebar.trialDaysBadge", {
+                        days: authSession.trial_days_remaining,
+                      })}
+                    </span>
+                  )}
               </div>
               <div
                 data-testid="execution-mode-pill"
@@ -139,7 +153,7 @@ export function Sidebar({
                 ) : (
                   <Cpu className="h-3 w-3 text-emerald-400" aria-hidden="true" />
                 )}
-                <span>{MODE_LABELS[executionMode]} AI</span>
+                <span>{t("sidebar.modeSuffix", { mode: modeLabel })}</span>
               </div>
             </div>
           </div>
@@ -155,7 +169,7 @@ export function Sidebar({
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-rose-600 px-3.5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-rose-500 disabled:opacity-50"
             >
               <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-              Stop Meeting
+              {t("sidebar.stopMeeting")}
             </button>
           ) : (
             <button
@@ -165,7 +179,7 @@ export function Sidebar({
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3.5 py-2.5 text-xs font-semibold text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500 disabled:opacity-50"
             >
               <Mic className="h-3.5 w-3.5" aria-hidden="true" />
-              Start Meeting
+              {t("sidebar.startMeeting")}
             </button>
           )}
 
@@ -176,12 +190,12 @@ export function Sidebar({
             className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
           >
             <Play className="h-3.5 w-3.5" aria-hidden="true" />
-            {isSimulating ? "Simulating Call..." : "Simulate 2-Min Call"}
+            {isSimulating ? t("sidebar.simulatingCall") : t("sidebar.simulateCall")}
           </button>
         </div>
 
         {/* Primary Navigation */}
-        <nav aria-label="Primary views" className="space-y-1">
+        <nav aria-label={t("sidebar.primaryViewsAria")} className="space-y-1">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -247,7 +261,7 @@ export function Sidebar({
             className="inline-flex items-center justify-center gap-1 rounded-lg border border-stone-200 bg-white px-2 py-1.5 text-[11px] font-medium text-stone-700 hover:bg-stone-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             <Wand2 className="h-3 w-3 text-indigo-400" aria-hidden="true" />
-            Wizard
+            {t("sidebar.wizard")}
           </button>
           <button
             type="button"
@@ -255,7 +269,7 @@ export function Sidebar({
             className="inline-flex items-center justify-center gap-1 rounded-lg border border-stone-200 bg-white px-2 py-1.5 text-[11px] font-medium text-stone-700 hover:bg-rose-50 hover:text-rose-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-rose-500/10 dark:hover:text-rose-300"
           >
             <LogOut className="h-3 w-3" aria-hidden="true" />
-            Sign Out
+            {t("sidebar.signOut")}
           </button>
         </div>
       </div>

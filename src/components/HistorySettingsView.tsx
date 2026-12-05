@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   AudioLines,
+  Cpu,
   KeyRound,
   Plug,
   Search,
@@ -8,21 +9,27 @@ import {
   Trash2,
   Wand2,
 } from "lucide-react";
-import { AnalyticsPanel } from "./AnalyticsPanel";
+import { useI18n } from "../i18n";
 import type {
   AppSettings,
   AudioDiagnosticReport,
   Connector,
   ExecutionMode,
   LlmBackendOption,
+  LocalRuntimeStatus,
   Meeting,
   MeetingSearchResult,
   ModelPreset,
   SttBackendOption,
   SttModelOption,
   ThemeOption,
+  UiLanguage,
   WorkspaceAnalytics,
 } from "../types";
+
+const AnalyticsPanel = lazy(() =>
+  import("./AnalyticsPanel").then((m) => ({ default: m.AnalyticsPanel }))
+);
 
 interface HistorySettingsViewProps {
   meetings: Meeting[];
@@ -30,6 +37,7 @@ interface HistorySettingsViewProps {
   settings: AppSettings;
   presets: ModelPreset[];
   analytics: WorkspaceAnalytics | null;
+  runtimeStatus?: LocalRuntimeStatus | null;
   trackerInput: string;
   onChangeTrackerInput: (val: string) => void;
   onApplyTrackers: () => void;
@@ -43,6 +51,7 @@ interface HistorySettingsViewProps {
   onTestConnector: (connectorId: string) => Promise<string>;
   onTestAudio: () => Promise<AudioDiagnosticReport>;
   onTestLlm: () => Promise<string>;
+  onProvisionLocalRuntime?: (packId?: string | null) => Promise<LocalRuntimeStatus>;
   onOpenOnboarding: () => void;
 }
 
@@ -95,6 +104,7 @@ export function HistorySettingsView({
   settings,
   presets,
   analytics,
+  runtimeStatus = null,
   trackerInput,
   onChangeTrackerInput,
   onApplyTrackers,
@@ -108,8 +118,10 @@ export function HistorySettingsView({
   onTestConnector,
   onTestAudio,
   onTestLlm,
+  onProvisionLocalRuntime,
   onOpenOnboarding,
 }: HistorySettingsViewProps) {
+  const { setLanguage, t } = useI18n();
   const [activeSection, setActiveSection] = useState<SectionFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<MeetingSearchResult[] | null>(null);
@@ -119,6 +131,11 @@ export function HistorySettingsView({
   const [openRouterKeyValue, setOpenRouterKeyValue] = useState("");
   const [groqKeyValue, setGroqKeyValue] = useState("");
   const [settingsFeedback, setSettingsFeedback] = useState<string | null>(null);
+
+  const [bundleBusy, setBundleBusy] = useState(false);
+  const [localRuntime, setLocalRuntime] = useState<LocalRuntimeStatus | null>(
+    runtimeStatus
+  );
 
   const [audioReport, setAudioReport] = useState<AudioDiagnosticReport | null>(null);
   const [llmFeedback, setLlmFeedback] = useState<string | null>(null);
@@ -137,6 +154,10 @@ export function HistorySettingsView({
   useEffect(() => {
     setSettingsDraft(settings);
   }, [settings]);
+
+  useEffect(() => {
+    setLocalRuntime(runtimeStatus);
+  }, [runtimeStatus]);
 
   const handleSearchChange = async (value: string) => {
     setSearchQuery(value);
@@ -172,6 +193,25 @@ export function HistorySettingsView({
     }
   };
 
+  const handlePrepareBundle = async () => {
+    if (!onProvisionLocalRuntime) {
+      return;
+    }
+    setBundleBusy(true);
+    setSettingsFeedback(null);
+    try {
+      const updated = await onProvisionLocalRuntime(
+        settingsDraft.local_runtime_pack || "auto"
+      );
+      setLocalRuntime(updated);
+      setSettingsFeedback(updated.status_message);
+    } catch (err) {
+      setSettingsFeedback(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBundleBusy(false);
+    }
+  };
+
   const handleSaveSettingsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSettingsFeedback(null);
@@ -193,7 +233,7 @@ export function HistorySettingsView({
     }
 
     await onSaveSettings(nextSettings);
-    setSettingsFeedback("Settings saved and API secrets isolated in OS Keychain.");
+    setSettingsFeedback(t("history.settingsSaved"));
   };
 
   const handleSaveConnectorSubmit = async (e: React.FormEvent) => {
@@ -249,17 +289,19 @@ export function HistorySettingsView({
   const showSection = (section: Exclude<SectionFilter, "all">) =>
     activeSection === "all" || activeSection === section;
 
+  const activeRuntime = localRuntime ?? runtimeStatus;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1 rounded-xl border border-stone-200 bg-white p-1 dark:border-zinc-800 dark:bg-zinc-900">
           {(
             [
-              ["all", "All"],
-              ["history", "History"],
-              ["analytics", "Analytics"],
-              ["ai", "AI & Audio"],
-              ["connectors", "Connectors"],
+              ["all", t("history.filterAll")],
+              ["history", t("history.filterHistory")],
+              ["analytics", t("history.filterAnalytics")],
+              ["ai", t("history.filterAi")],
+              ["connectors", t("history.filterConnectors")],
             ] as Array<[SectionFilter, string]>
           ).map(([id, label]) => (
             <button
@@ -283,7 +325,7 @@ export function HistorySettingsView({
           className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-800 hover:bg-stone-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
         >
           <Wand2 className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-          Setup Wizard
+          {t("history.setupWizard")}
         </button>
       </div>
 
@@ -291,7 +333,7 @@ export function HistorySettingsView({
         <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
-              Meeting History (FTS5 Search)
+              {t("history.meetingHistoryTitle")}
             </h2>
             <div className="relative w-full sm:w-80">
               <Search
@@ -300,10 +342,10 @@ export function HistorySettingsView({
               />
               <input
                 type="search"
-                aria-label="Search meetings"
+                aria-label={t("history.searchMeetingsAria")}
                 value={searchQuery}
                 onChange={(e) => void handleSearchChange(e.target.value)}
-                placeholder="Search titles, notes, insights, transcripts..."
+                placeholder={t("history.searchPlaceholder")}
                 className="w-full rounded-lg border border-stone-200 bg-stone-50 py-2 pr-3 pl-9 text-xs text-stone-900 placeholder:text-stone-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
               />
             </div>
@@ -312,7 +354,7 @@ export function HistorySettingsView({
           <ul className="mt-4 divide-y divide-stone-100 dark:divide-zinc-800">
             {displayedMeetings.length === 0 ? (
               <li className="py-4 text-sm text-stone-500 dark:text-zinc-400">
-                No matching meetings found.
+                {t("history.noMatchingMeetings")}
               </li>
             ) : (
               displayedMeetings.map(({ meeting, snippet }) => (
@@ -324,7 +366,7 @@ export function HistorySettingsView({
                   >
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium text-stone-900 dark:text-zinc-100">
-                        {meeting.title || "Untitled Meeting"}
+                        {meeting.title || t("history.untitledMeeting")}
                       </p>
                       {snippet && (
                         <p className="mt-0.5 truncate text-xs text-stone-500 dark:text-zinc-400">
@@ -344,13 +386,21 @@ export function HistorySettingsView({
       )}
 
       {showSection("analytics") && (
-        <AnalyticsPanel
-          analytics={analytics}
-          trackerInput={trackerInput}
-          onChangeTrackerInput={onChangeTrackerInput}
-          onApplyTrackers={onApplyTrackers}
-          onExportTelemetry={onExportTelemetry}
-        />
+        <Suspense
+          fallback={
+            <div className="rounded-2xl border border-stone-200 bg-white p-5 text-xs text-stone-500 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-zinc-400">
+              {t("app.loadingView")}
+            </div>
+          }
+        >
+          <AnalyticsPanel
+            analytics={analytics}
+            trackerInput={trackerInput}
+            onChangeTrackerInput={onChangeTrackerInput}
+            onApplyTrackers={onApplyTrackers}
+            onExportTelemetry={onExportTelemetry}
+          />
+        </Suspense>
       )}
 
       {showSection("ai") && (
@@ -358,10 +408,10 @@ export function HistorySettingsView({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
-                AI Dual Mode, Presets &amp; Audio Settings
+                {t("history.aiSettingsTitle")}
               </h2>
               <p className="text-xs text-stone-500 dark:text-zinc-400">
-                Non-sensitive config persists in SQLite; API keys go straight to OS Keychain.
+                {t("history.aiSettingsSubtitle")}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -371,7 +421,7 @@ export function HistorySettingsView({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-800 hover:bg-stone-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
                 <Sparkles className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-                Test LLM
+                {t("history.testLlm")}
               </button>
               <button
                 type="button"
@@ -379,15 +429,56 @@ export function HistorySettingsView({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-800 hover:bg-stone-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
                 <AudioLines className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                Test Audio
+                {t("history.testAudio")}
               </button>
             </div>
+          </div>
+
+          {/* Bundled EU/ZDR Local Runtime Status Card */}
+          <div
+            data-testid="local-runtime-card"
+            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-500/30 bg-teal-500/8 px-4 py-3"
+          >
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-stone-900 dark:text-zinc-100">
+                  {t("history.bundleCardTitle")}
+                </span>
+                <span className="rounded-full bg-teal-500/15 px-2 py-0.5 text-[10px] font-semibold text-teal-700 dark:text-teal-300">
+                  {activeRuntime?.bundle_ready
+                    ? t("history.bundleReadyStatus", {
+                        mode: activeRuntime.runtime_mode,
+                      })
+                    : t("history.bundlePendingStatus")}
+                </span>
+              </div>
+              <p className="font-mono text-[11px] text-stone-600 dark:text-zinc-300">
+                {t("history.bundleCardMeta", {
+                  cores: activeRuntime?.hardware.cpu_cores ?? 8,
+                  ram: activeRuntime?.hardware.total_ram_gb ?? 16,
+                  threads: activeRuntime?.policy.recommended_threads ?? 4,
+                })}
+              </p>
+            </div>
+            {onProvisionLocalRuntime && (
+              <button
+                type="button"
+                disabled={bundleBusy}
+                onClick={() => void handlePrepareBundle()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-500 disabled:opacity-50"
+              >
+                <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+                {bundleBusy
+                  ? t("history.preparingBundle")
+                  : t("history.prepareLocalBundle")}
+              </button>
+            )}
           </div>
 
           {presets.length > 0 && (
             <div className="mt-4">
               <p className="text-[11px] font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
-                Quick Model Presets
+                {t("history.quickPresets")}
               </p>
               <div className="mt-2 flex flex-wrap gap-2">
                 {presets.map((preset) => (
@@ -438,7 +529,7 @@ export function HistorySettingsView({
                 htmlFor="execution-mode-select"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                Execution Mode
+                {t("history.executionMode")}
               </label>
               <select
                 id="execution-mode-select"
@@ -451,9 +542,9 @@ export function HistorySettingsView({
                 }
                 className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
               >
-                <option value="local">100% Local (Ollama + Whisper.cpp)</option>
-                <option value="cloud">Cloud Fast Start (OpenRouter + Groq)</option>
-                <option value="hybrid">Hybrid (Local + Cloud Fallback)</option>
+                <option value="local">{t("history.modeLocal")}</option>
+                <option value="cloud">{t("history.modeCloud")}</option>
+                <option value="hybrid">{t("history.modeHybrid")}</option>
               </select>
             </div>
 
@@ -462,7 +553,7 @@ export function HistorySettingsView({
                 htmlFor="theme-select"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                UI Theme
+                {t("history.uiTheme")}
               </label>
               <select
                 id="theme-select"
@@ -475,9 +566,61 @@ export function HistorySettingsView({
                 }
                 className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
               >
-                <option value="dark">Dark Mode</option>
-                <option value="light">Light Mode</option>
-                <option value="system">System Default</option>
+                <option value="dark">{t("history.themeDark")}</option>
+                <option value="light">{t("history.themeLight")}</option>
+                <option value="system">{t("history.themeSystem")}</option>
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="ui-language-select"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                {t("history.uiLanguage")}
+              </label>
+              <select
+                id="ui-language-select"
+                value={settingsDraft.ui_language}
+                onChange={(e) => {
+                  const nextLang = e.target.value as UiLanguage;
+                  setSettingsDraft({
+                    ...settingsDraft,
+                    ui_language: nextLang,
+                  });
+                  setLanguage(nextLang);
+                }}
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              >
+                <option value="en">{t("history.langEn")}</option>
+                <option value="es">{t("history.langEs")}</option>
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="local-runtime-pack-select"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                {t("history.localRuntimePack")}
+              </label>
+              <select
+                id="local-runtime-pack-select"
+                value={settingsDraft.local_runtime_pack}
+                onChange={(e) =>
+                  setSettingsDraft({
+                    ...settingsDraft,
+                    local_runtime_pack: e.target.value,
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              >
+                <option value="auto">{t("history.packAuto")}</option>
+                {(activeRuntime?.available_packs ?? []).map((pack) => (
+                  <option key={pack.id} value={pack.id}>
+                    {pack.name}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -486,7 +629,7 @@ export function HistorySettingsView({
                 htmlFor="stt-model-select"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                Local Whisper Model
+                {t("history.localWhisperModel")}
               </label>
               <select
                 id="stt-model-select"
@@ -509,7 +652,7 @@ export function HistorySettingsView({
                 htmlFor="stt-backend-select"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                STT Backend
+                {t("history.sttBackend")}
               </label>
               <select
                 id="stt-backend-select"
@@ -535,7 +678,7 @@ export function HistorySettingsView({
                 htmlFor="llm-backend-select"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                LLM Backend (Lazy post-Stop)
+                {t("history.llmBackend")}
               </label>
               <select
                 id="llm-backend-select"
@@ -560,7 +703,7 @@ export function HistorySettingsView({
                 htmlFor="llm-model-select"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                LLM Model
+                {t("history.llmModel")}
               </label>
               <input
                 id="llm-model-select"
@@ -584,7 +727,7 @@ export function HistorySettingsView({
                 htmlFor="llm-base-url"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                LLM Base URL
+                {t("history.llmBaseUrl")}
               </label>
               <input
                 id="llm-base-url"
@@ -602,7 +745,7 @@ export function HistorySettingsView({
                 htmlFor="byok-key-name"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                BYOK Keychain Key Name (Optional)
+                {t("history.byokKeyName")}
               </label>
               <input
                 id="byok-key-name"
@@ -625,7 +768,7 @@ export function HistorySettingsView({
                 className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
                 <KeyRound className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-                OpenRouter API Key (OS Keychain)
+                {t("history.openRouterKey")}
               </label>
               <input
                 id="openrouter-secret-value"
@@ -643,7 +786,7 @@ export function HistorySettingsView({
                 className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
                 <KeyRound className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-                Groq API Key (OS Keychain)
+                {t("history.groqKey")}
               </label>
               <input
                 id="groq-secret-value"
@@ -657,11 +800,33 @@ export function HistorySettingsView({
 
             <div className="sm:col-span-2">
               <label
+                htmlFor="sync-api-url"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                {t("history.syncApiUrl")}
+              </label>
+              <input
+                id="sync-api-url"
+                type="url"
+                value={settingsDraft.sync_api_url ?? ""}
+                onChange={(e) =>
+                  setSettingsDraft({
+                    ...settingsDraft,
+                    sync_api_url: e.target.value || null,
+                  })
+                }
+                placeholder="http://127.0.0.1:8787"
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label
                 htmlFor="byok-secret-value"
                 className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
                 <KeyRound className="h-3.5 w-3.5 text-stone-500 dark:text-zinc-400" aria-hidden="true" />
-                BYOK API Key Secret (Stored only in OS Keychain)
+                {t("history.byokSecretLabel")}
               </label>
               <input
                 id="byok-secret-value"
@@ -678,7 +843,7 @@ export function HistorySettingsView({
                 htmlFor="custom-vocab-input"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                Custom Vocabulary Hints (Optional)
+                {t("history.customVocab")}
               </label>
               <input
                 id="custom-vocab-input"
@@ -709,7 +874,7 @@ export function HistorySettingsView({
                     }
                     className="h-4 w-4 rounded border-stone-300 dark:border-zinc-700"
                   />
-                  Auto-dispatch
+                  {t("history.autoDispatch")}
                 </label>
 
                 <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-stone-700 dark:text-zinc-300">
@@ -724,7 +889,7 @@ export function HistorySettingsView({
                     }
                     className="h-4 w-4 rounded border-stone-300 dark:border-zinc-700"
                   />
-                  Call Detector
+                  {t("history.callDetector")}
                 </label>
 
                 <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-stone-700 dark:text-zinc-300">
@@ -739,7 +904,22 @@ export function HistorySettingsView({
                     }
                     className="h-4 w-4 rounded border-stone-300 dark:border-zinc-700"
                   />
-                  Calendar Sync
+                  {t("history.calendarSync")}
+                </label>
+
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-stone-700 dark:text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={settingsDraft.low_impact_mode}
+                    onChange={(e) =>
+                      setSettingsDraft({
+                        ...settingsDraft,
+                        low_impact_mode: e.target.checked,
+                      })
+                    }
+                    className="h-4 w-4 rounded border-stone-300 dark:border-zinc-700"
+                  />
+                  {t("history.lowImpactMode")}
                 </label>
               </div>
 
@@ -747,7 +927,7 @@ export function HistorySettingsView({
                 type="submit"
                 className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
               >
-                Save Settings
+                {t("history.saveSettings")}
               </button>
             </div>
           </form>
@@ -765,7 +945,7 @@ export function HistorySettingsView({
           <div className="flex items-center gap-2">
             <Plug className="h-4 w-4 text-indigo-400" aria-hidden="true" />
             <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
-              Delivery Connectors
+              {t("history.connectorsTitle")}
             </h2>
           </div>
 
@@ -792,7 +972,7 @@ export function HistorySettingsView({
                     onClick={() => void handleTestConnector(c.id)}
                     className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
                   >
-                    Test Connection
+                    {t("history.testConnection")}
                   </button>
                   <button
                     type="button"
@@ -825,7 +1005,7 @@ export function HistorySettingsView({
                 htmlFor="conn-id"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                Connector ID
+                {t("history.connectorId")}
               </label>
               <input
                 id="conn-id"
@@ -840,7 +1020,7 @@ export function HistorySettingsView({
                 htmlFor="conn-type"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                Type
+                {t("history.connectorType")}
               </label>
               <select
                 id="conn-type"
@@ -866,7 +1046,7 @@ export function HistorySettingsView({
                 htmlFor="conn-name"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                Display Name
+                {t("history.displayName")}
               </label>
               <input
                 id="conn-name"
@@ -882,7 +1062,7 @@ export function HistorySettingsView({
                 htmlFor="conn-config-json"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                Non-Secret Config JSON
+                {t("history.configJson")}
               </label>
               <textarea
                 id="conn-config-json"
@@ -898,7 +1078,7 @@ export function HistorySettingsView({
                 htmlFor="conn-secret-key"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                Keychain Secret Key (Optional)
+                {t("history.secretKeyOpt")}
               </label>
               <input
                 id="conn-secret-key"
@@ -914,7 +1094,7 @@ export function HistorySettingsView({
                 htmlFor="conn-secret-val"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
-                Keychain Secret Value (Never persisted in SQLite)
+                {t("history.secretValOpt")}
               </label>
               <input
                 id="conn-secret-val"
@@ -934,13 +1114,13 @@ export function HistorySettingsView({
                   onChange={(e) => setConnAutoDispatch(e.target.checked)}
                   className="h-4 w-4 rounded border-stone-300 dark:border-zinc-700"
                 />
-                Auto-dispatch after Stop when READY_FOR_REVIEW
+                {t("history.autoDispatchHelp")}
               </label>
               <button
                 type="submit"
                 className="rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
               >
-                Save Connector
+                {t("history.saveConnector")}
               </button>
             </div>
           </form>

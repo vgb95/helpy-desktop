@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { BarChart3, CheckCircle2, Copy, ShieldCheck, Tag } from "lucide-react";
+import { useI18n } from "../i18n";
 import type { WorkspaceAnalytics } from "../types";
 
 interface AnalyticsPanelProps {
@@ -17,6 +18,7 @@ export function AnalyticsPanel({
   onApplyTrackers,
   onExportTelemetry,
 }: AnalyticsPanelProps) {
+  const { t } = useI18n();
   const [telemetryPreview, setTelemetryPreview] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -54,10 +56,10 @@ export function AnalyticsPanel({
           <BarChart3 className="h-4 w-4 text-indigo-500" aria-hidden="true" />
           <div>
             <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
-              Conversation &amp; Management Analytics
+              {t("analytics.title")}
             </h2>
             <p className="text-xs text-stone-500 dark:text-zinc-400">
-              Computed 100% locally over transcripts, action items, and follow-up delivery logs.
+              {t("analytics.subtitle")}
             </p>
           </div>
         </div>
@@ -68,14 +70,14 @@ export function AnalyticsPanel({
           className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-semibold text-indigo-600 hover:bg-indigo-500/20 disabled:opacity-50 dark:text-indigo-300"
         >
           <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-          {exporting ? "Exporting..." : "Export Privacy-Safe Telemetry"}
+          {exporting ? t("analytics.exporting") : t("analytics.exportButton")}
         </button>
       </div>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-5">
         <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
           <p className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">
-            Total Meetings
+            {t("analytics.totalMeetings")}
           </p>
           <p className="mt-1 font-mono text-lg font-semibold text-stone-900 dark:text-zinc-100">
             {analytics?.total_meetings ?? 0}
@@ -83,7 +85,7 @@ export function AnalyticsPanel({
         </div>
         <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
           <p className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">
-            Total Call Minutes
+            {t("analytics.totalCallMinutes")}
           </p>
           <p className="mt-1 font-mono text-lg font-semibold text-stone-900 dark:text-zinc-100">
             {(analytics?.total_call_minutes ?? 0).toFixed(1)}m
@@ -91,7 +93,7 @@ export function AnalyticsPanel({
         </div>
         <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
           <p className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">
-            Avg Talk Ratio
+            {t("analytics.avgTalkRatio")}
           </p>
           <p className="mt-1 font-mono text-lg font-semibold text-indigo-600 dark:text-indigo-400">
             {Math.round((analytics?.avg_talk_to_listen_ratio ?? 0) * 100)}%
@@ -99,7 +101,7 @@ export function AnalyticsPanel({
         </div>
         <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
           <p className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">
-            Action Completion
+            {t("analytics.actionCompletion")}
           </p>
           <p className="mt-1 font-mono text-lg font-semibold text-emerald-600 dark:text-emerald-400">
             {Math.round((analytics?.action_completion_rate ?? 0) * 100)}%
@@ -107,7 +109,7 @@ export function AnalyticsPanel({
         </div>
         <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
           <p className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">
-            Avg Follow-Up Speed
+            {t("analytics.avgFollowUpSpeed")}
           </p>
           <p className="mt-1 font-mono text-lg font-semibold text-amber-600 dark:text-amber-400">
             {analytics?.avg_speed_to_follow_up_seconds != null
@@ -120,11 +122,11 @@ export function AnalyticsPanel({
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <div className="rounded-xl border border-stone-200 bg-stone-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
           <p className="text-xs font-semibold text-stone-800 dark:text-zinc-200">
-            14-Day Meeting Volume
+            {t("analytics.volume14Day")}
           </p>
           {recentDays.length === 0 ? (
             <p className="mt-3 text-xs text-stone-500 dark:text-zinc-400">
-              Record a meeting to populate daily call trends.
+              {t("analytics.emptyDays")}
             </p>
           ) : (
             <div className="mt-3 flex h-24 items-end gap-2">
@@ -160,13 +162,13 @@ export function AnalyticsPanel({
               htmlFor="analytics-keyword-trackers"
               className="text-xs font-semibold text-stone-800 dark:text-zinc-200"
             >
-              Keyword Trackers
+              {t("analytics.keywordTrackers")}
             </label>
           </div>
           <div className="mt-2 flex gap-2">
             <input
               id="analytics-keyword-trackers"
-              aria-label="Keyword Trackers"
+              aria-label={t("analytics.keywordTrackers")}
               type="text"
               value={trackerInput}
               onChange={(e) => onChangeTrackerInput(e.target.value)}
@@ -178,7 +180,7 @@ export function AnalyticsPanel({
               onClick={onApplyTrackers}
               className="rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-stone-800 dark:bg-zinc-800 dark:hover:bg-zinc-700"
             >
-              Update Trackers
+              {t("analytics.updateTrackers")}
             </button>
           </div>
           <div className="mt-3 flex flex-wrap gap-2">
@@ -202,7 +204,7 @@ export function AnalyticsPanel({
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
               <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-              Level 1 Privacy-Safe Edge Telemetry Preview (PII-Free)
+              {t("analytics.telemetryPreviewTitle")}
             </span>
             <button
               type="button"
@@ -210,7 +212,7 @@ export function AnalyticsPanel({
               className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 px-2 py-1 text-[11px] font-medium text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-300"
             >
               <Copy className="h-3 w-3" aria-hidden="true" />
-              {copied ? "Copied" : "Copy JSON"}
+              {copied ? t("analytics.copied") : t("analytics.copyJson")}
             </button>
           </div>
           <pre

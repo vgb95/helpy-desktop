@@ -1,40 +1,55 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CheckCircle2,
   Cloud,
+  Cpu,
   KeyRound,
   Play,
   ShieldCheck,
   Sparkles,
   X,
 } from "lucide-react";
-import type { AppSettings, ModelPreset } from "../types";
+import { useI18n } from "../i18n";
+import type { AppSettings, LocalRuntimeStatus, ModelPreset } from "../types";
 
 interface OnboardingModalProps {
   isOpen: boolean;
   settings: AppSettings;
   presets: ModelPreset[];
+  runtimeStatus: LocalRuntimeStatus | null;
   onClose: () => void;
   onSaveSettings: (next: AppSettings) => Promise<void>;
   onSaveSecret: (key: string, value: string) => Promise<void>;
+  onProvisionLocalRuntime: (packId?: string | null) => Promise<LocalRuntimeStatus>;
   onRunDemoCall?: () => Promise<void>;
 }
 
-type SetupChoice = "sandbox" | "cloud" | "local";
+type SetupChoice = "bundled" | "sandbox" | "cloud" | "local";
 
 export function OnboardingModal({
   isOpen,
   settings,
   presets,
+  runtimeStatus,
   onClose,
   onSaveSettings,
   onSaveSecret,
+  onProvisionLocalRuntime,
   onRunDemoCall,
 }: OnboardingModalProps) {
+  const { language, setLanguage, t } = useI18n();
   const [step, setStep] = useState<1 | 2>(1);
   const [selectedChoice, setSelectedChoice] = useState<SetupChoice>(
-    settings.execution_mode === "cloud" ? "cloud" : "sandbox"
+    settings.execution_mode === "cloud" ? "cloud" : "bundled"
   );
+  const [selectedPackId, setSelectedPackId] = useState<string>(
+    settings.local_runtime_pack || "auto"
+  );
+  const [provisioning, setProvisioning] = useState(false);
+  const [provisionStatus, setProvisionStatus] = useState<LocalRuntimeStatus | null>(
+    runtimeStatus
+  );
+
   const [openRouterKey, setOpenRouterKey] = useState("");
   const [groqKey, setGroqKey] = useState("");
   const [ollamaUrl, setOllamaUrl] = useState(settings.llm_base_url);
@@ -46,6 +61,14 @@ export function OnboardingModal({
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    setProvisionStatus(runtimeStatus);
+  }, [runtimeStatus]);
+
+  useEffect(() => {
+    setSelectedPackId(settings.local_runtime_pack || "auto");
+  }, [settings.local_runtime_pack]);
+
   if (!isOpen) {
     return null;
   }
@@ -53,6 +76,25 @@ export function OnboardingModal({
   const openRouterPreset = presets.find((p) => p.id === "openrouter-free");
   const groqPreset = presets.find((p) => p.id === "groq-whisper-turbo");
   const ollamaPreset = presets.find((p) => p.id === "ollama-qwen25-7b");
+
+  const activeRuntime = provisionStatus ?? runtimeStatus;
+  const hwCores = activeRuntime?.hardware.cpu_cores ?? 8;
+  const hwRamGb = activeRuntime?.hardware.total_ram_gb ?? 16;
+  const guardThreads = activeRuntime?.policy.recommended_threads ?? 4;
+  const packName = activeRuntime?.selected_pack.name ?? "Helpy Pro Local";
+
+  const handlePrepareBundle = async () => {
+    setErrorMsg(null);
+    setProvisioning(true);
+    try {
+      const updated = await onProvisionLocalRuntime(selectedPackId);
+      setProvisionStatus(updated);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProvisioning(false);
+    }
+  };
 
   const persistChoiceSettings = async (choice: SetupChoice) => {
     if (choice === "cloud") {
@@ -75,6 +117,17 @@ export function OnboardingModal({
           "https://api.groq.com/openai/v1/audio/transcriptions",
         stt_cloud_model: groqPreset?.model ?? "whisper-large-v3-turbo",
         stt_secret_key: "groq_api_key",
+        onboarding_completed: true,
+      });
+    } else if (choice === "bundled") {
+      await onSaveSettings({
+        ...settings,
+        execution_mode: "local",
+        llm_backend: "llama_server",
+        stt_backend: settings.stt_backend === "mock" ? "mock" : "whisper_cpp",
+        local_runtime_pack: selectedPackId || "auto",
+        low_impact_mode: true,
+        byok_secret_key: null,
         onboarding_completed: true,
       });
     } else if (choice === "local") {
@@ -124,11 +177,20 @@ export function OnboardingModal({
     }
   };
 
+  const step2Heading =
+    selectedChoice === "bundled"
+      ? t("onboarding.step2Bundled")
+      : selectedChoice === "sandbox"
+        ? t("onboarding.step2Sandbox")
+        : selectedChoice === "cloud"
+          ? t("onboarding.step2Cloud")
+          : t("onboarding.step2Local");
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Helpy Setup Wizard"
+      aria-label={t("onboarding.dialogLabel")}
       className="helpy-workspace-glow fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-stone-100/95 p-4 backdrop-blur-md sm:p-8 dark:bg-zinc-950/95"
     >
       <div className="w-full max-w-3xl rounded-3xl border border-stone-200 bg-white p-6 text-stone-900 shadow-2xl sm:p-8 dark:border-zinc-800 dark:bg-zinc-900/95 dark:text-zinc-100">
@@ -139,21 +201,39 @@ export function OnboardingModal({
               <Sparkles className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-bold tracking-tight">
-                  Helpy v0.3 Setup Studio
+                  {t("onboarding.title")}
                 </h2>
                 <span className="rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-300">
-                  Step {step} of 2
+                  {t("onboarding.stepOf", { step })}
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-stone-500 dark:text-zinc-400">
-                Choose your AI workflow or explore immediately with the zero-key 2-minute meeting simulator
+                {t("onboarding.subtitle")}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-stone-50 p-0.5 dark:border-zinc-700 dark:bg-zinc-950">
+              {(["en", "es"] as const).map((lang) => (
+                <button
+                  key={lang}
+                  type="button"
+                  aria-pressed={language === lang}
+                  onClick={() => setLanguage(lang)}
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase transition ${
+                    language === lang
+                      ? "bg-indigo-600 text-white"
+                      : "text-stone-600 hover:text-stone-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  {lang.toUpperCase()}
+                </button>
+              ))}
+            </div>
+
             <div className="hidden items-center gap-1.5 sm:flex" aria-hidden="true">
               <span
                 className={`h-2 w-8 rounded-full transition ${
@@ -169,7 +249,7 @@ export function OnboardingModal({
 
             <button
               type="button"
-              aria-label="Close setup wizard"
+              aria-label={t("onboarding.closeLabel")}
               onClick={onClose}
               className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
             >
@@ -179,10 +259,45 @@ export function OnboardingModal({
         </div>
 
         {step === 1 ? (
-          <div className="mt-6 space-y-3.5">
+          <div className="mt-6 space-y-3">
             <p className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
-              Step 1: Choose Workspace Mode
+              {t("onboarding.step1Heading")}
             </p>
+
+            {/* Option 1 (Default for local): Bundled Private Local Engine (EU / ZDR) */}
+            <button
+              type="button"
+              onClick={() => setSelectedChoice("bundled")}
+              className={`flex w-full items-start gap-4 rounded-2xl border p-4 text-left transition ${
+                selectedChoice === "bundled"
+                  ? "border-teal-500 bg-teal-500/10 ring-1 ring-teal-500"
+                  : "border-stone-200 bg-stone-50 hover:border-stone-300 dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700"
+              }`}
+            >
+              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-500/15 text-teal-500">
+                <Cpu className="h-4.5 w-4.5" aria-hidden="true" />
+              </div>
+              <div className="flex-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-semibold">
+                    {t("onboarding.bundledTitle")}
+                  </span>
+                  <span className="rounded-full bg-teal-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-teal-700 dark:text-teal-300">
+                    {t("onboarding.bundledBadge")}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-stone-600 dark:text-zinc-400">
+                  {t("onboarding.bundledDesc", {
+                    cores: hwCores,
+                    ram: hwRamGb,
+                    threads: guardThreads,
+                  })}
+                </p>
+                <p className="mt-1 font-mono text-[11px] text-teal-700 dark:text-teal-300">
+                  {t("onboarding.bundledMeta", { pack: packName })}
+                </p>
+              </div>
+            </button>
 
             <button
               type="button"
@@ -199,15 +314,14 @@ export function OnboardingModal({
               <div className="flex-1">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-sm font-semibold">
-                    Interactive Demo Sandbox (No Keys Needed)
+                    {t("onboarding.sandboxTitle")}
                   </span>
                   <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
-                    Recommended · Instant Start
+                    {t("onboarding.sandboxBadge")}
                   </span>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-stone-600 dark:text-zinc-400">
-                  Launch a realistic 2-minute dual-speaker enterprise discovery call right away,
-                  auto-seed a Local Demo Markdown Vault, and explore Insights, Analytics, and Team Admin.
+                  {t("onboarding.sandboxDesc")}
                 </p>
               </div>
             </button>
@@ -227,14 +341,14 @@ export function OnboardingModal({
               <div className="flex-1">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-sm font-semibold">
-                    Cloud Fast Start (OpenRouter Free + Groq Whisper)
+                    {t("onboarding.cloudTitle")}
                   </span>
                   <span className="rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-300">
-                    Zero Local RAM
+                    {t("onboarding.cloudBadge")}
                   </span>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-stone-600 dark:text-zinc-400">
-                  Instant cloud transcription and structured insights using OpenRouter&apos;s free router and Groq Whisper Turbo. Keys stay isolated in your OS Keychain.
+                  {t("onboarding.cloudDesc")}
                 </p>
               </div>
             </button>
@@ -248,20 +362,20 @@ export function OnboardingModal({
                   : "border-stone-200 bg-stone-50 hover:border-stone-300 dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700"
               }`}
             >
-              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-500/15 text-teal-500">
+              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-stone-500/15 text-stone-500 dark:text-zinc-300">
                 <ShieldCheck className="h-4.5 w-4.5" aria-hidden="true" />
               </div>
               <div className="flex-1">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-sm font-semibold">
-                    100% Private Local (Ollama + Whisper)
+                    {t("onboarding.localTitle")}
                   </span>
-                  <span className="rounded-full bg-teal-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-teal-600 dark:text-teal-300">
-                    Offline First
+                  <span className="rounded-full bg-stone-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-stone-600 dark:text-zinc-300">
+                    {t("onboarding.localBadge")}
                   </span>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-stone-600 dark:text-zinc-400">
-                  All audio capture, Silero VAD, Whisper.cpp transcription, and post-call Ollama insights run locally on your machine with keep_alive=0 memory release.
+                  {t("onboarding.localDesc")}
                 </p>
               </div>
             </button>
@@ -272,29 +386,92 @@ export function OnboardingModal({
                 onClick={onClose}
                 className="rounded-xl border border-stone-300 px-4 py-2 text-xs font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
               >
-                Skip for Now
+                {t("onboarding.skipForNow")}
               </button>
               <button
                 type="button"
                 onClick={() => setStep(2)}
                 className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500"
               >
-                Continue
+                {t("onboarding.continue")}
               </button>
             </div>
           </div>
         ) : (
           <div className="mt-6 space-y-5">
             <p className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
-              Step 2:{" "}
-              {selectedChoice === "sandbox"
-                ? "Zero-Key Interactive Demo Ready"
-                : selectedChoice === "cloud"
-                  ? "Optional API Keys (OS Keychain)"
-                  : "Optional Local Model Paths"}
+              {step2Heading}
             </p>
 
-            {selectedChoice === "sandbox" ? (
+            {selectedChoice === "bundled" ? (
+              <div className="space-y-4 rounded-2xl border border-teal-500/30 bg-teal-500/8 p-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
+                      {t("onboarding.bundledStep2Title", { pack: packName })}
+                    </h3>
+                    <p className="mt-1 font-mono text-[11px] text-stone-600 dark:text-zinc-300">
+                      {t("onboarding.bundledStep2Meta", {
+                        cores: hwCores,
+                        ram: hwRamGb,
+                        threads: guardThreads,
+                      })}
+                    </p>
+                  </div>
+                  {activeRuntime?.bundle_ready && (
+                    <span
+                      data-testid="onboarding-bundle-ready"
+                      className="rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+                    >
+                      {t("onboarding.bundleReadyBadge", {
+                        mode: activeRuntime.runtime_mode,
+                      })}
+                    </span>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="onboarding-pack-select"
+                    className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+                  >
+                    {t("onboarding.packSelectorLabel")}
+                  </label>
+                  <select
+                    id="onboarding-pack-select"
+                    value={selectedPackId}
+                    onChange={(e) => setSelectedPackId(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  >
+                    <option value="auto">{t("history.packAuto")}</option>
+                    {(activeRuntime?.available_packs ?? []).map((pack) => (
+                      <option key={pack.id} value={pack.id}>
+                        {pack.name} ({pack.stt_component} + {pack.llm_component})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    disabled={provisioning}
+                    onClick={() => void handlePrepareBundle()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-teal-500 disabled:opacity-50"
+                  >
+                    <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+                    {provisioning
+                      ? t("onboarding.preparingLocalBundle")
+                      : t("onboarding.prepareLocalBundle")}
+                  </button>
+                  {activeRuntime?.status_message && (
+                    <p className="text-[11px] text-stone-600 dark:text-zinc-300">
+                      {activeRuntime.status_message}
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : selectedChoice === "sandbox" ? (
               <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-5">
                 <div className="flex items-start gap-3">
                   <CheckCircle2
@@ -303,16 +480,11 @@ export function OnboardingModal({
                   />
                   <div className="space-y-2 text-xs leading-relaxed text-stone-700 dark:text-zinc-300">
                     <p className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
-                      Zero API keys or local Ollama setup required
+                      {t("onboarding.sandboxReadyTitle")}
                     </p>
-                    <p>
-                      Helpy will generate a complete 2-minute dual-speaker enterprise meeting,
-                      populate Executive Summary, Decisions, Action Items, and auto-seed a Local Demo
-                      Markdown Vault connector for instant dry-run or export testing.
-                    </p>
+                    <p>{t("onboarding.sandboxReadyBody1")}</p>
                     <p className="text-stone-500 dark:text-zinc-400">
-                      You can configure OpenRouter Free, Groq Whisper, or local Ollama anytime in
-                      History &amp; Settings.
+                      {t("onboarding.sandboxReadyBody2")}
                     </p>
                   </div>
                 </div>
@@ -325,14 +497,14 @@ export function OnboardingModal({
                     className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
                   >
                     <KeyRound className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-                    OpenRouter API Key
+                    {t("onboarding.openRouterKey")}
                   </label>
                   <input
                     id="onboarding-openrouter-key"
                     type="password"
                     value={openRouterKey}
                     onChange={(e) => setOpenRouterKey(e.target.value)}
-                    placeholder="sk-or-v1-... (stored only in OS Keychain)"
+                    placeholder={t("onboarding.openRouterPlaceholder")}
                     className="mt-1 w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
@@ -342,14 +514,14 @@ export function OnboardingModal({
                     className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
                   >
                     <KeyRound className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-                    Groq API Key
+                    {t("onboarding.groqKey")}
                   </label>
                   <input
                     id="onboarding-groq-key"
                     type="password"
                     value={groqKey}
                     onChange={(e) => setGroqKey(e.target.value)}
-                    placeholder="gsk_... (stored only in OS Keychain)"
+                    placeholder={t("onboarding.groqPlaceholder")}
                     className="mt-1 w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
@@ -361,7 +533,7 @@ export function OnboardingModal({
                     htmlFor="onboarding-ollama-url"
                     className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
                   >
-                    Ollama Base URL
+                    {t("onboarding.ollamaUrl")}
                   </label>
                   <input
                     id="onboarding-ollama-url"
@@ -376,7 +548,7 @@ export function OnboardingModal({
                     htmlFor="onboarding-ollama-model"
                     className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
                   >
-                    Ollama Model
+                    {t("onboarding.ollamaModel")}
                   </label>
                   <input
                     id="onboarding-ollama-model"
@@ -391,7 +563,7 @@ export function OnboardingModal({
                     htmlFor="onboarding-whisper-model"
                     className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
                   >
-                    Whisper Model Path (Optional)
+                    {t("onboarding.whisperModelPath")}
                   </label>
                   <input
                     id="onboarding-whisper-model"
@@ -407,7 +579,7 @@ export function OnboardingModal({
                     htmlFor="onboarding-vad-model"
                     className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
                   >
-                    Silero VAD Path (Optional)
+                    {t("onboarding.vadModelPath")}
                   </label>
                   <input
                     id="onboarding-vad-model"
@@ -433,7 +605,7 @@ export function OnboardingModal({
                 onClick={() => setStep(1)}
                 className="rounded-xl border border-stone-300 px-4 py-2 text-xs font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
               >
-                Back
+                {t("onboarding.back")}
               </button>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -444,7 +616,7 @@ export function OnboardingModal({
                     onClick={() => void handleComplete(true)}
                     className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
                   >
-                    Run 2-Min Demo First
+                    {t("onboarding.runDemoFirst")}
                   </button>
                 )}
 
@@ -456,7 +628,9 @@ export function OnboardingModal({
                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:opacity-50"
                   >
                     <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                    {isSaving ? "Launching..." : "Complete & Run 2-Min Demo Call"}
+                    {isSaving
+                      ? t("onboarding.launching")
+                      : t("onboarding.completeAndRunDemo")}
                   </button>
                 ) : (
                   <button
@@ -465,7 +639,9 @@ export function OnboardingModal({
                     onClick={() => void handleComplete(false)}
                     className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50"
                   >
-                    {isSaving ? "Saving..." : "Complete Setup"}
+                    {isSaving
+                      ? t("onboarding.saving")
+                      : t("onboarding.completeSetup")}
                   </button>
                 )}
               </div>

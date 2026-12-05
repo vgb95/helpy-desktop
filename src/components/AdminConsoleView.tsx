@@ -1,8 +1,10 @@
+import { useState } from "react";
 import {
   Activity,
   Building2,
   CheckCircle2,
   Clock,
+  CloudUpload,
   Lock,
   PhoneCall,
   RefreshCw,
@@ -11,7 +13,8 @@ import {
   Tag,
   Users,
 } from "lucide-react";
-import type { AuthSession, TeamAdminOverview } from "../types";
+import { useI18n } from "../i18n";
+import type { AuthSession, SyncReceipt, TeamAdminOverview } from "../types";
 
 interface AdminConsoleViewProps {
   authSession: AuthSession;
@@ -21,6 +24,7 @@ interface AdminConsoleViewProps {
   onChangeTrackerInput: (val: string) => void;
   onRefreshOverview: () => void;
   onSwitchToAdmin: () => Promise<void>;
+  onSyncTelemetry?: () => Promise<SyncReceipt>;
 }
 
 export function AdminConsoleView({
@@ -31,7 +35,13 @@ export function AdminConsoleView({
   onChangeTrackerInput,
   onRefreshOverview,
   onSwitchToAdmin,
+  onSyncTelemetry,
 }: AdminConsoleViewProps) {
+  const { t } = useI18n();
+  const [syncing, setSyncing] = useState(false);
+  const [syncReceipt, setSyncReceipt] = useState<SyncReceipt | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+
   const isMemberTier = authSession.role === "member";
   const teamTalkPct = Math.round((overview?.team_avg_talk_to_listen_ratio ?? 0) * 100);
   const teamActionPct = Math.round((overview?.team_action_completion_rate ?? 0) * 100);
@@ -45,6 +55,22 @@ export function AdminConsoleView({
     ...(overview?.team_tracker_hits ?? []).map((h) => h.match_count)
   );
 
+  const handleSync = async () => {
+    if (!onSyncTelemetry) {
+      return;
+    }
+    setSyncing(true);
+    setSyncError(null);
+    try {
+      const receipt = await onSyncTelemetry();
+      setSyncReceipt(receipt);
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Top Organization & Tier 1 Privacy Banner */}
@@ -57,43 +83,87 @@ export function AdminConsoleView({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-semibold tracking-tight text-stone-900 dark:text-zinc-100">
-                  {overview?.organization ?? authSession.organization} · Team Admin Console
+                  {overview?.organization ?? authSession.organization} ·{" "}
+                  {t("admin.titleSuffix")}
                 </h2>
                 <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-bold uppercase text-indigo-600 dark:text-indigo-300">
                   {(overview?.plan ?? authSession.plan).toUpperCase()}
                 </span>
                 <span className="rounded-full border border-stone-200 bg-stone-100 px-2.5 py-0.5 text-[11px] font-medium capitalize text-stone-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                  Role: {authSession.role}
+                  {t("admin.rolePrefix", { role: authSession.role })}
                 </span>
               </div>
               <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300">
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>
-                  {overview?.privacy_tier ??
-                    "Tier 1 · Edge Metrics Only (No Raw Audio/Transcripts Synced)"}
+                  {overview?.privacy_tier ?? t("admin.defaultPrivacyTier")}
                 </span>
               </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={isLoading}
-            onClick={onRefreshOverview}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? "animate-spin" : ""}`} aria-hidden="true" />
-            Refresh Telemetry
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onSyncTelemetry && (
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={() => void handleSync()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-500/20 disabled:opacity-50 dark:text-indigo-300"
+              >
+                <CloudUpload className="h-3.5 w-3.5" aria-hidden="true" />
+                {syncing ? t("admin.syncing") : t("admin.syncToWebPortal")}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={onRefreshOverview}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isLoading ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              {t("admin.refreshTelemetry")}
+            </button>
+          </div>
         </div>
+
+        {syncReceipt && (
+          <div
+            data-testid="sync-receipt-banner"
+            className={`mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs ${
+              syncReceipt.synced
+                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200"
+                : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+            }`}
+          >
+            <div>
+              <p className="font-semibold">
+                {syncReceipt.synced
+                  ? t("admin.syncBannerSynced", { endpoint: syncReceipt.endpoint })
+                  : t("admin.syncBannerLocal")}
+              </p>
+              <p>{syncReceipt.message}</p>
+            </div>
+            <span className="font-mono text-[11px]">
+              {syncReceipt.org_name} · {syncReceipt.total_team_meetings} calls
+            </span>
+          </div>
+        )}
+
+        {syncError && (
+          <p className="mt-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+            {syncError}
+          </p>
+        )}
 
         {isMemberTier && (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-200">
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 shrink-0 text-amber-500" aria-hidden="true" />
               <span>
-                You are previewing the Team Admin Console from a <strong>{authSession.plan}</strong>{" "}
-                member account. Switch to the Enterprise Team Admin demo persona to manage org governance.
+                {t("admin.memberPreviewNotice", { plan: authSession.plan })}
               </span>
             </div>
             <button
@@ -101,7 +171,7 @@ export function AdminConsoleView({
               onClick={() => void onSwitchToAdmin()}
               className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
             >
-              Switch to Team Admin
+              {t("admin.switchToTeamAdmin")}
             </button>
           </div>
         )}
@@ -112,7 +182,7 @@ export function AdminConsoleView({
         <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/85">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-stone-500 dark:text-zinc-400">
-              Team Total Calls
+              {t("admin.kpiCalls")}
             </span>
             <PhoneCall className="h-4 w-4 text-indigo-400" aria-hidden="true" />
           </div>
@@ -120,14 +190,14 @@ export function AdminConsoleView({
             {overview?.team_total_meetings ?? 0}
           </p>
           <p className="mt-1 text-[11px] text-stone-500 dark:text-zinc-400">
-            Across {overview?.members.length ?? 4} active seats
+            {t("admin.kpiSeats", { count: overview?.members.length ?? 4 })}
           </p>
         </div>
 
         <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/85">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-stone-500 dark:text-zinc-400">
-              Team Call Minutes
+              {t("admin.kpiMinutes")}
             </span>
             <Clock className="h-4 w-4 text-emerald-400" aria-hidden="true" />
           </div>
@@ -135,14 +205,14 @@ export function AdminConsoleView({
             {(overview?.team_total_call_minutes ?? 0).toFixed(1)}m
           </p>
           <p className="mt-1 text-[11px] text-stone-500 dark:text-zinc-400">
-            100% locally metered
+            {t("admin.kpiMetered")}
           </p>
         </div>
 
         <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/85">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-stone-500 dark:text-zinc-400">
-              Team Avg Talk Ratio
+              {t("admin.kpiTalkRatio")}
             </span>
             <Activity className="h-4 w-4 text-indigo-400" aria-hidden="true" />
           </div>
@@ -150,14 +220,14 @@ export function AdminConsoleView({
             {teamTalkPct}% / {100 - teamTalkPct}%
           </p>
           <p className="mt-1 text-[11px] text-stone-500 dark:text-zinc-400">
-            Me vs Others speaking balance
+            {t("admin.kpiTalkBalance")}
           </p>
         </div>
 
         <div className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/85">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-stone-500 dark:text-zinc-400">
-              Action Completion &amp; SLA
+              {t("admin.kpiCompletionSla")}
             </span>
             <CheckCircle2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
           </div>
@@ -166,7 +236,7 @@ export function AdminConsoleView({
             <span className="text-sm font-semibold text-amber-500">· {followUpAvg}</span>
           </p>
           <p className="mt-1 text-[11px] text-stone-500 dark:text-zinc-400">
-            Avg follow-up dispatch speed
+            {t("admin.kpiFollowUpDesc")}
           </p>
         </div>
       </section>
@@ -178,10 +248,10 @@ export function AdminConsoleView({
             <Users className="h-4 w-4 text-indigo-400" aria-hidden="true" />
             <div>
               <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
-                Per-Rep Conversation Dynamics &amp; Execution Leaderboard
+                {t("admin.leaderboardTitle")}
               </h3>
               <p className="text-xs text-stone-500 dark:text-zinc-400">
-                Live local seat telemetry alongside anonymized peer benchmarks.
+                {t("admin.leaderboardSubtitle")}
               </p>
             </div>
           </div>
@@ -191,12 +261,12 @@ export function AdminConsoleView({
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-stone-200 text-[11px] font-semibold tracking-wide text-stone-500 uppercase dark:border-zinc-800 dark:text-zinc-400">
-                <th className="py-2.5 pr-4">Seat / Representative</th>
-                <th className="px-3 py-2.5">Calls</th>
-                <th className="px-3 py-2.5">Minutes</th>
-                <th className="px-3 py-2.5">Talk-to-Listen</th>
-                <th className="px-3 py-2.5">Action Completion</th>
-                <th className="pl-3 py-2.5 text-right">Follow-Up SLA</th>
+                <th className="py-2.5 pr-4">{t("admin.colSeat")}</th>
+                <th className="px-3 py-2.5">{t("admin.colCalls")}</th>
+                <th className="px-3 py-2.5">{t("admin.colMinutes")}</th>
+                <th className="px-3 py-2.5">{t("admin.colTalk")}</th>
+                <th className="px-3 py-2.5">{t("admin.colCompletion")}</th>
+                <th className="pl-3 py-2.5 text-right">{t("admin.colSla")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100 dark:divide-zinc-800">
@@ -219,7 +289,7 @@ export function AdminConsoleView({
                         </span>
                         {member.is_current_user && (
                           <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                            You (Live Local)
+                            {t("admin.youLiveLocal")}
                           </span>
                         )}
                       </div>
@@ -249,7 +319,7 @@ export function AdminConsoleView({
                     <td className="pl-3 py-3 text-right font-mono text-amber-600 dark:text-amber-400">
                       {member.avg_speed_to_follow_up_seconds != null
                         ? `${Math.round(member.avg_speed_to_follow_up_seconds)}s`
-                        : "Pending"}
+                        : t("admin.pending")}
                     </td>
                   </tr>
                 );
@@ -266,13 +336,13 @@ export function AdminConsoleView({
             <div className="flex items-center gap-2">
               <Tag className="h-4 w-4 text-amber-400" aria-hidden="true" />
               <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
-                Team Keyword Tracker Hit Matrix
+                {t("admin.trackerMatrixTitle")}
               </h3>
             </div>
             <div className="flex items-center gap-2">
               <input
                 type="text"
-                aria-label="Team Tracker Keywords"
+                aria-label={t("admin.trackerKeywordsAria")}
                 value={trackerInput}
                 onChange={(e) => onChangeTrackerInput(e.target.value)}
                 className="w-48 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs text-stone-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
@@ -282,7 +352,7 @@ export function AdminConsoleView({
                 onClick={onRefreshOverview}
                 className="rounded-lg bg-stone-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-stone-800 dark:bg-zinc-800 dark:hover:bg-zinc-700"
               >
-                Apply
+                {t("admin.apply")}
               </button>
             </div>
           </div>
@@ -297,7 +367,7 @@ export function AdminConsoleView({
                       {hit.keyword}
                     </span>
                     <span className="font-mono text-indigo-600 dark:text-indigo-300">
-                      {hit.match_count} hits
+                      {t("admin.hitsSuffix", { count: hit.match_count })}
                     </span>
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-full bg-stone-100 dark:bg-zinc-800">
@@ -316,36 +386,38 @@ export function AdminConsoleView({
           <div className="flex items-center gap-2">
             <Lock className="h-4 w-4 text-emerald-400" aria-hidden="true" />
             <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
-              Enterprise Governance Policy
+              {t("admin.governanceTitle")}
             </h3>
           </div>
           <p className="mt-1 text-xs text-stone-500 dark:text-zinc-400">
-            Enforced locally across organization devices via signed policy profile.
+            {t("admin.governanceSubtitle")}
           </p>
 
           <ul className="mt-4 space-y-2.5 text-xs">
             <li className="flex items-center justify-between rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
               <span className="font-medium text-stone-800 dark:text-zinc-200">
-                MDM Local-Only Lock
+                {t("admin.govMdm")}
               </span>
               <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
-                Enabled (Audio On-Device)
+                {t("admin.govMdmStatus")}
               </span>
             </li>
             <li className="flex items-center justify-between rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
               <span className="font-medium text-stone-800 dark:text-zinc-200">
-                GDPR Recording Consent Notice
+                {t("admin.govGdpr")}
               </span>
               <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
-                Verified Active
+                {t("admin.govGdprStatus")}
               </span>
             </li>
             <li className="flex items-center justify-between rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
               <span className="font-medium text-stone-800 dark:text-zinc-200">
-                SSO / SAML Enforcement
+                {t("admin.govSso")}
               </span>
               <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-300">
-                {authSession.plan === "enterprise" ? "Active (SAML Ready)" : "Enterprise Tier"}
+                {authSession.plan === "enterprise"
+                  ? t("admin.govSsoActive")
+                  : t("admin.govSsoTier")}
               </span>
             </li>
           </ul>

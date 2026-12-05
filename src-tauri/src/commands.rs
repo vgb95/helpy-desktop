@@ -1928,7 +1928,7 @@ pub fn publish_shareable_summary_sync(
                             .as_str()
                             .or_else(|| body["url"].as_str())
                             .map(ToString::to_string)
-                            .unwrap_or_else(|| format!("{base}/share/{share_id}"));
+                            .unwrap_or_else(|| format!("{base}/s/{share_id}"));
                         return Ok(ShareLinkReceipt {
                             share_id,
                             share_url,
@@ -1944,7 +1944,7 @@ pub fn publish_shareable_summary_sync(
     let preview_base = base_url.unwrap_or_else(|| "http://127.0.0.1:8787".to_string());
     Ok(ShareLinkReceipt {
         share_id: fallback_share_id.clone(),
-        share_url: format!("{preview_base}/share/{fallback_share_id}"),
+        share_url: format!("{preview_base}/s/{fallback_share_id}"),
         title,
         created_at: now,
     })
@@ -2863,9 +2863,56 @@ mod tests {
             publish_shareable_summary_sync(&repo, &detail.meeting.id).unwrap();
         assert!(share_receipt.share_id.starts_with("shr-"));
         assert!(share_receipt.share_url.contains(&share_receipt.share_id));
+        assert!(share_receipt.share_url.contains("/s/shr-"));
         assert_eq!(
             share_receipt.title,
             "Acme Corp Enterprise Pilot & Security Review"
+        );
+    }
+
+    #[test]
+    fn v04_p3_ui_language_and_bundle_settings_roundtrip() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v04_p3_settings.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.ui_language, UiLanguage::En);
+        assert_eq!(settings.local_runtime_pack, "auto");
+        assert_eq!(
+            settings.sync_api_url.as_deref(),
+            Some("http://127.0.0.1:8787")
+        );
+        assert!(settings.low_impact_mode);
+
+        settings.ui_language = UiLanguage::Es;
+        settings.local_runtime_pack = "helpy-pro-local".to_string();
+        settings.sync_api_url = Some("https://portal.helpy.example/".to_string());
+        settings.low_impact_mode = false;
+        settings.byok_secret_key = Some("byok_api_key".to_string());
+
+        let secret_token = "helpy-secret-never-in-sqlite-999";
+        save_secret_sync(&secrets, "byok_api_key", secret_token).unwrap();
+
+        let saved = save_settings_to_repo(&repo, &settings).unwrap();
+        assert_eq!(saved.ui_language, UiLanguage::Es);
+        assert_eq!(saved.local_runtime_pack, "helpy-pro-local");
+        assert_eq!(
+            saved.sync_api_url.as_deref(),
+            Some("https://portal.helpy.example")
+        );
+        assert!(!saved.low_impact_mode);
+
+        let reloaded = load_settings_from_repo(&repo).unwrap();
+        assert_eq!(reloaded, saved);
+
+        let raw_json = repo.get_setting(APP_SETTINGS_KEY).unwrap().unwrap();
+        assert!(!raw_json.contains(secret_token));
+        assert_eq!(
+            secrets.get_secret("byok_api_key").unwrap().as_deref(),
+            Some(secret_token)
         );
     }
 }
