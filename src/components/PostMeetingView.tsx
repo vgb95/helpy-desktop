@@ -450,18 +450,17 @@ export function PostMeetingView({
         </section>
       ) : (
         <>
-          <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+          <section className="rounded-3xl border border-[#e5e5e3] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="text-lg font-semibold text-stone-900 dark:text-zinc-100">
+                <h2 className="text-xl font-bold tracking-tight text-[#181613] dark:text-zinc-100">
                   {insightsDraft.title}
                 </h2>
-                <p className="text-xs text-stone-500 dark:text-zinc-400">
-                  {t("insights.languageStatus", {
-                    lang: insightsDraft.language.toUpperCase(),
-                    status: meeting.status,
-                  })}
-                </p>
+                {durationSec > 0 && (
+                  <p className="mt-0.5 text-xs font-medium text-[#6f6c66] dark:text-zinc-400">
+                    {Math.max(1, Math.round(durationSec / 60))} min
+                  </p>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {onSetMeetingProject && (
@@ -735,7 +734,7 @@ export function PostMeetingView({
                             {t("insights.actionCardHint")}
                           </span>
                           {ACTION_CARD_TARGETS.map((target) => {
-                            const body = `${item.task}\n\nSummary: ${insightsDraft.executive_summary}`;
+                            const body = `${item.task}\n\n${insightsDraft.executive_summary}`;
                             const isBusy = actionBusy === `${target.id}:${item.task}`;
                             return (
                               <button
@@ -824,7 +823,7 @@ export function PostMeetingView({
                         <h4 className="mt-2 text-sm font-semibold text-stone-900 dark:text-zinc-100">
                           {suggestion.title}
                         </h4>
-                        <p className="mt-1 text-xs leading-relaxed text-stone-600 dark:text-zinc-400">
+                        <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#57544f] dark:text-zinc-300">
                           {suggestion.suggested_content}
                         </p>
                       </div>

@@ -2974,26 +2974,49 @@ fn emit_event<T: Serialize>(app_handle: Option<&AppHandle>, event: &str, payload
     }
 }
 
+fn detect_spanish_content(text: &str, ui_language: UiLanguage) -> bool {
+    if ui_language == UiLanguage::Es {
+        return true;
+    }
+    if text.chars().any(|c| matches!(c, '\u{00e1}' | '\u{00e9}' | '\u{00ed}' | '\u{00f3}' | '\u{00fa}' | '\u{00f1}' | '\u{00bf}' | '\u{00a1}')) {
+        return true;
+    }
+    let folded = fold_to_ascii_lower(text);
+    ["reunion", "correo", "hola", "buenas", "gracias", "para ", "pero ", "prueba", "manana", "semana", "equipo", "enviar", "mandar"]
+        .iter()
+        .any(|kw| folded.contains(kw))
+}
+
+fn ensure_sentence_period(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.ends_with('.') || trimmed.ends_with('!') || trimmed.ends_with('?') {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}.")
+    }
+}
+
+fn push_unique_clean(dest: &mut Vec<String>, candidate: &str) {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let norm = fold_to_ascii_lower(trimmed);
+    if !dest.iter().any(|existing| fold_to_ascii_lower(existing) == norm) {
+        dest.push(trimmed.to_string());
+    }
+}
+
 /// Synthesizes strictly valid Section 4 `MeetingInsights` directly on-device when no local
-/// LLM daemon (Ollama / llama-server) is running, prioritizing user Manual Notes over transcript chunks.
+/// LLM daemon (Ollama / llama-server) is running, outputting clean human prose and ready-to-send drafts.
 pub fn build_local_extractive_insights(
     meeting: &Meeting,
     segments: &[TranscriptSegment],
     ui_language: UiLanguage,
 ) -> MeetingInsights {
-    let language = match ui_language {
-        UiLanguage::Es => MeetingLanguage::Es,
-        UiLanguage::En => MeetingLanguage::En,
-    };
-
-    let clean_title = meeting
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| "Helpy Local Recording Summary".to_string());
-
     let mut note_highlights = Vec::new();
     let mut decisions = Vec::new();
     let mut action_items = Vec::new();
@@ -3024,29 +3047,13 @@ pub fn build_local_extractive_insights(
         );
     }
 
-    let me_count = segments
-        .iter()
-        .filter(|s| s.speaker == crate::domain::Speaker::Me)
-        .count();
-    let others_count = segments
-        .iter()
-        .filter(|s| s.speaker == crate::domain::Speaker::Others)
-        .count();
-
-    let mut transcript_snippets = Vec::new();
+    let mut spoken_highlights = Vec::new();
     for seg in segments {
         let seg_clean = seg.text.trim();
         if seg_clean.is_empty() {
             continue;
         }
-        if transcript_snippets.len() < 4 {
-            let speaker_label = match seg.speaker {
-                crate::domain::Speaker::Me => "Me",
-                crate::domain::Speaker::Others => "Others",
-            };
-            let snippet: String = seg_clean.chars().take(180).collect();
-            transcript_snippets.push(format!("{speaker_label}: {snippet}"));
-        }
+        push_unique_clean(&mut spoken_highlights, seg_clean);
         for sentence in seg_clean.split(['.', '\n', ';']) {
             let s_trim = sentence.trim();
             if s_trim.len() >= 6 {
@@ -3062,59 +3069,206 @@ pub fn build_local_extractive_insights(
         }
     }
 
+    let combined_text = format!(
+        "{}\n{}\n{}",
+        meeting.title.as_deref().unwrap_or(""),
+        meeting.manual_notes,
+        spoken_highlights.join(" ")
+    );
+    let is_spanish = detect_spanish_content(&combined_text, ui_language);
+    let language = if is_spanish {
+        MeetingLanguage::Es
+    } else {
+        MeetingLanguage::En
+    };
+
+    let clean_title = meeting
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && !s.eq_ignore_ascii_case("Untitled Meeting")
+                && !s.eq_ignore_ascii_case("Solo Note")
+                && !s.eq_ignore_ascii_case("Nota personal")
+                && !s.eq_ignore_ascii_case("Helpy Local Recording Summary")
+        })
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            if is_spanish {
+                "Apuntes de sesi\u{00f3}n".to_string()
+            } else {
+                "Meeting Summary".to_string()
+            }
+        });
+
     if decisions.is_empty() && !note_highlights.is_empty() {
         decisions.push(note_highlights[0].clone());
     }
 
-    let mut summary_parts = Vec::new();
-    if !note_highlights.is_empty() {
-        summary_parts.push(format!(
-            "Priority manual notes: {}",
-            note_highlights
-                .iter()
-                .take(4)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(" | ")
-        ));
+    let mut summary_sentences = Vec::new();
+    for item in note_highlights.iter().take(3) {
+        let sentence = ensure_sentence_period(item);
+        if !sentence.is_empty() && summary_sentences.len() < 4 {
+            push_unique_clean(&mut summary_sentences, &sentence);
+        }
     }
-    if !transcript_snippets.is_empty() {
-        summary_parts.push(format!(
-            "Captured {} local transcript segments ({} Me / {} Others): {}",
-            segments.len(),
-            me_count,
-            others_count,
-            transcript_snippets.join(" / ")
-        ));
-    }
-    if summary_parts.is_empty() {
-        summary_parts.push(
-            "Local capture completed on-device without a running LLM daemon. Add manual notes or connect Ollama/OpenRouter and click Retry to regenerate deep AI insights."
-                .to_string(),
-        );
+    for seg in spoken_highlights.iter().take(4) {
+        let sentence = ensure_sentence_period(seg);
+        if !sentence.is_empty() && summary_sentences.len() < 4 {
+            push_unique_clean(&mut summary_sentences, &sentence);
+        }
     }
 
-    let executive_summary = summary_parts.join(" ");
+    let executive_summary = if summary_sentences.is_empty() {
+        if is_spanish {
+            "Grabaci\u{00f3}n guardada en tu equipo. A\u{00f1}ade apuntes o activa la IA para ampliar el detalle.".to_string()
+        } else {
+            "Recording saved on your Mac. Add notes or enable AI synthesis for deeper detail.".to_string()
+        }
+    } else {
+        summary_sentences.join(" ")
+    };
 
     if action_items.is_empty() {
         action_items.push(ActionItem {
-            task: "Review captured notes and transcript summary".to_string(),
+            task: if is_spanish {
+                "Revisar los acuerdos y confirmar el siguiente paso".to_string()
+            } else {
+                "Review captured points and confirm the next step".to_string()
+            },
             owner: ActionOwner::Me,
-            due_hint: Some("Today".to_string()),
+            due_hint: Some(if is_spanish {
+                "Hoy".to_string()
+            } else {
+                "Today".to_string()
+            }),
             priority: ActionPriority::Medium,
         });
     }
 
-    let follow_up_body = format!(
-        "Summary for {}\n\n{}\n\nAction Items:\n{}",
-        clean_title,
-        executive_summary,
-        action_items
-            .iter()
-            .map(|a| format!("- [{}] {}", a.priority_as_label(), a.task))
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
+    let folded = fold_to_ascii_lower(&combined_text);
+    let wants_email = folded.contains("email")
+        || folded.contains("e-mail")
+        || folded.contains("correo")
+        || folded.contains("mail")
+        || ((folded.contains("enviar") || folded.contains("mandar") || folded.contains("send"))
+            && !folded.contains("whatsapp")
+            && !folded.contains("telegram")
+            && !folded.contains("teams"));
+    let wants_chat = folded.contains("whatsapp")
+        || folded.contains("telegram")
+        || folded.contains("teams")
+        || folded.contains("slack")
+        || folded.contains("mensaje")
+        || folded.contains("avisar");
+    let wants_ticket = folded.contains("linear")
+        || folded.contains("jira")
+        || folded.contains("ticket")
+        || folded.contains("bug")
+        || folded.contains("incidencia");
+
+    let clean_action_lines: Vec<String> = action_items
+        .iter()
+        .take(4)
+        .map(|a| format!("- {}", a.task.trim()))
+        .collect();
+
+    let mut follow_up_suggestions = Vec::new();
+    if wants_email || (!wants_chat && !wants_ticket) {
+        let email_body = if is_spanish {
+            let intro = if decisions.is_empty() {
+                executive_summary.clone()
+            } else {
+                decisions
+                    .iter()
+                    .take(3)
+                    .map(|d| format!("- {d}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            let steps_block = if clean_action_lines.is_empty() {
+                String::new()
+            } else {
+                format!("\n\nPr\u{00f3}ximos pasos:\n{}", clean_action_lines.join("\n"))
+            };
+            format!(
+                "Asunto: {clean_title}\n\nHola,\n\nComparto el resumen de lo comentado sobre {clean_title}:\n\n{intro}{steps_block}\n\nQuedo a tu disposici\u{00f3}n para cualquier detalle.\n\nUn saludo,"
+            )
+        } else {
+            let intro = if decisions.is_empty() {
+                executive_summary.clone()
+            } else {
+                decisions
+                    .iter()
+                    .take(3)
+                    .map(|d| format!("- {d}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            let steps_block = if clean_action_lines.is_empty() {
+                String::new()
+            } else {
+                format!("\n\nNext steps:\n{}", clean_action_lines.join("\n"))
+            };
+            format!(
+                "Subject: {clean_title}\n\nHi,\n\nHere is a quick recap from {clean_title}:\n\n{intro}{steps_block}\n\nBest regards,"
+            )
+        };
+        follow_up_suggestions.push(FollowUpSuggestion {
+            kind: SuggestionType::EmailDraft,
+            title: if is_spanish {
+                format!("Correo: {clean_title}")
+            } else {
+                format!("Email: {clean_title}")
+            },
+            suggested_content: email_body,
+        });
+    }
+
+    if wants_chat {
+        let chat_body = if is_spanish {
+            format!(
+                "Hola, resumen r\u{00e1}pido de {clean_title}:\n{}",
+                if clean_action_lines.is_empty() {
+                    executive_summary.clone()
+                } else {
+                    clean_action_lines.join("\n")
+                }
+            )
+        } else {
+            format!(
+                "Quick update on {clean_title}:\n{}",
+                if clean_action_lines.is_empty() {
+                    executive_summary.clone()
+                } else {
+                    clean_action_lines.join("\n")
+                }
+            )
+        };
+        follow_up_suggestions.push(FollowUpSuggestion {
+            kind: SuggestionType::ChatMessage,
+            title: if is_spanish {
+                format!("Mensaje r\u{00e1}pido: {clean_title}")
+            } else {
+                format!("Quick message: {clean_title}")
+            },
+            suggested_content: chat_body,
+        });
+    }
+
+    if wants_ticket {
+        let ticket_body = format!("{clean_title}\n\n{executive_summary}");
+        follow_up_suggestions.push(FollowUpSuggestion {
+            kind: SuggestionType::ChatMessage,
+            title: if is_spanish {
+                format!("Borrador de ticket: {clean_title}")
+            } else {
+                format!("Draft ticket: {clean_title}")
+            },
+            suggested_content: ticket_body,
+        });
+    }
 
     MeetingInsights {
         title: clean_title,
@@ -3122,11 +3276,7 @@ pub fn build_local_extractive_insights(
         executive_summary,
         key_decisions: decisions,
         action_items,
-        follow_up_suggestions: vec![FollowUpSuggestion {
-            kind: SuggestionType::EmailDraft,
-            title: "On-device follow-up draft".to_string(),
-            suggested_content: follow_up_body,
-        }],
+        follow_up_suggestions,
         open_questions,
     }
 }
@@ -4915,5 +5065,42 @@ mod tests {
             .launch_url
             .unwrap()
             .starts_with("https://linear.new"));
+    }
+
+    #[test]
+    fn v10_clean_human_summary_and_contextual_email_draft_without_debug_jargon() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v10_clean_summary.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+
+        let meeting = repo
+            .create_meeting("mtg-v10-clean", None, 1_700_000_000)
+            .unwrap();
+        let segs = vec![TranscriptSegment {
+            id: 1,
+            meeting_id: meeting.id.clone(),
+            speaker: crate::domain::Speaker::Me,
+            start_ms: 0,
+            end_ms: 4000,
+            text: "Hay que enviar un email a Marta con la propuesta final antes del viernes"
+                .to_string(),
+        }];
+
+        let insights = build_local_extractive_insights(&meeting, &segs, UiLanguage::Es);
+        assert_eq!(insights.language, MeetingLanguage::Es);
+        assert!(!insights.title.contains("Helpy Local Recording Summary"));
+        assert!(!insights.executive_summary.contains("Captured"));
+        assert!(!insights.executive_summary.contains("Others"));
+        assert!(!insights.executive_summary.contains("Me:"));
+        assert!(insights
+            .executive_summary
+            .contains("Hay que enviar un email a Marta"));
+
+        let draft = &insights.follow_up_suggestions[0];
+        assert!(draft.suggested_content.contains("Asunto:"));
+        assert!(!draft.suggested_content.contains("Summary for"));
+        assert!(!draft.suggested_content.contains("[high]"));
+        assert!(!draft.suggested_content.contains("Captured"));
     }
 }

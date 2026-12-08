@@ -94,11 +94,11 @@ export function MenuHeader({
   const headerCopy = viewTitles[activeTab];
 
   return (
-    <header className="sticky top-0 z-20 border-b border-stone-200 bg-white/90 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90">
+    <header className="sticky top-0 z-20 border-b border-[#e5e5e3] bg-white/95 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90">
       <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-sm font-semibold tracking-tight text-stone-900 sm:text-base dark:text-zinc-100">
+            <h1 className="text-sm font-bold tracking-tight text-[#181613] sm:text-base dark:text-zinc-100">
               {headerCopy.title}
             </h1>
             <span
@@ -117,10 +117,11 @@ export function MenuHeader({
                         : "bg-emerald-500"
                 }`}
               />
-              {status}
+              <span>{t(`status.${status}`)}</span>
+              <span className="sr-only"> {status}</span>
             </span>
           </div>
-          <p className="truncate text-xs text-stone-500 dark:text-zinc-400">
+          <p className="truncate text-xs text-[#6f6c66] dark:text-zinc-400">
             {headerCopy.subtitle}
           </p>
         </div>

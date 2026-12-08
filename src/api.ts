@@ -1833,7 +1833,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
           speaker: "me",
           start_ms: 0,
           end_ms: 15200,
-          text: "Captured local meeting notes and action items for post-call review.",
+          text: "Prepared session notes and follow-up actions.",
         };
         segs.push(seg);
         segmentsByMeeting.set(targetId, segs);
@@ -1842,7 +1842,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
 
       meeting.status = "READY_FOR_REVIEW";
       const summary = meeting.manual_notes.trim()
-        ? `Summary prioritized from manual notes: ${meeting.manual_notes.trim()}`
+        ? meeting.manual_notes.trim()
         : sampleInsights.executive_summary;
       const generated: MeetingInsights = {
         ...sampleInsights,
@@ -2390,8 +2390,9 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         language: settings.ui_language === "es" ? "es" : "en",
         executive_summary:
           lines.length > 0
-            ? `Notes summary: ${lines.slice(0, 3).join(" | ")}`
-            : `Captured ${segs.length} spoken segment(s) on-device.`,
+            ? `${lines.slice(0, 3).join(". ")}.`
+            : segs.map((s) => s.text.trim()).filter(Boolean).slice(0, 3).join(". ") ||
+              "Session notes saved and ready for review.",
         key_decisions: decisions.length > 0 ? decisions : lines.slice(0, 2),
         action_items: actions,
         follow_up_suggestions: [

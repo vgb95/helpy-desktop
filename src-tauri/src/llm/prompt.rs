@@ -54,7 +54,14 @@ STRICT SCHEMA REQUIREMENTS:
 - Top-level fields ONLY: `title` (non-empty string), `language` (\"es\" | \"en\" | \"auto\"), `executive_summary` (non-empty string), `key_decisions` (array of strings), `action_items` (array of objects), `follow_up_suggestions` (array of objects), `open_questions` (array of strings).
 - Each item in `action_items`: `task` (non-empty string), `owner` (\"me\" | \"other\" | \"unassigned\"), `due_hint` (string or null), `priority` (\"high\" | \"medium\" | \"low\").
 - Each item in `follow_up_suggestions`: `type` (\"email_draft\" | \"chat_message\" | \"question_unresolved\" | \"risk_alert\"), `title` (non-empty string), `suggested_content` (non-empty string).
-- Unknown or extra fields are strictly forbidden.";
+- Unknown or extra fields are strictly forbidden.
+
+USER-FACING CLARITY & PURITY RULES (CRITICAL):
+- Match the language spoken in the conversation/notes (Spanish if Spanish, English if English).
+- Write for non-technical business users: NEVER include transcript segment counts, speaker tallies like \"5 Me / 0 Others\", timestamps, model names, or status codes in `title`, `executive_summary`, `key_decisions`, or `follow_up_suggestions`.
+- Keep `executive_summary` clear, direct, and executive-ready prose.
+- When the conversation mentions sending an email, produce a `follow_up_suggestions` item (`email_draft`) whose `suggested_content` is a pure, ready-to-send email (`Subject: ...` / `Asunto: ...` + greeting + clean body + sign-off) with zero raw debug prefixes or metadata.
+- When the conversation mentions messaging (WhatsApp/Telegram/Teams/Slack) or tickets (Linear/Jira), generate matching clean, ready-to-send drafts.";
 
     let formatted_notes = if manual_notes.trim().is_empty() {
         "(none provided)".to_string()

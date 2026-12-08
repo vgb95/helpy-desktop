@@ -16,11 +16,11 @@ body {
 }
 
 html:not(.dark) body {
-  background-color: #fafaf9;
-  color: #1c1917;
+  background-color: #faf9f6;
+  color: #181613;
 }
 
-/* Subtle commercial SaaS & Helpy Companion workspace ambiance */
+/* Subtle Anarlog warm stone & Helpy blue workspace ambiance */
 .helpy-workspace-glow {
   background-image:
     radial-gradient(circle at 12% 0%, rgba(10, 102, 255, 0.14), transparent 42%),
@@ -29,8 +29,8 @@ html:not(.dark) body {
 
 html:not(.dark) .helpy-workspace-glow {
   background-image:
-    radial-gradient(circle at 12% 0%, rgba(10, 102, 255, 0.09), transparent 42%),
-    radial-gradient(circle at 88% 8%, rgba(16, 185, 129, 0.06), transparent 36%);
+    radial-gradient(circle at 12% 0%, rgba(10, 102, 255, 0.055), transparent 42%),
+    radial-gradient(circle at 88% 8%, rgba(24, 22, 19, 0.03), transparent 36%);
 }
 
 /* Sleek desktop scrollbars */

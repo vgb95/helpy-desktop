@@ -121,17 +121,18 @@ export function Sidebar({
   return (
     <aside
       aria-label={t("sidebar.navAriaLabel")}
-      className={`flex w-full shrink-0 flex-col justify-between border-b border-stone-200 bg-white/95 p-4 backdrop-blur md:sticky md:top-0 md:h-screen md:w-60 md:border-r md:border-b-0 dark:border-zinc-800 dark:bg-zinc-950/95 ${
+      className={`flex w-full shrink-0 flex-col justify-between border-b border-[#e5e5e3] bg-white/95 p-4 backdrop-blur md:sticky md:top-0 md:h-screen md:w-64 md:border-r md:border-b-0 dark:border-zinc-800 dark:bg-zinc-950/95 ${
         isHighlighted ? "helpy-tour-spotlight" : ""
       }`}
     >
       <div className="space-y-5">
         {/* Brand Header */}
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-3">
             <HelpyMascot
-              mood={isRecording ? "listening" : isProcessing ? "thinking" : "idle"}
-              size="sm"
+              mood={isRecording ? "listening" : isProcessing ? "thinking" : "waving"}
+              size="md"
+              showGlow
             />
             <div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -187,7 +188,7 @@ export function Sidebar({
               type="button"
               disabled={isBusy || isProcessing || isSimulating}
               onClick={() => onStartMeeting(null)}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3.5 py-2.5 text-xs font-semibold text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500 disabled:opacity-50"
+              className="flex w-full items-center justify-center gap-2 rounded-full bg-[#181613] px-3.5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-stone-800 disabled:opacity-50 dark:bg-indigo-600 dark:hover:bg-indigo-500"
             >
               <Mic className="h-3.5 w-3.5" aria-hidden="true" />
               {t("sidebar.startMeeting")}
@@ -231,14 +232,14 @@ export function Sidebar({
                 onClick={() => onSelectTab(item.id)}
                 className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition ${
                   active
-                    ? "bg-indigo-600/12 text-indigo-700 ring-1 ring-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-200"
-                    : "text-stone-600 hover:bg-stone-100 hover:text-stone-900 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-zinc-100"
+                    ? "bg-[#181613] text-white shadow-xs dark:bg-indigo-500/15 dark:text-indigo-200 dark:ring-1 dark:ring-indigo-500/30"
+                    : "text-[#57544f] hover:bg-[#f2f1ed] hover:text-[#181613] dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-zinc-100"
                 }`}
               >
                 <span className="inline-flex items-center gap-2.5">
                   <Icon
                     className={`h-4 w-4 ${
-                      active ? "text-indigo-500 dark:text-indigo-400" : ""
+                      active ? "text-white dark:text-indigo-400" : ""
                     }`}
                     aria-hidden="true"
                   />
