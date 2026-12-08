@@ -32,6 +32,7 @@ interface SidebarProps {
   isBusy: boolean;
   executionMode: ExecutionMode;
   openActionItemsCount: number;
+  isHighlighted?: boolean;
   onStartMeeting: (title?: string | null) => void;
   onStopMeeting: () => void;
   onSimulateMeeting: () => void;
@@ -70,6 +71,7 @@ export function Sidebar({
   isBusy,
   executionMode,
   openActionItemsCount,
+  isHighlighted = false,
   onStartMeeting,
   onStopMeeting,
   onSimulateMeeting,
@@ -116,7 +118,9 @@ export function Sidebar({
   return (
     <aside
       aria-label={t("sidebar.navAriaLabel")}
-      className="flex w-full shrink-0 flex-col justify-between border-b border-stone-200 bg-white/95 p-4 backdrop-blur md:sticky md:top-0 md:h-screen md:w-60 md:border-r md:border-b-0 dark:border-zinc-800 dark:bg-zinc-950/95"
+      className={`flex w-full shrink-0 flex-col justify-between border-b border-stone-200 bg-white/95 p-4 backdrop-blur md:sticky md:top-0 md:h-screen md:w-60 md:border-r md:border-b-0 dark:border-zinc-800 dark:bg-zinc-950/95 ${
+        isHighlighted ? "helpy-tour-spotlight" : ""
+      }`}
     >
       <div className="space-y-5">
         {/* Brand Header */}

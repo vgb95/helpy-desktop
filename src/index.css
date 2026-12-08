@@ -151,3 +151,11 @@ html:not(.dark) .helpy-workspace-glow {
 .helpy-animate-pop {
   animation: helpy-pop-in 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
+
+.helpy-tour-spotlight {
+  position: relative;
+  z-index: 35;
+  box-shadow: 0 0 0 3px rgba(10, 102, 255, 0.65), 0 0 28px rgba(10, 102, 255, 0.28);
+  border-radius: 1rem;
+  transition: box-shadow 0.25s ease;
+}

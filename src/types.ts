@@ -154,6 +154,20 @@ export interface LocalRuntimeStatus {
   bundle_ready: boolean;
   runtime_mode: string;
   status_message: string;
+  llm_engine_ready?: boolean;
+  llm_model_ready?: boolean;
+  llm_server_running?: boolean;
+  llm_model_file?: string | null;
+  llm_model_size_mb?: number;
+  llm_endpoint?: string;
+}
+
+export interface RuntimeProgressEvent {
+  stage: string;
+  percent: number;
+  downloaded_mb?: number | null;
+  total_mb?: number | null;
+  detail?: string | null;
 }
 
 export interface SyncReceipt {

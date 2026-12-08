@@ -45,6 +45,10 @@ use crate::llm::{
     DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, GEMMA3_4B_MODEL,
     OPENROUTER_FREE_MODEL,
 };
+use crate::runtime::llama_server::{
+    download_file_resumable, ensure_llama_server_binary, resolve_gguf_model_path,
+    resolve_llama_server_binary, spec_for_pack_id, ManagedLlamaServer, MANAGED_LLAMA_BASE_URL,
+};
 use crate::runtime::{LocalRuntimeManager, LocalRuntimeStatus};
 use crate::secrets::{redact_known_secrets, SecretStore};
 use crate::simulator::{
@@ -301,11 +305,17 @@ pub struct DispatchUpdatedEvent {
     pub receipt: Option<DispatchReceipt>,
 }
 
-/// Progress event emitted on `runtime:progress` while staging local runtime packs.
+/// Progress event emitted on `runtime:progress` while staging local runtime packs and models.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeProgressEvent {
     pub stage: String,
     pub percent: u8,
+    #[serde(default)]
+    pub downloaded_mb: Option<u64>,
+    #[serde(default)]
+    pub total_mb: Option<u64>,
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 /// Receipt returned after syncing Tier 1 privacy-safe telemetry to the workspace web API.
@@ -364,6 +374,8 @@ pub struct AppState {
     pub app_handle: AppHandle,
     pub call_detector: Arc<Mutex<CallDetector>>,
     pub calendar_provider: Arc<dyn CalendarProvider>,
+    pub managed_llm: Arc<ManagedLlamaServer>,
+    pub resource_dir: Option<PathBuf>,
 }
 
 impl AppState {
@@ -382,7 +394,14 @@ impl AppState {
             app_handle,
             call_detector: Arc::new(Mutex::new(CallDetector::new())),
             calendar_provider: Arc::new(MacOsEventKitProvider::new()),
+            managed_llm: Arc::new(ManagedLlamaServer::new()),
+            resource_dir: None,
         }
+    }
+
+    pub fn with_resource_dir(mut self, resource_dir: Option<PathBuf>) -> Self {
+        self.resource_dir = resource_dir;
+        self
     }
 
     /// Clones a `MeetingRepository` handle without holding the outer `Mutex<Database>` lock.
@@ -456,9 +475,12 @@ pub async fn start_meeting(
     let repo = state.repo()?;
     let secrets = Arc::clone(&state.secrets);
     let active_arc = Arc::clone(&state.active_recording);
+    let managed_llm = Arc::clone(&state.managed_llm);
     let app_handle = state.app_handle.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
+        // Ensure 0 MB LLM RAM during active call capture.
+        managed_llm.stop();
         start_meeting_sync(
             &repo,
             &secrets,
@@ -482,10 +504,20 @@ pub async fn stop_meeting(
     let repo = state.repo()?;
     let secrets = Arc::clone(&state.secrets);
     let active_arc = Arc::clone(&state.active_recording);
+    let managed_llm = Arc::clone(&state.managed_llm);
+    let db_path = state.db_path.clone();
+    let resource_dir = state.resource_dir.clone();
     let app_handle = state.app_handle.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        stop_meeting_sync(&repo, &secrets, &active_arc, Some(&app_handle), meeting_id)
+        stop_meeting_sync_with_runtime(
+            &repo,
+            &secrets,
+            &active_arc,
+            Some(&app_handle),
+            meeting_id,
+            Some((&managed_llm, &db_path, resource_dir.as_deref())),
+        )
     })
     .await
     .map_err(|e| HelpyError::Inference(format!("stop_meeting worker failed: {e}")))?
@@ -499,10 +531,19 @@ pub async fn retry_meeting(
 ) -> HelpyResult<MeetingDetail> {
     let repo = state.repo()?;
     let secrets = Arc::clone(&state.secrets);
+    let managed_llm = Arc::clone(&state.managed_llm);
+    let db_path = state.db_path.clone();
+    let resource_dir = state.resource_dir.clone();
     let app_handle = state.app_handle.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        retry_meeting_sync(&repo, &secrets, Some(&app_handle), &meeting_id)
+        retry_meeting_sync_with_runtime(
+            &repo,
+            &secrets,
+            Some(&app_handle),
+            &meeting_id,
+            Some((&managed_llm, &db_path, resource_dir.as_deref())),
+        )
     })
     .await
     .map_err(|e| HelpyError::Inference(format!("retry_meeting worker failed: {e}")))?
@@ -676,9 +717,23 @@ pub fn get_model_presets() -> Vec<ModelPreset> {
 pub async fn test_llm_connection(state: State<'_, AppState>) -> HelpyResult<String> {
     let repo = state.repo()?;
     let secrets = Arc::clone(&state.secrets);
-    tauri::async_runtime::spawn_blocking(move || test_llm_connection_with_repo(&repo, &secrets))
-        .await
-        .map_err(|e| HelpyError::Llm(format!("test_llm_connection worker failed: {e}")))?
+    let managed_llm = Arc::clone(&state.managed_llm);
+    let db_path = state.db_path.clone();
+    let resource_dir = state.resource_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(cfg) = resolve_and_start_managed_local_llm(
+            &repo,
+            &db_path,
+            resource_dir.as_deref(),
+            &managed_llm,
+        ) {
+            let client = OpenAiCompatibleLlmClient::new(cfg, Arc::clone(&secrets));
+            return client.test_connection();
+        }
+        test_llm_connection_with_repo(&repo, &secrets)
+    })
+    .await
+    .map_err(|e| HelpyError::Llm(format!("test_llm_connection worker failed: {e}")))?
 }
 
 /// Queries upcoming native calendar events via macOS EventKit (or non-macOS fallback).
@@ -835,10 +890,12 @@ pub async fn get_local_runtime_status(
 ) -> HelpyResult<LocalRuntimeStatus> {
     let repo = state.repo()?;
     let db_path = state.db_path.clone();
-    get_local_runtime_status_sync(&repo, &db_path)
+    let resource_dir = state.resource_dir.clone();
+    let managed_llm = Arc::clone(&state.managed_llm);
+    get_local_runtime_status_with_runtime(&repo, &db_path, resource_dir.as_deref(), &managed_llm)
 }
 
-/// Provisions and SHA-256-verifies the selected (or hardware-recommended) local runtime pack.
+/// Provisions, downloads if missing, starts, and verifies the local runtime pack + `llama-server` GGUF LLM.
 #[tauri::command]
 pub async fn provision_local_runtime(
     state: State<'_, AppState>,
@@ -846,9 +903,18 @@ pub async fn provision_local_runtime(
 ) -> HelpyResult<LocalRuntimeStatus> {
     let repo = state.repo()?;
     let db_path = state.db_path.clone();
+    let resource_dir = state.resource_dir.clone();
+    let managed_llm = Arc::clone(&state.managed_llm);
     let app_handle = state.app_handle.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        provision_local_runtime_sync(&repo, &db_path, Some(&app_handle), pack_id.as_deref())
+        install_real_local_bundle_sync(
+            &repo,
+            &db_path,
+            resource_dir.as_deref(),
+            &managed_llm,
+            Some(&app_handle),
+            pack_id.as_deref(),
+        )
     })
     .await
     .map_err(|e| HelpyError::Inference(format!("provision_local_runtime worker failed: {e}")))?
@@ -891,9 +957,19 @@ pub async fn ask_helpy_companion(
 ) -> HelpyResult<CompanionReply> {
     let repo = state.repo()?;
     let db_path = state.db_path.clone();
+    let resource_dir = state.resource_dir.clone();
+    let managed_llm = Arc::clone(&state.managed_llm);
     let secrets = Arc::clone(&state.secrets);
     tauri::async_runtime::spawn_blocking(move || {
-        ask_helpy_companion_core(&repo, &db_path, &secrets, &question, meeting_id.as_deref())
+        ask_helpy_companion_with_runtime(
+            &repo,
+            &db_path,
+            resource_dir.as_deref(),
+            Some(&managed_llm),
+            &secrets,
+            &question,
+            meeting_id.as_deref(),
+        )
     })
     .await
     .map_err(|e| HelpyError::Llm(format!("ask_helpy_companion worker failed: {e}")))?
@@ -905,6 +981,7 @@ pub fn trigger_start_from_tray(app_handle: &AppHandle) -> HelpyResult<MeetingDet
     let repo = state.repo()?;
     let secrets = Arc::clone(&state.secrets);
     let active_arc = Arc::clone(&state.active_recording);
+    state.managed_llm.stop();
     start_meeting_sync(&repo, &secrets, &active_arc, Some(app_handle), None, false)
 }
 
@@ -914,7 +991,14 @@ pub fn trigger_stop_from_tray(app_handle: &AppHandle) -> HelpyResult<MeetingDeta
     let repo = state.repo()?;
     let secrets = Arc::clone(&state.secrets);
     let active_arc = Arc::clone(&state.active_recording);
-    stop_meeting_sync(&repo, &secrets, &active_arc, Some(app_handle), None)
+    stop_meeting_sync_with_runtime(
+        &repo,
+        &secrets,
+        &active_arc,
+        Some(app_handle),
+        None,
+        Some((&state.managed_llm, &state.db_path, state.resource_dir.as_deref())),
+    )
 }
 
 pub fn load_settings_from_repo(repo: &MeetingRepository) -> HelpyResult<AppSettings> {
@@ -1259,6 +1343,17 @@ pub fn stop_meeting_sync(
     app_handle: Option<&AppHandle>,
     meeting_id: Option<String>,
 ) -> HelpyResult<MeetingDetail> {
+    stop_meeting_sync_with_runtime(repo, secrets, active_recording, app_handle, meeting_id, None)
+}
+
+pub fn stop_meeting_sync_with_runtime(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
+    app_handle: Option<&AppHandle>,
+    meeting_id: Option<String>,
+    managed_llm_ctx: Option<(&Arc<ManagedLlamaServer>, &Path, Option<&Path>)>,
+) -> HelpyResult<MeetingDetail> {
     let handle_opt = {
         let mut guard = active_recording
             .lock()
@@ -1322,12 +1417,13 @@ pub fn stop_meeting_sync(
     let finalized_meeting = repo.get_meeting(&target_id)?;
     emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &finalized_meeting);
 
-    run_post_stop_insights_and_auto_dispatch(
+    run_post_stop_insights_and_auto_dispatch_with_runtime(
         repo,
         secrets,
         app_handle,
         &target_id,
         stt_still_loaded,
+        managed_llm_ctx,
     )?;
 
     load_meeting_detail(repo, &target_id)
@@ -1339,6 +1435,16 @@ pub fn retry_meeting_sync(
     app_handle: Option<&AppHandle>,
     meeting_id: &str,
 ) -> HelpyResult<MeetingDetail> {
+    retry_meeting_sync_with_runtime(repo, secrets, app_handle, meeting_id, None)
+}
+
+pub fn retry_meeting_sync_with_runtime(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    app_handle: Option<&AppHandle>,
+    meeting_id: &str,
+    managed_llm_ctx: Option<(&Arc<ManagedLlamaServer>, &Path, Option<&Path>)>,
+) -> HelpyResult<MeetingDetail> {
     let restored = repo.retry_meeting(meeting_id)?;
     emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &restored);
 
@@ -1347,10 +1453,24 @@ pub fn retry_meeting_sync(
             repo.transition_meeting_status(meeting_id, MeetingStatus::FinalizingTranscript)?;
             let finalizing = repo.get_meeting(meeting_id)?;
             emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &finalizing);
-            run_post_stop_insights_and_auto_dispatch(repo, secrets, app_handle, meeting_id, false)?;
+            run_post_stop_insights_and_auto_dispatch_with_runtime(
+                repo,
+                secrets,
+                app_handle,
+                meeting_id,
+                false,
+                managed_llm_ctx,
+            )?;
         }
         MeetingStatus::FinalizingTranscript | MeetingStatus::GeneratingInsights => {
-            run_post_stop_insights_and_auto_dispatch(repo, secrets, app_handle, meeting_id, false)?;
+            run_post_stop_insights_and_auto_dispatch_with_runtime(
+                repo,
+                secrets,
+                app_handle,
+                meeting_id,
+                false,
+                managed_llm_ctx,
+            )?;
         }
         MeetingStatus::Dispatching => {
             let settings = load_settings_from_repo(repo)?;
@@ -1364,6 +1484,7 @@ pub fn retry_meeting_sync(
     load_meeting_detail(repo, meeting_id)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn run_post_stop_insights_and_auto_dispatch(
     repo: &MeetingRepository,
     secrets: &Arc<dyn SecretStore>,
@@ -1371,8 +1492,30 @@ fn run_post_stop_insights_and_auto_dispatch(
     meeting_id: &str,
     stt_is_loaded: bool,
 ) -> HelpyResult<()> {
+    run_post_stop_insights_and_auto_dispatch_with_runtime(
+        repo,
+        secrets,
+        app_handle,
+        meeting_id,
+        stt_is_loaded,
+        None,
+    )
+}
+
+fn run_post_stop_insights_and_auto_dispatch_with_runtime(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    app_handle: Option<&AppHandle>,
+    meeting_id: &str,
+    stt_is_loaded: bool,
+    managed_llm_ctx: Option<(&Arc<ManagedLlamaServer>, &Path, Option<&Path>)>,
+) -> HelpyResult<()> {
     let settings = load_settings_from_repo(repo)?;
-    let llm_config = build_llm_config(&settings);
+    let llm_config = managed_llm_ctx
+        .and_then(|(managed, db_path, res_dir)| {
+            resolve_and_start_managed_local_llm(repo, db_path, res_dir, managed)
+        })
+        .unwrap_or_else(|| build_llm_config(&settings));
 
     if repo.get_meeting(meeting_id)?.status == MeetingStatus::FinalizingTranscript {
         repo.transition_meeting_status(meeting_id, MeetingStatus::GeneratingInsights)?;
@@ -1837,6 +1980,62 @@ pub fn get_local_runtime_status_sync(
     ))
 }
 
+pub fn get_local_runtime_status_with_runtime(
+    repo: &MeetingRepository,
+    db_path: &Path,
+    resource_dir: Option<&Path>,
+    managed_llm: &Arc<ManagedLlamaServer>,
+) -> HelpyResult<LocalRuntimeStatus> {
+    let settings = load_settings_from_repo(repo)?;
+    let base_dir = resolve_runtime_base_dir(db_path);
+    Ok(LocalRuntimeManager::status_with_runtime(
+        base_dir,
+        resource_dir,
+        Some(&settings.local_runtime_pack),
+        settings.low_impact_mode,
+        managed_llm.is_healthy(),
+    ))
+}
+
+fn resolve_and_start_managed_local_llm(
+    repo: &MeetingRepository,
+    db_path: &Path,
+    resource_dir: Option<&Path>,
+    managed_llm: &Arc<ManagedLlamaServer>,
+) -> Option<LlmConfig> {
+    let settings = load_settings_from_repo(repo).ok()?;
+    if settings.execution_mode != ExecutionMode::Local {
+        return None;
+    }
+    if settings.llm_backend != LlmBackendOption::LlamaServer
+        && is_llm_endpoint_reachable_fast(&settings.llm_base_url)
+    {
+        return None;
+    }
+    let base_dir = resolve_runtime_base_dir(db_path);
+    let (runtime_root, _) = LocalRuntimeManager::resolve_runtime_root(base_dir);
+    let status = LocalRuntimeManager::status_with_runtime(
+        base_dir,
+        resource_dir,
+        Some(&settings.local_runtime_pack),
+        settings.low_impact_mode,
+        false,
+    );
+    let bin = resolve_llama_server_binary(resource_dir, &runtime_root)?;
+    let (spec, model_path) = resolve_gguf_model_path(&runtime_root, &status.selected_pack.id)?;
+    let endpoint = managed_llm
+        .ensure_running(&bin, &model_path, status.policy.recommended_threads, &spec.model_alias)
+        .ok()?;
+    Some(LlmConfig {
+        backend: LlmBackend::LlamaServer,
+        base_url: endpoint,
+        model: spec.model_alias,
+        byok_secret_key: None,
+        max_retries: 2,
+        timeout_secs: 120,
+    })
+}
+
 pub fn provision_local_runtime_sync(
     repo: &MeetingRepository,
     db_path: &Path,
@@ -1862,10 +2061,164 @@ pub fn provision_local_runtime_sync(
                 &RuntimeProgressEvent {
                     stage: stage.to_string(),
                     percent,
+                    downloaded_mb: None,
+                    total_mb: None,
+                    detail: None,
                 },
             );
         },
     )
+}
+
+pub fn install_real_local_bundle_sync(
+    repo: &MeetingRepository,
+    db_path: &Path,
+    resource_dir: Option<&Path>,
+    managed_llm: &Arc<ManagedLlamaServer>,
+    app_handle: Option<&AppHandle>,
+    pack_id: Option<&str>,
+) -> HelpyResult<LocalRuntimeStatus> {
+    let mut settings = load_settings_from_repo(repo)?;
+    if let Some(explicit) = pack_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if explicit != settings.local_runtime_pack {
+            settings.local_runtime_pack = explicit.to_string();
+            settings = save_settings_to_repo(repo, &settings)?;
+        }
+    }
+    let base_dir = resolve_runtime_base_dir(db_path);
+    let initial = LocalRuntimeManager::provision_pack(
+        base_dir,
+        Some(&settings.local_runtime_pack),
+        settings.low_impact_mode,
+        |stage, percent| {
+            let scaled = (percent / 5).min(15);
+            emit_event(
+                app_handle,
+                EVENT_RUNTIME_PROGRESS,
+                &RuntimeProgressEvent {
+                    stage: stage.to_string(),
+                    percent: scaled,
+                    downloaded_mb: None,
+                    total_mb: None,
+                    detail: Some("Preparing local runtime manifest...".to_string()),
+                },
+            );
+        },
+    )?;
+
+    let (runtime_root, _) = LocalRuntimeManager::resolve_runtime_root(base_dir);
+    let llama_bin = ensure_llama_server_binary(
+        resource_dir,
+        &runtime_root,
+        |stage, pct, dl_mb, total_mb, detail| {
+            emit_event(
+                app_handle,
+                EVENT_RUNTIME_PROGRESS,
+                &RuntimeProgressEvent {
+                    stage: stage.to_string(),
+                    percent: pct,
+                    downloaded_mb: dl_mb,
+                    total_mb: total_mb,
+                    detail,
+                },
+            );
+        },
+    )?;
+
+    let spec = spec_for_pack_id(&initial.selected_pack.id);
+    let model_dest = runtime_root.join("models").join(&spec.filename);
+    let existing_model = resolve_gguf_model_path(&runtime_root, &initial.selected_pack.id);
+    let (resolved_spec, model_path) = if let Some((found_spec, found_path)) =
+        existing_model.filter(|(s, _)| s.pack_id == spec.pack_id)
+    {
+        (found_spec, found_path)
+    } else {
+        emit_event(
+            app_handle,
+            EVENT_RUNTIME_PROGRESS,
+            &RuntimeProgressEvent {
+                stage: "downloading_gguf_model".to_string(),
+                percent: 20,
+                downloaded_mb: Some(0),
+                total_mb: Some(spec.approx_size_mb),
+                detail: Some(format!(
+                    "Downloading {} (~{} MB)...",
+                    spec.filename, spec.approx_size_mb
+                )),
+            },
+        );
+        download_file_resumable(
+            &spec.download_url,
+            &model_dest,
+            "downloading_gguf_model",
+            spec.approx_size_mb,
+            |stage, pct, dl_mb, total_mb, detail| {
+                emit_event(
+                    app_handle,
+                    EVENT_RUNTIME_PROGRESS,
+                    &RuntimeProgressEvent {
+                        stage: stage.to_string(),
+                        percent: pct,
+                        downloaded_mb: dl_mb,
+                        total_mb: total_mb,
+                        detail,
+                    },
+                );
+            },
+        )?;
+        (spec, model_dest)
+    };
+
+    emit_event(
+        app_handle,
+        EVENT_RUNTIME_PROGRESS,
+        &RuntimeProgressEvent {
+            stage: "starting_local_llm".to_string(),
+            percent: 94,
+            downloaded_mb: Some(resolved_spec.approx_size_mb),
+            total_mb: Some(resolved_spec.approx_size_mb),
+            detail: Some(format!(
+                "Starting local Metal LLM server ({})...",
+                resolved_spec.model_alias
+            )),
+        },
+    );
+
+    managed_llm.ensure_running(
+        &llama_bin,
+        &model_path,
+        initial.policy.recommended_threads,
+        &resolved_spec.model_alias,
+    )?;
+
+    settings.execution_mode = ExecutionMode::Local;
+    settings.llm_backend = LlmBackendOption::LlamaServer;
+    settings.llm_base_url = MANAGED_LLAMA_BASE_URL.to_string();
+    settings.llm_model = resolved_spec.model_alias.clone();
+    if settings.stt_backend == SttBackendOption::WhisperCpp {
+        settings.stt_backend = SttBackendOption::BundledLocal;
+    }
+    let _ = save_settings_to_repo(repo, &settings)?;
+
+    emit_event(
+        app_handle,
+        EVENT_RUNTIME_PROGRESS,
+        &RuntimeProgressEvent {
+            stage: "ready".to_string(),
+            percent: 100,
+            downloaded_mb: Some(resolved_spec.approx_size_mb),
+            total_mb: Some(resolved_spec.approx_size_mb),
+            detail: Some("Local LLM ready & verified on Apple Metal.".to_string()),
+        },
+    );
+
+    Ok(LocalRuntimeManager::status_with_runtime(
+        base_dir,
+        resource_dir,
+        Some(&initial.selected_pack.id),
+        settings.low_impact_mode,
+        managed_llm.is_healthy(),
+    ))
 }
 
 pub fn sync_telemetry_to_webapp_sync(
@@ -2537,6 +2890,21 @@ pub fn ask_helpy_companion_core(
     question: &str,
     meeting_id: Option<&str>,
 ) -> HelpyResult<CompanionReply> {
+    ask_helpy_companion_with_runtime(repo, db_path, None, None, secrets, question, meeting_id)
+}
+
+/// Core implementation for the interactive `ask_helpy_companion` command.
+/// Grounded in SQLite FTS5 meetings, Manual Notes, action items, and hardware runtime status,
+/// using the bundled managed `llama-server` when available and falling back to offline synthesis.
+pub fn ask_helpy_companion_with_runtime(
+    repo: &MeetingRepository,
+    db_path: &Path,
+    resource_dir: Option<&Path>,
+    managed_llm: Option<&Arc<ManagedLlamaServer>>,
+    secrets: &Arc<dyn SecretStore>,
+    question: &str,
+    meeting_id: Option<&str>,
+) -> HelpyResult<CompanionReply> {
     let q = question.trim();
     if q.is_empty() {
         return Err(HelpyError::Validation(
@@ -2546,10 +2914,12 @@ pub fn ask_helpy_companion_core(
 
     let settings = load_settings_from_repo(repo)?;
     let all_meetings = repo.list_meetings().unwrap_or_default();
-    let runtime_status = LocalRuntimeManager::status(
+    let runtime_status = LocalRuntimeManager::status_with_runtime(
         resolve_runtime_base_dir(db_path),
+        resource_dir,
         Some(&settings.local_runtime_pack),
         settings.low_impact_mode,
+        managed_llm.map(|m| m.is_healthy()).unwrap_or(false),
     );
 
     let mut cited_meeting_ids: Vec<String> = Vec::new();
@@ -2701,17 +3071,23 @@ pub fn ask_helpy_companion_core(
         });
     }
 
-    // Attempt live LLM answer only when endpoint is locally reachable (or cloud mode has key).
+    // Attempt live LLM answer via managed local llama-server, Ollama, or configured Cloud key.
+    let managed_cfg = managed_llm.and_then(|managed| {
+        resolve_and_start_managed_local_llm(repo, db_path, resource_dir, managed)
+    });
     let cloud_key_ready = settings.execution_mode != ExecutionMode::Local
         && settings
             .byok_secret_key
             .as_deref()
             .and_then(|k| secrets.get_secret(k).ok().flatten())
             .is_some();
-    if is_llm_endpoint_reachable_fast(&settings.llm_base_url) || cloud_key_ready {
-        let mut llm_cfg = build_llm_config(&settings);
+    if managed_cfg.is_some()
+        || is_llm_endpoint_reachable_fast(&settings.llm_base_url)
+        || cloud_key_ready
+    {
+        let mut llm_cfg = managed_cfg.unwrap_or_else(|| build_llm_config(&settings));
         llm_cfg.max_retries = 0;
-        llm_cfg.timeout_secs = 8;
+        llm_cfg.timeout_secs = 20;
         let client = OpenAiCompatibleLlmClient::new(llm_cfg, Arc::clone(secrets));
         let lang_hint = if settings.ui_language == UiLanguage::Es {
             "Reply concisely in Spanish."
@@ -2730,7 +3106,7 @@ pub fn ask_helpy_companion_core(
                 content: format!("Workspace Context:\n{grounded_context}\n\nUser Question: {q}"),
             },
         ];
-        if let Ok(raw) = client.generate_raw(&messages, &serde_json::json!({})) {
+        if let Ok(raw) = client.generate_raw(&messages, &serde_json::Value::Null) {
             let safe = redact_known_secrets(raw.content.trim(), &secret_refs);
             if !safe.is_empty() {
                 return Ok(CompanionReply {
@@ -3676,5 +4052,54 @@ mod tests {
         assert!(reply.answer.contains("open action item"));
         assert!(!reply.answer.contains(secret_tok));
         assert!(!reply.suggested_actions.is_empty());
+    }
+
+    #[test]
+    fn v06_p1_gguf_catalog_maps_all_packs_and_status_reports_real_llm_readiness() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v06_runtime.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let managed = Arc::new(ManagedLlamaServer::new());
+
+        let compact = spec_for_pack_id("helpy-compact-local");
+        assert_eq!(compact.model_alias, "qwen2.5-1.5b-instruct");
+        assert!(compact.download_url.contains("Qwen2.5-1.5B-Instruct-GGUF"));
+
+        let pro = spec_for_pack_id("helpy-pro-local");
+        assert_eq!(pro.model_alias, "qwen2.5-3b-instruct");
+        assert!(pro.download_url.contains("Qwen2.5-3B-Instruct-GGUF"));
+
+        let ultra = spec_for_pack_id("helpy-ultra-local");
+        assert_eq!(ultra.model_alias, "qwen2.5-7b-instruct");
+        assert!(ultra.download_url.contains("Qwen2.5-7B-Instruct-GGUF"));
+
+        let status =
+            get_local_runtime_status_with_runtime(&repo, &db_path, None, &managed).unwrap();
+        assert_eq!(status.llm_endpoint, MANAGED_LLAMA_BASE_URL);
+        assert!(!status.llm_server_running);
+        assert!(!status.llm_model_ready);
+        assert!(status.llm_model_file.is_some());
+    }
+
+    #[test]
+    fn v06_p1_client_omits_json_schema_response_format_for_null_companion_chat() {
+        let cfg = LlmConfig::llama_server(MANAGED_LLAMA_BASE_URL, "qwen2.5-3b-instruct");
+        let client = OpenAiCompatibleLlmClient::without_secrets(cfg);
+        let msgs = vec![ChatMessage::user("Hello")];
+
+        let chat_body = client.build_request_body_with_format(&msgs, &serde_json::Value::Null, false);
+        assert!(chat_body.get("response_format").is_none());
+
+        let schema_body = client.build_request_body(&msgs, &crate::llm::insights_json_schema());
+        assert!(schema_body.get("response_format").is_some());
+    }
+
+    #[test]
+    fn v06_p1_managed_llama_server_stops_cleanly_when_idle() {
+        let managed = ManagedLlamaServer::new();
+        assert!(!managed.is_healthy());
+        managed.stop();
+        assert!(!managed.is_healthy());
     }
 }

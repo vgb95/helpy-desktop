@@ -1,3 +1,5 @@
+pub mod llama_server;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -7,6 +9,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{HelpyError, HelpyResult};
+use llama_server::{
+    resolve_gguf_model_path, resolve_llama_server_binary, spec_for_pack_id,
+    MANAGED_LLAMA_BASE_URL, PACK_ULTRA_ID,
+};
 
 pub const PACK_COMPACT_ID: &str = "helpy-compact-local";
 pub const PACK_PRO_ID: &str = "helpy-pro-local";
@@ -59,6 +65,18 @@ pub struct LocalRuntimeStatus {
     pub bundle_ready: bool,
     pub runtime_mode: String,
     pub status_message: String,
+    #[serde(default)]
+    pub llm_engine_ready: bool,
+    #[serde(default)]
+    pub llm_model_ready: bool,
+    #[serde(default)]
+    pub llm_server_running: bool,
+    #[serde(default)]
+    pub llm_model_file: Option<String>,
+    #[serde(default)]
+    pub llm_model_size_mb: u64,
+    #[serde(default)]
+    pub llm_endpoint: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,9 +99,9 @@ struct RuntimeManifest {
     manifest_sha256: String,
 }
 
-/// Returns the two curated local model packs shipped for zero-setup desktop operation.
+/// Returns the curated local model packs shipped for zero-setup desktop operation.
 pub fn curated_local_model_packs() -> Vec<LocalModelPack> {
-    vec![compact_local_pack(), pro_local_pack()]
+    vec![compact_local_pack(), pro_local_pack(), ultra_local_pack()]
 }
 
 fn compact_local_pack() -> LocalModelPack {
@@ -92,11 +110,11 @@ fn compact_local_pack() -> LocalModelPack {
         name: "Helpy Compact Local".to_string(),
         vad_component: "Silero VAD v5 ONNX".to_string(),
         stt_component: "Whisper Small Q5".to_string(),
-        llm_component: "Gemma 3 4B Q4".to_string(),
+        llm_component: "Qwen 2.5 1.5B Instruct Q4_K_M".to_string(),
         disk_mb: 2850,
         peak_ram_mb: 1450,
         recommended_min_ram_gb: 8,
-        description: "Low-footprint local stack for 8-11 GB machines: Silero VAD v5 ONNX, Whisper Small Q5, and Gemma 3 4B Q4.".to_string(),
+        description: "Fast 1.1 GB local LLM stack for 8+ GB laptops: Apple Speech / Whisper STT + Qwen 2.5 1.5B GGUF via Metal.".to_string(),
     }
 }
 
@@ -106,11 +124,25 @@ fn pro_local_pack() -> LocalModelPack {
         name: "Helpy Pro Local".to_string(),
         vad_component: "Silero VAD v5 ONNX".to_string(),
         stt_component: "Whisper Large v3 Turbo Q5".to_string(),
-        llm_component: "Qwen 2.5 7B Instruct Q4_K_M".to_string(),
+        llm_component: "Qwen 2.5 3B Instruct Q4_K_M".to_string(),
         disk_mb: 5400,
         peak_ram_mb: 1650,
         recommended_min_ram_gb: 12,
-        description: "High-accuracy local stack for 12+ GB machines: Silero VAD v5 ONNX, Whisper Large v3 Turbo Q5, and Qwen 2.5 7B Instruct Q4_K_M.".to_string(),
+        description: "Recommended 1.9 GB balanced local LLM stack for Apple Silicon: Apple Speech / Whisper + Qwen 2.5 3B GGUF.".to_string(),
+    }
+}
+
+fn ultra_local_pack() -> LocalModelPack {
+    LocalModelPack {
+        id: PACK_ULTRA_ID.to_string(),
+        name: "Helpy Ultra Local (7B)".to_string(),
+        vad_component: "Silero VAD v5 ONNX".to_string(),
+        stt_component: "Whisper Large v3 Turbo Q5".to_string(),
+        llm_component: "Qwen 2.5 7B Instruct Q4_K_M".to_string(),
+        disk_mb: 7200,
+        peak_ram_mb: 4800,
+        recommended_min_ram_gb: 16,
+        description: "Maximum-accuracy 4.7 GB local 7B model for 16+ GB Macs: deep meeting synthesis & bilingual Q&A via Metal.".to_string(),
     }
 }
 
@@ -241,6 +273,18 @@ impl LocalRuntimeManager {
         preferred_pack_id: Option<&str>,
         low_impact_mode: bool,
     ) -> LocalRuntimeStatus {
+        Self::status_with_runtime(base_dir, None, preferred_pack_id, low_impact_mode, false)
+    }
+
+    /// Inspects host hardware, manifest integrity, bundled `llama-server` binary, GGUF model on disk,
+    /// and live sidecar server status.
+    pub fn status_with_runtime(
+        base_dir: &Path,
+        resource_dir: Option<&Path>,
+        preferred_pack_id: Option<&str>,
+        low_impact_mode: bool,
+        server_running: bool,
+    ) -> LocalRuntimeStatus {
         let hw = detect_hardware_profile();
         let policy = compute_resource_guard(&hw, low_impact_mode);
         let selected_pack = select_pack_for_hardware(&hw, preferred_pack_id);
@@ -248,15 +292,44 @@ impl LocalRuntimeManager {
         let (runtime_root, from_bundled_env) = Self::resolve_runtime_root(base_dir);
 
         let pack_dir = runtime_root.join(&selected_pack.id);
-        let bundle_ready = verify_manifest_at(&pack_dir, &selected_pack.id).is_ok()
+        let manifest_ok = verify_manifest_at(&pack_dir, &selected_pack.id).is_ok()
             || verify_manifest_at(&runtime_root, &selected_pack.id).is_ok();
 
-        let (runtime_mode, status_message) = if bundle_ready && from_bundled_env {
+        let llm_engine_ready = resolve_llama_server_binary(resource_dir, &runtime_root).is_some();
+        let resolved_model = resolve_gguf_model_path(&runtime_root, &selected_pack.id);
+        let llm_model_ready = resolved_model.is_some();
+        let spec_default = spec_for_pack_id(&selected_pack.id);
+        let llm_model_file = resolved_model
+            .as_ref()
+            .map(|(spec, _)| spec.filename.clone())
+            .or_else(|| Some(spec_default.filename.clone()));
+        let llm_model_size_mb = resolved_model
+            .as_ref()
+            .map(|(spec, _)| spec.approx_size_mb)
+            .unwrap_or(spec_default.approx_size_mb);
+
+        let bundle_ready = manifest_ok;
+
+        let (runtime_mode, status_message) = if bundle_ready && llm_engine_ready && llm_model_ready {
             (
-                "bundled_native".to_string(),
+                if server_running {
+                    "local_llm_live".to_string()
+                } else if from_bundled_env {
+                    "bundled_native".to_string()
+                } else {
+                    "managed_provisioned".to_string()
+                },
                 format!(
-                    "Bundled local runtime '{}' verified (EU/ZDR local compliant, {} threads).",
-                    selected_pack.name, policy.recommended_threads
+                    "Local LLM '{}' ready on Apple Metal ({} threads, max {} MB RAM).",
+                    selected_pack.llm_component, policy.recommended_threads, policy.max_call_ram_mb
+                ),
+            )
+        } else if bundle_ready && llm_engine_ready {
+            (
+                "engine_ready_download_model".to_string(),
+                format!(
+                    "Embedded llama-server ready. Click Prepare Local Bundle to download {} (~{} MB) for full local AI.",
+                    spec_default.filename, spec_default.approx_size_mb
                 ),
             )
         } else if bundle_ready {
@@ -271,8 +344,8 @@ impl LocalRuntimeManager {
             (
                 "builtin_ready".to_string(),
                 format!(
-                    "Zero-setup pack '{}' selected for {} GB RAM; ready to stage locally with one click.",
-                    selected_pack.name, hw.total_ram_gb
+                    "Pack '{}' ({} ~{} MB) ready to install locally in one click.",
+                    selected_pack.name, spec_default.model_alias, spec_default.approx_size_mb
                 ),
             )
         };
@@ -286,6 +359,12 @@ impl LocalRuntimeManager {
             bundle_ready,
             runtime_mode,
             status_message,
+            llm_engine_ready,
+            llm_model_ready,
+            llm_server_running: server_running,
+            llm_model_file,
+            llm_model_size_mb,
+            llm_endpoint: MANAGED_LLAMA_BASE_URL.to_string(),
         }
     }
 
@@ -384,6 +463,11 @@ impl LocalRuntimeManager {
             "managed_provisioned".to_string()
         };
 
+        let spec_default = spec_for_pack_id(&selected_pack.id);
+        let llm_engine_ready = resolve_llama_server_binary(None, &runtime_root).is_some();
+        let resolved_model = resolve_gguf_model_path(&runtime_root, &selected_pack.id);
+        let llm_model_ready = resolved_model.is_some();
+
         Ok(LocalRuntimeStatus {
             hardware: hw,
             policy: policy.clone(),
@@ -396,6 +480,18 @@ impl LocalRuntimeManager {
                 "Local runtime '{}' provisioned and SHA-256 verified ({} threads, max {} MB RAM).",
                 selected_pack.name, policy.recommended_threads, policy.max_call_ram_mb
             ),
+            llm_engine_ready,
+            llm_model_ready,
+            llm_server_running: false,
+            llm_model_file: resolved_model
+                .as_ref()
+                .map(|(spec, _)| spec.filename.clone())
+                .or_else(|| Some(spec_default.filename)),
+            llm_model_size_mb: resolved_model
+                .as_ref()
+                .map(|(spec, _)| spec.approx_size_mb)
+                .unwrap_or(spec_default.approx_size_mb),
+            llm_endpoint: MANAGED_LLAMA_BASE_URL.to_string(),
         })
     }
 }

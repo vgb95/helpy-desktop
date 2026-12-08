@@ -26,6 +26,7 @@ import type {
   MeetingSearchResult,
   ModelPreset,
   PreMeetingBrief,
+  RuntimeProgressEvent,
   ShareLinkReceipt,
   SignInRequest,
   SimulationScenario,
@@ -95,6 +96,7 @@ export interface HelpyClient {
   onTrayStartMeeting(cb: () => void): Promise<() => void>;
   onTrayStopMeeting(cb: () => void): Promise<() => void>;
   onCallDetected(cb: (evt: DetectedCallEvent) => void): Promise<() => void>;
+  onRuntimeProgress(cb: (evt: RuntimeProgressEvent) => void): Promise<() => void>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -331,6 +333,13 @@ class TauriHelpyClient implements HelpyClient {
 
   async onCallDetected(cb: (evt: DetectedCallEvent) => void): Promise<() => void> {
     const unlisten: UnlistenFn = await listen<DetectedCallEvent>("call:detected", (e) =>
+      cb(e.payload)
+    );
+    return unlisten;
+  }
+
+  async onRuntimeProgress(cb: (evt: RuntimeProgressEvent) => void): Promise<() => void> {
+    const unlisten: UnlistenFn = await listen<RuntimeProgressEvent>("runtime:progress", (e) =>
       cb(e.payload)
     );
     return unlisten;
@@ -780,6 +789,18 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       description:
         "High-accuracy local stack for 12+ GB machines: Silero VAD v5 ONNX, Whisper Large v3 Turbo Q5, and Qwen 2.5 7B Instruct Q4_K_M.",
     },
+    {
+      id: "helpy-ultra-local",
+      name: "Helpy Ultra Local (7B)",
+      vad_component: "Silero VAD v5 ONNX",
+      stt_component: "Whisper Large v3 Turbo Q5",
+      llm_component: "Qwen 2.5 7B Instruct Q4_K_M",
+      disk_mb: 7200,
+      peak_ram_mb: 4800,
+      recommended_min_ram_gb: 16,
+      description:
+        "Maximum-accuracy 4.7 GB local 7B model for 16+ GB Macs: deep meeting synthesis & bilingual Q&A via Metal.",
+    },
   ];
   const hardwareProfile: HardwareProfile = {
     os: "macos",
@@ -811,10 +832,26 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       available_packs: localModelPacks.map((p) => ({ ...p })),
       runtime_dir: "~/Library/Application Support/ai.helpy.desktop/runtime",
       bundle_ready: bundleReady,
-      runtime_mode: bundleReady ? "managed_provisioned" : "builtin_ready",
+      runtime_mode: bundleReady ? "local_llm_live" : "builtin_ready",
       status_message: bundleReady
-        ? `Local runtime '${selectedPack.name}' provisioned and SHA-256 verified (${recommendedThreads} threads, max ${policy.max_call_ram_mb} MB RAM).`
+        ? `Local LLM '${selectedPack.llm_component}' verified & ready on Apple Metal (${recommendedThreads} threads, max ${policy.max_call_ram_mb} MB RAM).`
         : `Zero-setup pack '${selectedPack.name}' selected for ${hardwareProfile.total_ram_gb} GB RAM; ready to stage locally with one click.`,
+      llm_engine_ready: true,
+      llm_model_ready: bundleReady,
+      llm_server_running: bundleReady,
+      llm_model_file:
+        selectedPack.id === "helpy-compact-local"
+          ? "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+          : selectedPack.id === "helpy-ultra-local"
+            ? "Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+            : "qwen2.5-3b-instruct-q4_k_m.gguf",
+      llm_model_size_mb:
+        selectedPack.id === "helpy-compact-local"
+          ? 1120
+          : selectedPack.id === "helpy-ultra-local"
+            ? 4680
+            : 1930,
+      llm_endpoint: "http://127.0.0.1:11435/v1",
     };
   };
 
@@ -916,6 +953,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
   const segmentListeners = new Set<(s: TranscriptSegment) => void>();
   const dispatchListeners = new Set<(e: DispatchUpdatedEvent) => void>();
   const callDetectedListeners = new Set<(e: DetectedCallEvent) => void>();
+  const runtimeProgressListeners = new Set<(evt: RuntimeProgressEvent) => void>();
 
   const getDetail = (id: string): MeetingDetail => {
     const meeting = meetings.find((m) => m.id === id);
@@ -1992,11 +2030,31 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
 
     async provisionLocalRuntime(packId?: string | null): Promise<LocalRuntimeStatus> {
       const normalizedPack = packId?.trim() || settings.local_runtime_pack || "auto";
+      const emitProgress = (evt: RuntimeProgressEvent) => {
+        runtimeProgressListeners.forEach((cb) => cb(evt));
+      };
+      emitProgress({
+        stage: "downloading_gguf_model",
+        percent: 45,
+        downloaded_mb: 870,
+        total_mb: 1930,
+        detail: "Downloading local GGUF LLM (870 / 1930 MB)",
+      });
       settings = {
         ...settings,
         local_runtime_pack: normalizedPack,
+        execution_mode: "local",
+        llm_backend: "llama_server",
+        llm_base_url: "http://127.0.0.1:11435/v1",
       };
       bundleReady = true;
+      emitProgress({
+        stage: "ready",
+        percent: 100,
+        downloaded_mb: 1930,
+        total_mb: 1930,
+        detail: "Local LLM ready & verified on Apple Metal.",
+      });
       return buildLocalRuntimeStatus(normalizedPack);
     },
 
@@ -2168,6 +2226,11 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
     async onCallDetected(cb) {
       callDetectedListeners.add(cb);
       return () => callDetectedListeners.delete(cb);
+    },
+
+    async onRuntimeProgress(cb) {
+      runtimeProgressListeners.add(cb);
+      return () => runtimeProgressListeners.delete(cb);
     },
   };
 }

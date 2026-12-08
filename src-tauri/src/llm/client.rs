@@ -336,7 +336,12 @@ impl LlmProvider for OpenAiCompatibleLlmClient {
         }
 
         let endpoint_url = self.resolve_endpoint_url()?;
-        let payload_with_format = self.build_request_body_with_format(messages, schema, true);
+        let use_structured_schema = !schema.is_null()
+            && schema
+                .as_object()
+                .map_or(true, |obj| !obj.is_empty());
+        let payload_with_format =
+            self.build_request_body_with_format(messages, schema, use_structured_schema);
         let payload_without_format = self.build_request_body_with_format(messages, schema, false);
         let api_key = self.resolve_api_key_at_call_time()?;
         let timeout_secs = self.config.timeout_secs.max(1);

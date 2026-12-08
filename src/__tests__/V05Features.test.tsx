@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { createInMemoryHelpyClient } from "../api";
 
-describe("Helpy v0.5 Companion Branding, Animated Setup, First-Run Tour & Companion Drawer", () => {
-  it("renders official Helpy Companion mascot branding on AuthGate and Sidebar", async () => {
+describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen Tour & Companion", () => {
+  it("renders official Helpy Companion mascot and 3-stage onboarding stepper on AuthGate and Sidebar", async () => {
     const client = createInMemoryHelpyClient({
       initialAuthSession: null,
       onboardingCompleted: true,
@@ -19,6 +19,9 @@ describe("Helpy v0.5 Companion Branding, Animated Setup, First-Run Tour & Compan
         screen.getByRole("heading", { name: /Sign in to Helpy/i })
       ).toBeInTheDocument();
     });
+
+    expect(screen.getByTestId("onboarding-stepper")).toBeInTheDocument();
+    expect(screen.getByText(/Account & Sign-In/i)).toBeInTheDocument();
 
     const authMascots = screen.getAllByTestId("helpy-mascot");
     expect(authMascots.length).toBeGreaterThanOrEqual(1);
@@ -38,7 +41,7 @@ describe("Helpy v0.5 Companion Branding, Animated Setup, First-Run Tour & Compan
     ).toBeInTheDocument();
   });
 
-  it("auto-launches GuidedTour once right after first-run Setup Wizard and persists tour_completed", async () => {
+  it("flows seamlessly from Login -> Bundled Local LLM install -> 7-step Screen-by-Screen GuidedTour", async () => {
     const client = createInMemoryHelpyClient({
       initialAuthSession: null,
       onboardingCompleted: false,
@@ -46,6 +49,7 @@ describe("Helpy v0.5 Companion Branding, Animated Setup, First-Run Tour & Compan
       seedDemoData: false,
     });
     const saveSettingsSpy = vi.spyOn(client, "saveSettings");
+    const provisionSpy = vi.spyOn(client, "provisionLocalRuntime");
 
     render(<App client={client} />);
 
@@ -59,30 +63,59 @@ describe("Helpy v0.5 Companion Branding, Animated Setup, First-Run Tour & Compan
     const wizard = await waitFor(() =>
       screen.getByRole("dialog", { name: /Helpy Setup Wizard/i })
     );
+    expect(within(wizard).getByTestId("onboarding-stepper")).toBeInTheDocument();
 
     fireEvent.click(within(wizard).getByRole("button", { name: /Continue/i }));
+    expect(within(wizard).getByTestId("onboarding-llm-readiness")).toBeInTheDocument();
+
+    fireEvent.click(
+      within(wizard).getByRole("button", { name: /Prepare Local Bundle/i })
+    );
+    await waitFor(() => {
+      expect(provisionSpy).toHaveBeenCalled();
+      expect(within(wizard).getByTestId("onboarding-bundle-ready")).toBeInTheDocument();
+    });
+
     fireEvent.click(within(wizard).getByRole("button", { name: /Complete Setup/i }));
 
     const tour = await waitFor(() =>
       screen.getByRole("dialog", { name: /Helpy Interactive Tour/i })
     );
     expect(
-      within(tour).getByText(/Meet Helpy, Your Private AI Companion/i)
+      within(tour).getByText(/Command Center & Navigation/i)
+    ).toBeInTheDocument();
+    expect(
+      within(tour).getByText(/Buttons & Controls on This Screen/i)
     ).toBeInTheDocument();
 
     fireEvent.click(within(tour).getByRole("button", { name: /^Next$/i }));
     expect(
-      within(tour).getByText(/Record Live Audio or Try a 2-Min Demo/i)
+      within(tour).getByText(/Live Recording, Calendar Brief & Audio Meters/i)
     ).toBeInTheDocument();
 
     fireEvent.click(within(tour).getByRole("button", { name: /^Next$/i }));
     expect(
-      within(tour).getByText(/Your Manual Notes Always Take Priority/i)
+      within(tour).getByText(/Priority Markdown Notes & Live Transcript/i)
     ).toBeInTheDocument();
 
     fireEvent.click(within(tour).getByRole("button", { name: /^Next$/i }));
     expect(
-      within(tour).getByText(/Ask Helpy Companion About Any Meeting/i)
+      within(tour).getByText(/Executive Summary, Tasks & Connectors/i)
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(tour).getByRole("button", { name: /^Next$/i }));
+    expect(
+      within(tour).getByText(/Conversation & Coaching Analytics/i)
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(tour).getByRole("button", { name: /^Next$/i }));
+    expect(
+      within(tour).getByText(/Team & Enterprise Governance/i)
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(tour).getByRole("button", { name: /^Next$/i }));
+    expect(
+      within(tour).getByText(/FTS5 Search, Local LLM Runtime & Companion/i)
     ).toBeInTheDocument();
 
     fireEvent.click(
@@ -97,6 +130,7 @@ describe("Helpy v0.5 Companion Branding, Animated Setup, First-Run Tour & Compan
         expect.objectContaining({
           onboarding_completed: true,
           tour_completed: true,
+          llm_backend: "llama_server",
         })
       );
     });

@@ -21,6 +21,7 @@ import type {
   Meeting,
   MeetingSearchResult,
   ModelPreset,
+  RuntimeProgressEvent,
   SttBackendOption,
   SttModelOption,
   ThemeOption,
@@ -39,6 +40,7 @@ interface HistorySettingsViewProps {
   presets: ModelPreset[];
   analytics: WorkspaceAnalytics | null;
   runtimeStatus?: LocalRuntimeStatus | null;
+  runtimeProgress?: RuntimeProgressEvent | null;
   trackerInput: string;
   onChangeTrackerInput: (val: string) => void;
   onApplyTrackers: () => void;
@@ -107,6 +109,7 @@ export function HistorySettingsView({
   presets,
   analytics,
   runtimeStatus = null,
+  runtimeProgress = null,
   trackerInput,
   onChangeTrackerInput,
   onApplyTrackers,
@@ -452,41 +455,77 @@ export function HistorySettingsView({
           {/* Bundled EU/ZDR Local Runtime Status Card */}
           <div
             data-testid="local-runtime-card"
-            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-500/30 bg-teal-500/8 px-4 py-3"
+            className="mt-4 space-y-2.5 rounded-xl border border-teal-500/30 bg-teal-500/8 px-4 py-3"
           >
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold text-stone-900 dark:text-zinc-100">
-                  {t("history.bundleCardTitle")}
-                </span>
-                <span className="rounded-full bg-teal-500/15 px-2 py-0.5 text-[10px] font-semibold text-teal-700 dark:text-teal-300">
-                  {activeRuntime?.bundle_ready
-                    ? t("history.bundleReadyStatus", {
-                        mode: activeRuntime.runtime_mode,
-                      })
-                    : t("history.bundlePendingStatus")}
-                </span>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-stone-900 dark:text-zinc-100">
+                    {t("history.bundleCardTitle")}
+                  </span>
+                  <span className="rounded-full bg-teal-500/15 px-2 py-0.5 text-[10px] font-semibold text-teal-700 dark:text-teal-300">
+                    {activeRuntime?.bundle_ready
+                      ? t("history.bundleReadyStatus", {
+                          mode: activeRuntime.runtime_mode,
+                        })
+                      : t("history.bundlePendingStatus")}
+                  </span>
+                </div>
+                <p className="font-mono text-[11px] text-stone-600 dark:text-zinc-300">
+                  {t("history.bundleCardMeta", {
+                    cores: activeRuntime?.hardware.cpu_cores ?? 8,
+                    ram: activeRuntime?.hardware.total_ram_gb ?? 16,
+                    threads: activeRuntime?.policy.recommended_threads ?? 4,
+                  })}
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px] font-semibold">
+                  <span className="rounded-full border border-stone-300/80 bg-white/80 px-2 py-0.5 text-stone-700 dark:border-zinc-700 dark:bg-zinc-950/70 dark:text-zinc-300">
+                    {t("onboarding.chipEngineLabel")}:{" "}
+                    {activeRuntime?.llm_engine_ready
+                      ? t("onboarding.statusReady")
+                      : t("onboarding.statusAutoInstall")}
+                  </span>
+                  <span className="rounded-full border border-stone-300/80 bg-white/80 px-2 py-0.5 text-stone-700 dark:border-zinc-700 dark:bg-zinc-950/70 dark:text-zinc-300">
+                    {t("onboarding.chipModelLabel")}:{" "}
+                    {activeRuntime?.llm_model_ready
+                      ? activeRuntime.selected_pack.llm_component
+                      : `~${activeRuntime?.llm_model_size_mb ?? 1930} MB`}
+                  </span>
+                  <span className="rounded-full border border-stone-300/80 bg-white/80 px-2 py-0.5 text-stone-700 dark:border-zinc-700 dark:bg-zinc-950/70 dark:text-zinc-300">
+                    {t("onboarding.chipServerLabel")}:{" "}
+                    {activeRuntime?.llm_server_running
+                      ? t("onboarding.statusLive")
+                      : t("onboarding.statusLazyStart")}
+                  </span>
+                </div>
               </div>
-              <p className="font-mono text-[11px] text-stone-600 dark:text-zinc-300">
-                {t("history.bundleCardMeta", {
-                  cores: activeRuntime?.hardware.cpu_cores ?? 8,
-                  ram: activeRuntime?.hardware.total_ram_gb ?? 16,
-                  threads: activeRuntime?.policy.recommended_threads ?? 4,
-                })}
-              </p>
+              {onProvisionLocalRuntime && (
+                <button
+                  type="button"
+                  disabled={bundleBusy}
+                  onClick={() => void handlePrepareBundle()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-500 disabled:opacity-50"
+                >
+                  <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+                  {bundleBusy
+                    ? t("history.preparingBundle")
+                    : t("history.prepareLocalBundle")}
+                </button>
+              )}
             </div>
-            {onProvisionLocalRuntime && (
-              <button
-                type="button"
-                disabled={bundleBusy}
-                onClick={() => void handlePrepareBundle()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-500 disabled:opacity-50"
-              >
-                <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-                {bundleBusy
-                  ? t("history.preparingBundle")
-                  : t("history.prepareLocalBundle")}
-              </button>
+            {bundleBusy && runtimeProgress && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] text-stone-600 dark:text-zinc-300">
+                  <span>{runtimeProgress.detail ?? t("history.preparingBundle")}</span>
+                  <span className="font-mono">{runtimeProgress.percent}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-stone-200 dark:bg-zinc-800">
+                  <div
+                    className="h-full bg-gradient-to-r from-[#0A66FF] to-teal-500 transition-all duration-300"
+                    style={{ width: `${runtimeProgress.percent}%` }}
+                  />
+                </div>
+              </div>
             )}
           </div>
 

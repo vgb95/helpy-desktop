@@ -12,6 +12,7 @@ import {
 import { useI18n } from "../i18n";
 import type { SignInRequest } from "../types";
 import { HelpyMascot } from "./HelpyMascot";
+import { OnboardingStepper } from "./OnboardingStepper";
 
 interface AuthGateProps {
   isBusy: boolean;
@@ -100,7 +101,10 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
         ))}
       </div>
 
-      <div className="grid w-full max-w-6xl items-center gap-8 lg:grid-cols-12">
+      <div className="w-full max-w-6xl space-y-6">
+        <OnboardingStepper currentStage={1} />
+
+        <div className="grid w-full items-center gap-8 lg:grid-cols-12">
         {/* Left commercial showcase column */}
         <section className="space-y-6 lg:col-span-7 lg:pr-6">
           <div className="inline-flex items-center gap-2 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3 py-1 text-xs font-semibold text-indigo-600 dark:text-indigo-300">
@@ -405,6 +409,7 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
             </button>
           </div>
         </section>
+      </div>
       </div>
     </main>
   );

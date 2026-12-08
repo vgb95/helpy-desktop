@@ -26,6 +26,7 @@ import type {
   MeetingStatus,
   ModelPreset,
   PreMeetingBrief,
+  RuntimeProgressEvent,
   SignInRequest,
   SimulationScenario,
   TeamAdminOverview,
@@ -117,8 +118,10 @@ export function App({ client: injectedClient }: AppProps) {
 
   const [presets, setPresets] = useState<ModelPreset[]>([]);
   const [runtimeStatus, setRuntimeStatus] = useState<LocalRuntimeStatus | null>(null);
+  const [runtimeProgress, setRuntimeProgress] = useState<RuntimeProgressEvent | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
+  const [tourTarget, setTourTarget] = useState<string | null>(null);
   const [companionOpen, setCompanionOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [detectedCall, setDetectedCall] = useState<DetectedCallEvent | null>(null);
@@ -332,6 +335,9 @@ export function App({ client: injectedClient }: AppProps) {
           }),
           await client.onCallDetected((evt) => {
             setDetectedCall(evt);
+          }),
+          await client.onRuntimeProgress((evt) => {
+            setRuntimeProgress(evt);
           })
         );
       } catch (err) {
@@ -721,6 +727,7 @@ export function App({ client: injectedClient }: AppProps) {
               isBusy={isBusy}
               executionMode={settings.execution_mode}
               openActionItemsCount={openActionItemsCount}
+              isHighlighted={tourTarget === "sidebar"}
               onStartMeeting={(title) => void handleStartMeeting(title)}
               onStopMeeting={() => void handleStopMeeting()}
               onSimulateMeeting={() => void handleSimulateMeeting(selectedScenario, false)}
@@ -745,7 +752,11 @@ export function App({ client: injectedClient }: AppProps) {
                 onDismissDetectedCall={(appName) => void handleDismissDetectedCall(appName)}
               />
 
-              <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
+              <main
+                className={`mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 ${
+                  tourTarget === "main" ? "helpy-tour-spotlight" : ""
+                }`}
+              >
                 {errorBanner && (
                   <div
                     role="alert"
@@ -842,6 +853,7 @@ export function App({ client: injectedClient }: AppProps) {
                     presets={presets}
                     analytics={analytics}
                     runtimeStatus={runtimeStatus}
+                    runtimeProgress={runtimeProgress}
                     trackerInput={trackerInput}
                     onChangeTrackerInput={setTrackerInput}
                     onApplyTrackers={() =>
@@ -890,6 +902,7 @@ export function App({ client: injectedClient }: AppProps) {
             settings={settings}
             presets={presets}
             runtimeStatus={runtimeStatus}
+            runtimeProgress={runtimeProgress}
             onClose={handleCloseOnboarding}
             onSaveSettings={handleSaveSettings}
             onSaveSecret={(k, v) => client.saveSecret(k, v)}
@@ -900,6 +913,15 @@ export function App({ client: injectedClient }: AppProps) {
 
           <GuidedTour
             isOpen={tourOpen}
+            onNavigateTab={(tab) => {
+              setActiveTab(tab);
+              if (tab === "admin") {
+                void refreshTeamOverview();
+              } else if (tab === "analytics") {
+                void refreshAnalytics();
+              }
+            }}
+            onHighlightTarget={setTourTarget}
             onComplete={handleCompleteTour}
             onRunDemo={() => handleSimulateMeeting(selectedScenario, false)}
           />

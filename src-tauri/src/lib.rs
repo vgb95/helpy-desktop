@@ -47,7 +47,9 @@ pub fn run() {
             }
 
             let secrets: Arc<dyn SecretStore> = Arc::new(OsKeychainStore::new());
-            let state = AppState::new(db_path, db, secrets, app.handle().clone());
+            let resource_dir = app.path().resource_dir().ok();
+            let state = AppState::new(db_path, db, secrets, app.handle().clone())
+                .with_resource_dir(resource_dir);
             app.manage(state);
 
             let detector_handle = app.handle().clone();
