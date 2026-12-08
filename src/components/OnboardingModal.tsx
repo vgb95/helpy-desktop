@@ -4,13 +4,19 @@ import {
   Cloud,
   Cpu,
   KeyRound,
+  Mic,
   Play,
   ShieldCheck,
-  Sparkles,
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
-import type { AppSettings, LocalRuntimeStatus, ModelPreset } from "../types";
+import type {
+  AppSettings,
+  AudioDiagnosticReport,
+  LocalRuntimeStatus,
+  ModelPreset,
+} from "../types";
+import { HelpyMascot } from "./HelpyMascot";
 
 interface OnboardingModalProps {
   isOpen: boolean;
@@ -21,6 +27,7 @@ interface OnboardingModalProps {
   onSaveSettings: (next: AppSettings) => Promise<void>;
   onSaveSecret: (key: string, value: string) => Promise<void>;
   onProvisionLocalRuntime: (packId?: string | null) => Promise<LocalRuntimeStatus>;
+  onTestAudio?: () => Promise<AudioDiagnosticReport>;
   onRunDemoCall?: () => Promise<void>;
 }
 
@@ -35,6 +42,7 @@ export function OnboardingModal({
   onSaveSettings,
   onSaveSecret,
   onProvisionLocalRuntime,
+  onTestAudio,
   onRunDemoCall,
 }: OnboardingModalProps) {
   const { language, setLanguage, t } = useI18n();
@@ -46,8 +54,13 @@ export function OnboardingModal({
     settings.local_runtime_pack || "auto"
   );
   const [provisioning, setProvisioning] = useState(false);
+  const [provisionPercent, setProvisionPercent] = useState(0);
   const [provisionStatus, setProvisionStatus] = useState<LocalRuntimeStatus | null>(
     runtimeStatus
+  );
+  const [audioCheckBusy, setAudioCheckBusy] = useState(false);
+  const [audioCheckResult, setAudioCheckResult] = useState<AudioDiagnosticReport | null>(
+    null
   );
 
   const [openRouterKey, setOpenRouterKey] = useState("");
@@ -86,13 +99,32 @@ export function OnboardingModal({
   const handlePrepareBundle = async () => {
     setErrorMsg(null);
     setProvisioning(true);
+    setProvisionPercent(25);
     try {
+      const timer = setTimeout(() => setProvisionPercent((p) => (p < 75 ? 75 : p)), 180);
       const updated = await onProvisionLocalRuntime(selectedPackId);
+      clearTimeout(timer);
+      setProvisionPercent(100);
       setProvisionStatus(updated);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setProvisioning(false);
+    }
+  };
+
+  const handleTestAudio = async () => {
+    if (!onTestAudio) {
+      return;
+    }
+    setAudioCheckBusy(true);
+    try {
+      const report = await onTestAudio();
+      setAudioCheckResult(report);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAudioCheckBusy(false);
     }
   };
 
@@ -124,7 +156,7 @@ export function OnboardingModal({
         ...settings,
         execution_mode: "local",
         llm_backend: "llama_server",
-        stt_backend: settings.stt_backend === "mock" ? "mock" : "whisper_cpp",
+        stt_backend: settings.stt_backend === "mock" ? "mock" : "bundled_local",
         local_runtime_pack: selectedPackId || "auto",
         low_impact_mode: true,
         byok_secret_key: null,
@@ -193,19 +225,21 @@ export function OnboardingModal({
       aria-label={t("onboarding.dialogLabel")}
       className="helpy-workspace-glow fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-stone-100/95 p-4 backdrop-blur-md sm:p-8 dark:bg-zinc-950/95"
     >
-      <div className="w-full max-w-3xl rounded-3xl border border-stone-200 bg-white p-6 text-stone-900 shadow-2xl sm:p-8 dark:border-zinc-800 dark:bg-zinc-900/95 dark:text-zinc-100">
+      <div className="helpy-animate-fade-up w-full max-w-3xl rounded-3xl border border-stone-200 bg-white p-6 text-stone-900 shadow-2xl sm:p-8 dark:border-zinc-800 dark:bg-zinc-900/95 dark:text-zinc-100">
         {/* Top Studio Header & Step Indicator */}
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-stone-200 pb-5 dark:border-zinc-800">
           <div className="flex items-center gap-3.5">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-indigo-700 text-white shadow-md shadow-indigo-500/20">
-              <Sparkles className="h-5 w-5" aria-hidden="true" />
-            </div>
+            <HelpyMascot
+              mood={provisioning ? "thinking" : step === 2 ? "happy" : "waving"}
+              size="md"
+              showGlow
+            />
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-bold tracking-tight">
                   {t("onboarding.title")}
                 </h2>
-                <span className="rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-300">
+                <span className="rounded-full bg-[#0A66FF]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#0A66FF] dark:text-sky-300">
                   {t("onboarding.stepOf", { step })}
                 </span>
               </div>
@@ -258,8 +292,12 @@ export function OnboardingModal({
           </div>
         </div>
 
+        <div className="mt-4 rounded-2xl border border-[#0A66FF]/20 bg-[#0A66FF]/8 px-4 py-2.5 text-xs text-stone-700 dark:text-zinc-300">
+          {t("onboarding.welcomeGreeting")}
+        </div>
+
         {step === 1 ? (
-          <div className="mt-6 space-y-3">
+          <div key="step-1" className="helpy-animate-fade-up mt-5 space-y-3">
             <p className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
               {t("onboarding.step1Heading")}
             </p>
@@ -398,7 +436,7 @@ export function OnboardingModal({
             </div>
           </div>
         ) : (
-          <div className="mt-6 space-y-5">
+          <div key="step-2" className="helpy-animate-fade-up mt-5 space-y-5">
             <p className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
               {step2Heading}
             </p>
@@ -453,23 +491,59 @@ export function OnboardingModal({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <button
-                    type="button"
-                    disabled={provisioning}
-                    onClick={() => void handlePrepareBundle()}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-teal-500 disabled:opacity-50"
-                  >
-                    <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-                    {provisioning
-                      ? t("onboarding.preparingLocalBundle")
-                      : t("onboarding.prepareLocalBundle")}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={provisioning}
+                      onClick={() => void handlePrepareBundle()}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-teal-500 disabled:opacity-50"
+                    >
+                      <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+                      {provisioning
+                        ? t("onboarding.preparingLocalBundle")
+                        : t("onboarding.prepareLocalBundle")}
+                    </button>
+                    {onTestAudio && (
+                      <button
+                        type="button"
+                        disabled={audioCheckBusy}
+                        onClick={() => void handleTestAudio()}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-semibold text-stone-800 hover:bg-stone-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                      >
+                        <Mic className="h-3.5 w-3.5 text-[#0A66FF]" aria-hidden="true" />
+                        {audioCheckBusy
+                          ? t("onboarding.testingMicAudio")
+                          : t("onboarding.testMicAudio")}
+                      </button>
+                    )}
+                  </div>
                   {activeRuntime?.status_message && (
                     <p className="text-[11px] text-stone-600 dark:text-zinc-300">
                       {activeRuntime.status_message}
                     </p>
                   )}
                 </div>
+
+                {(provisioning || provisionPercent > 0) && (
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-stone-200 dark:bg-zinc-800">
+                    <div
+                      className="h-full bg-gradient-to-r from-[#0A66FF] to-teal-500 transition-all duration-300"
+                      style={{
+                        width: `${activeRuntime?.bundle_ready ? 100 : provisionPercent}%`,
+                      }}
+                    />
+                  </div>
+                )}
+
+                {audioCheckResult && (
+                  <p className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-700 dark:text-emerald-300">
+                    {audioCheckResult.mic_device_name
+                      ? t("onboarding.micAudioReady", {
+                          device: audioCheckResult.mic_device_name,
+                        })
+                      : audioCheckResult.message}
+                  </p>
+                )}
               </div>
             ) : selectedChoice === "sandbox" ? (
               <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-5">

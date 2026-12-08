@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import {
   AudioLines,
+  Compass,
   Cpu,
   KeyRound,
   Plug,
@@ -53,6 +54,7 @@ interface HistorySettingsViewProps {
   onTestLlm: () => Promise<string>;
   onProvisionLocalRuntime?: (packId?: string | null) => Promise<LocalRuntimeStatus>;
   onOpenOnboarding: () => void;
+  onOpenTour?: () => void;
 }
 
 type SectionFilter = "all" | "history" | "analytics" | "ai" | "connectors";
@@ -120,6 +122,7 @@ export function HistorySettingsView({
   onTestLlm,
   onProvisionLocalRuntime,
   onOpenOnboarding,
+  onOpenTour,
 }: HistorySettingsViewProps) {
   const { setLanguage, t } = useI18n();
   const [activeSection, setActiveSection] = useState<SectionFilter>("all");
@@ -319,14 +322,26 @@ export function HistorySettingsView({
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenOnboarding}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-800 hover:bg-stone-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-        >
-          <Wand2 className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-          {t("history.setupWizard")}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenTour && (
+            <button
+              type="button"
+              onClick={onOpenTour}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#0A66FF]/35 bg-[#0A66FF]/10 px-3 py-1.5 text-xs font-medium text-[#0A66FF] hover:bg-[#0A66FF]/15 dark:text-sky-300"
+            >
+              <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("history.replayTour")}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenOnboarding}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-800 hover:bg-stone-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <Wand2 className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+            {t("history.setupWizard")}
+          </button>
+        </div>
       </div>
 
       {showSection("history") && (
@@ -665,6 +680,7 @@ export function HistorySettingsView({
                 }
                 className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
               >
+                <option value="bundled_local">{t("history.sttBundledLocal")}</option>
                 <option value="whisper_cpp">whisper.cpp</option>
                 <option value="mlx_whisper">mlx-whisper (Apple Silicon)</option>
                 <option value="groq_whisper">Groq Whisper Turbo (Cloud)</option>

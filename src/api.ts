@@ -10,6 +10,7 @@ import type {
   AuthSession,
   CalendarEvent,
   CalendarQueryResponse,
+  CompanionReply,
   Connector,
   DailyMeetingStat,
   DetectedCallEvent,
@@ -86,6 +87,7 @@ export interface HelpyClient {
   provisionLocalRuntime(packId?: string | null): Promise<LocalRuntimeStatus>;
   syncTelemetryToWebapp(trackerKeywords?: string[]): Promise<SyncReceipt>;
   publishShareableSummary(meetingId: string): Promise<ShareLinkReceipt>;
+  askHelpyCompanion(question: string, meetingId?: string | null): Promise<CompanionReply>;
   onMeetingStateChanged(cb: (meeting: Meeting) => void): Promise<() => void>;
   onAudioLevels(cb: (levels: AudioLevels) => void): Promise<() => void>;
   onTranscriptSegment(cb: (segment: TranscriptSegment) => void): Promise<() => void>;
@@ -282,6 +284,13 @@ class TauriHelpyClient implements HelpyClient {
     });
   }
 
+  askHelpyCompanion(question: string, meetingId?: string | null): Promise<CompanionReply> {
+    return invoke<CompanionReply>("ask_helpy_companion", {
+      question,
+      meetingId: meetingId ?? null,
+    });
+  }
+
   async onMeetingStateChanged(cb: (meeting: Meeting) => void): Promise<() => void> {
     const unlisten: UnlistenFn = await listen<Meeting>("meeting:state_changed", (e) =>
       cb(e.payload)
@@ -329,6 +338,18 @@ class TauriHelpyClient implements HelpyClient {
 }
 
 const DEFAULT_MODEL_PRESETS: ModelPreset[] = [
+  {
+    id: "bundled-local",
+    name: "Bundled Local (Zero-Setup)",
+    kind: "stt",
+    execution_mode: "local",
+    backend: "bundled_local",
+    base_url: "",
+    model: "apple-speech-on-device",
+    secret_key: null,
+    description: "Zero-setup on-device transcription using Whisper when provisioned or native Apple Speech recognition.",
+    is_free: true,
+  },
   {
     id: "openrouter-free",
     name: "OpenRouter Free",
@@ -637,6 +658,7 @@ const SIMULATED_SCENARIOS: Record<
 export interface InMemoryHelpyOptions {
   initialAuthSession?: AuthSession | null;
   onboardingCompleted?: boolean;
+  tourCompleted?: boolean;
   seedDemoData?: boolean;
 }
 
@@ -729,6 +751,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
     local_runtime_pack: "auto",
     sync_api_url: "http://127.0.0.1:8787",
     low_impact_mode: true,
+    tour_completed: options?.tourCompleted ?? true,
   };
 
   let bundleReady = false;
@@ -2008,6 +2031,109 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         share_url: `${base}/s/${shareId}`,
         title,
         created_at: Math.floor(Date.now() / 1000),
+      };
+    },
+
+    async askHelpyCompanion(
+      question: string,
+      meetingId?: string | null
+    ): Promise<CompanionReply> {
+      const q = question.trim();
+      const targetMeeting =
+        (meetingId ? meetings.find((m) => m.id === meetingId) : undefined) ??
+        meetings[0] ??
+        null;
+      const citedIds = targetMeeting ? [targetMeeting.id] : [];
+      const openActions: string[] = [];
+
+      for (const m of meetings.slice(0, 5)) {
+        if (!m.insights_json) {
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(m.insights_json) as MeetingInsights;
+          const checks = actionChecksByMeeting.get(m.id) ?? [];
+          parsed.action_items.forEach((item, idx) => {
+            if (!checks[idx]) {
+              openActions.push(`[${m.title ?? parsed.title}] ${item.task}`);
+            }
+          });
+        } catch {
+          // ignore malformed mock insights
+        }
+      }
+
+      const qLower = q.toLowerCase();
+      let answer: string;
+      if (
+        qLower.includes("action") ||
+        qLower.includes("task") ||
+        qLower.includes("pendiente") ||
+        qLower.includes("tarea")
+      ) {
+        answer =
+          openActions.length > 0
+            ? `You have ${openActions.length} open action item(s):\n${openActions
+                .slice(0, 5)
+                .map((item) => `- ${item}`)
+                .join("\n")}`
+            : "All tracked action items are completed right now.";
+      } else if (
+        qLower.includes("local") ||
+        qLower.includes("bundle") ||
+        qLower.includes("record") ||
+        qLower.includes("grabar")
+      ) {
+        const status = buildLocalRuntimeStatus();
+        answer = `Local Readiness: pack '${status.selected_pack.name}' (${status.hardware.cpu_cores} cores, ${status.hardware.total_ram_gb} GB RAM, bundle_ready=${String(status.bundle_ready)}). Zero external setup needed.`;
+      } else if (targetMeeting) {
+        let summary = `Status: ${targetMeeting.status}`;
+        if (targetMeeting.insights_json) {
+          try {
+            const parsed = JSON.parse(targetMeeting.insights_json) as MeetingInsights;
+            summary = parsed.executive_summary;
+          } catch {
+            // keep status fallback
+          }
+        }
+        answer = `${targetMeeting.title ?? "Untitled Meeting"} - ${summary}`;
+      } else {
+        answer =
+          "Hi! I am Helpy Companion. Start a local recording or launch a 2-minute demo to generate structured insights you can ask me about anytime.";
+      }
+
+      const suggestedActions = targetMeeting?.insights_json
+        ? [
+            {
+              id: "act-insights",
+              label: "Open Post-Meeting Insights",
+              action_type: "open_insights",
+            },
+            {
+              id: "act-start",
+              label: "Record New Meeting",
+              action_type: "start_meeting",
+            },
+          ]
+        : [
+            {
+              id: "act-demo",
+              label: "Run 2-Min Demo Call",
+              action_type: "run_demo",
+            },
+            {
+              id: "act-bundle",
+              label: "Prepare Local Bundle",
+              action_type: "prepare_bundle",
+            },
+          ];
+
+      return {
+        answer,
+        mood: "happy",
+        source_mode: "local_knowledge",
+        cited_meeting_ids: citedIds,
+        suggested_actions: suggestedActions,
       };
     },
 

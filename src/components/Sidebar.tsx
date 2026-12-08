@@ -4,10 +4,10 @@ import {
   Cloud,
   Cpu,
   LogOut,
+  MessageCircle,
   Mic,
   Play,
   Settings2,
-  ShieldCheck,
   Sparkles,
   Square,
   Wand2,
@@ -20,6 +20,7 @@ import type {
   MeetingStatus,
   ViewTab,
 } from "../types";
+import { HelpyMascot } from "./HelpyMascot";
 
 interface SidebarProps {
   activeTab: ViewTab;
@@ -35,6 +36,7 @@ interface SidebarProps {
   onStopMeeting: () => void;
   onSimulateMeeting: () => void;
   onOpenOnboarding: () => void;
+  onOpenCompanion: () => void;
   onSignOut: () => void;
 }
 
@@ -72,6 +74,7 @@ export function Sidebar({
   onStopMeeting,
   onSimulateMeeting,
   onOpenOnboarding,
+  onOpenCompanion,
   onSignOut,
 }: SidebarProps) {
   const { t } = useI18n();
@@ -119,9 +122,10 @@ export function Sidebar({
         {/* Brand Header */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-indigo-700 text-white shadow-md shadow-indigo-500/25">
-              <ShieldCheck className="h-4.5 w-4.5" aria-hidden="true" />
-            </div>
+            <HelpyMascot
+              mood={isRecording ? "listening" : isProcessing ? "thinking" : "idle"}
+              size="sm"
+            />
             <div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-sm font-bold tracking-tight text-stone-900 dark:text-zinc-100">
@@ -233,6 +237,15 @@ export function Sidebar({
             );
           })}
         </nav>
+
+        <button
+          type="button"
+          onClick={onOpenCompanion}
+          className="flex w-full items-center gap-2.5 rounded-xl border border-[#0A66FF]/30 bg-[#0A66FF]/10 px-3 py-2 text-xs font-semibold text-[#0A66FF] transition hover:bg-[#0A66FF]/15 dark:text-sky-300"
+        >
+          <MessageCircle className="h-4 w-4" aria-hidden="true" />
+          <span>{t("sidebar.askHelpy")}</span>
+        </button>
       </div>
 
       {/* Bottom User Profile Card */}

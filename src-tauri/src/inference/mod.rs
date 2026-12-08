@@ -13,9 +13,9 @@ use crate::domain::{Meeting, MeetingStatus, Speaker};
 use crate::error::{HelpyError, HelpyResult};
 
 pub use stt::{
-    CloudWhisperStt, DeterministicMockStt, SttEngine, WhisperBackend, WhisperLocalStt,
-    WhisperModelVariant, DEFAULT_GROQ_STT_MODEL, DEFAULT_GROQ_STT_URL, DEFAULT_OPENAI_STT_MODEL,
-    DEFAULT_OPENAI_STT_URL,
+    AppleSpeechStt, BundledLocalStt, CloudWhisperStt, DeterministicMockStt, SttEngine,
+    WhisperBackend, WhisperLocalStt, WhisperModelVariant, DEFAULT_GROQ_STT_MODEL,
+    DEFAULT_GROQ_STT_URL, DEFAULT_OPENAI_STT_MODEL, DEFAULT_OPENAI_STT_URL,
 };
 pub use vad::{
     AdaptiveFrameVad, SileroOnnxVad, SpeechBurst, SpeechChunker, SpeechChunkerConfig, VadEngine,

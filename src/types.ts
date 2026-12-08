@@ -105,6 +105,7 @@ export interface MeetingDetail {
 
 export type SttModelOption = "large-v3-turbo-q5" | "small-q5";
 export type SttBackendOption =
+  | "bundled_local"
   | "whisper_cpp"
   | "mlx_whisper"
   | "mock"
@@ -281,6 +282,7 @@ export interface AppSettings {
   local_runtime_pack: string;
   sync_api_url: string | null;
   low_impact_mode: boolean;
+  tour_completed: boolean;
 }
 
 export type AccountPlan = "starter" | "pro" | "team" | "enterprise";
@@ -375,6 +377,29 @@ export interface DispatchUpdatedEvent {
   meeting_id: string;
   dispatch_logs: DispatchLog[];
   receipt: DispatchReceipt | null;
+}
+
+export type CompanionMood = "idle" | "waving" | "listening" | "thinking" | "happy";
+
+export interface CompanionAction {
+  id: string;
+  label: string;
+  action_type: string;
+}
+
+export interface CompanionReply {
+  answer: string;
+  mood: string;
+  source_mode: string;
+  cited_meeting_ids: string[];
+  suggested_actions: CompanionAction[];
+}
+
+export interface CompanionMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  reply?: CompanionReply;
 }
 
 export type ViewTab = "meeting" | "insights" | "analytics" | "admin" | "history";

@@ -1,8 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ShieldCheck } from "lucide-react";
 import { getHelpyClient, type HelpyClient } from "./api";
 import { ActiveMeetingView } from "./components/ActiveMeetingView";
 import { AuthGate } from "./components/AuthGate";
+import { GuidedTour } from "./components/GuidedTour";
+import { HelpyCompanion } from "./components/HelpyCompanion";
+import { HelpyMascot } from "./components/HelpyMascot";
 import { HistorySettingsView } from "./components/HistorySettingsView";
 import { MenuHeader } from "./components/MenuHeader";
 import { OnboardingModal } from "./components/OnboardingModal";
@@ -76,6 +78,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   local_runtime_pack: "auto",
   sync_api_url: "http://127.0.0.1:8787",
   low_impact_mode: true,
+  tour_completed: true,
 };
 
 function parseTrackerKeywords(raw: string): string[] {
@@ -115,6 +118,8 @@ export function App({ client: injectedClient }: AppProps) {
   const [presets, setPresets] = useState<ModelPreset[]>([]);
   const [runtimeStatus, setRuntimeStatus] = useState<LocalRuntimeStatus | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const [companionOpen, setCompanionOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [detectedCall, setDetectedCall] = useState<DetectedCallEvent | null>(null);
   const [upcomingEvent, setUpcomingEvent] = useState<CalendarEvent | null>(null);
@@ -138,6 +143,9 @@ export function App({ client: injectedClient }: AppProps) {
 
   const adminKeywordsRef = useRef<string[]>(parseTrackerKeywords(adminTrackerInput));
   adminKeywordsRef.current = parseTrackerKeywords(adminTrackerInput);
+
+  const latestSettingsRef = useRef<AppSettings>(settings);
+  latestSettingsRef.current = settings;
 
   const refreshAnalytics = useCallback(
     async (keywords: string[] = trackerKeywordsRef.current) => {
@@ -207,6 +215,7 @@ export function App({ client: injectedClient }: AppProps) {
           ? snap.settings.sync_api_url
           : DEFAULT_SETTINGS.sync_api_url,
       low_impact_mode: snap.settings.low_impact_mode ?? true,
+      tour_completed: snap.settings.tour_completed ?? true,
     });
     setInitialAudioLevels(snap.audio_levels);
     setIsRecording(snap.is_recording);
@@ -216,6 +225,12 @@ export function App({ client: injectedClient }: AppProps) {
     }
     if (snap.auth_session && !snap.settings.onboarding_completed) {
       setOnboardingOpen(true);
+    } else if (
+      snap.auth_session &&
+      snap.settings.onboarding_completed &&
+      snap.settings.tour_completed === false
+    ) {
+      setTourOpen(true);
     }
     return snap;
   }, [client]);
@@ -412,6 +427,8 @@ export function App({ client: injectedClient }: AppProps) {
       }
       if (!snap.settings.onboarding_completed) {
         setOnboardingOpen(true);
+      } else if (snap.settings.tour_completed === false) {
+        setTourOpen(true);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -576,9 +593,47 @@ export function App({ client: injectedClient }: AppProps) {
 
   const handleSaveSettings = async (next: AppSettings) => {
     const saved = await client.saveSettings(next);
+    latestSettingsRef.current = saved;
     setSettings(saved);
     void refreshRuntimeStatus();
     void refreshCalendarBrief();
+  };
+
+  const handleCloseOnboarding = () => {
+    setOnboardingOpen(false);
+    if (!latestSettingsRef.current.tour_completed) {
+      setTourOpen(true);
+    }
+  };
+
+  const handleCompleteTour = async () => {
+    setTourOpen(false);
+    if (!latestSettingsRef.current.tour_completed) {
+      await handleSaveSettings({
+        ...latestSettingsRef.current,
+        tour_completed: true,
+      });
+    }
+  };
+
+  const handleCompanionAction = (actionType: string) => {
+    if (actionType === "start_meeting") {
+      setCompanionOpen(false);
+      setActiveTab("meeting");
+      void handleStartMeeting(null);
+    } else if (actionType === "run_demo") {
+      setCompanionOpen(false);
+      void handleSimulateMeeting(selectedScenario, false);
+    } else if (actionType === "open_insights") {
+      setCompanionOpen(false);
+      setActiveTab("insights");
+    } else if (actionType === "prepare_bundle") {
+      setCompanionOpen(false);
+      setOnboardingOpen(true);
+    } else if (actionType === "open_tour") {
+      setCompanionOpen(false);
+      setTourOpen(true);
+    }
   };
 
   const handleProvisionLocalRuntime = async (
@@ -630,9 +685,7 @@ export function App({ client: injectedClient }: AppProps) {
           className={`${isDarkTheme ? "dark" : ""} helpy-workspace-glow flex min-h-screen items-center justify-center bg-stone-50 text-stone-900 dark:bg-zinc-950 dark:text-zinc-100`}
         >
           <div role="status" className="flex flex-col items-center gap-3 text-center">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-lg shadow-indigo-600/25">
-              <ShieldCheck className="h-6 w-6 animate-pulse" aria-hidden="true" />
-            </div>
+            <HelpyMascot mood="waving" size="lg" showGlow />
             <p className="text-sm font-semibold">
               {t("app.starting", undefined, uiLanguage)}
             </p>
@@ -672,6 +725,7 @@ export function App({ client: injectedClient }: AppProps) {
               onStopMeeting={() => void handleStopMeeting()}
               onSimulateMeeting={() => void handleSimulateMeeting(selectedScenario, false)}
               onOpenOnboarding={() => setOnboardingOpen(true)}
+              onOpenCompanion={() => setCompanionOpen(true)}
               onSignOut={() => void handleSignOut()}
             />
 
@@ -824,6 +878,7 @@ export function App({ client: injectedClient }: AppProps) {
                     onTestLlm={() => client.testLlmConnection()}
                     onProvisionLocalRuntime={handleProvisionLocalRuntime}
                     onOpenOnboarding={() => setOnboardingOpen(true)}
+                    onOpenTour={() => setTourOpen(true)}
                   />
                 )}
               </main>
@@ -835,11 +890,32 @@ export function App({ client: injectedClient }: AppProps) {
             settings={settings}
             presets={presets}
             runtimeStatus={runtimeStatus}
-            onClose={() => setOnboardingOpen(false)}
+            onClose={handleCloseOnboarding}
             onSaveSettings={handleSaveSettings}
             onSaveSecret={(k, v) => client.saveSecret(k, v)}
             onProvisionLocalRuntime={handleProvisionLocalRuntime}
+            onTestAudio={() => client.testAudioCapture()}
             onRunDemoCall={() => handleSimulateMeeting(selectedScenario, true)}
+          />
+
+          <GuidedTour
+            isOpen={tourOpen}
+            onComplete={handleCompleteTour}
+            onRunDemo={() => handleSimulateMeeting(selectedScenario, false)}
+          />
+
+          <HelpyCompanion
+            isOpen={companionOpen}
+            isRecording={isRecording}
+            activeMeetingId={activeDetail?.meeting.id ?? null}
+            onToggleOpen={() => setCompanionOpen((prev) => !prev)}
+            onClose={() => setCompanionOpen(false)}
+            onAskCompanion={(q, id) => client.askHelpyCompanion(q, id)}
+            onSelectMeeting={(id) => {
+              setCompanionOpen(false);
+              void handleSelectMeeting(id);
+            }}
+            onTriggerAction={handleCompanionAction}
           />
 
           <Suspense fallback={null}>

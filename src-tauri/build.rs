@@ -26,6 +26,18 @@ fn main() {
             println!("cargo:rustc-link-lib=framework=EventKit");
             println!("cargo:rustc-link-lib=framework=Foundation");
         }
+
+        println!("cargo:rerun-if-changed=macos/apple_speech.m");
+        let speech_src = std::path::Path::new("macos/apple_speech.m");
+        if speech_src.exists() {
+            cc::Build::new()
+                .file(speech_src)
+                .flag("-fobjc-arc")
+                .flag("-Wno-deprecated-declarations")
+                .compile("helpy_apple_speech");
+            println!("cargo:rustc-link-lib=framework=Speech");
+            println!("cargo:rustc-link-lib=framework=Foundation");
+        }
     }
     tauri_build::build();
 }

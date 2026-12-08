@@ -6,12 +6,12 @@ import {
   Lock,
   Mail,
   Play,
-  ShieldCheck,
   Sparkles,
   UserCheck,
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { SignInRequest } from "../types";
+import { HelpyMascot } from "./HelpyMascot";
 
 interface AuthGateProps {
   isBusy: boolean;
@@ -108,14 +108,15 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
             <span>{t("auth.versionBadge")}</span>
           </div>
 
-          <div className="flex items-center gap-3.5">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-indigo-700 text-white shadow-lg shadow-indigo-500/25">
-              <ShieldCheck className="h-6 w-6" aria-hidden="true" />
-            </div>
+          <div className="flex items-center gap-4">
+            <HelpyMascot mood="waving" size="lg" showGlow />
             <div>
               <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">
                 {t("auth.headline")}
               </h1>
+              <p className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-[#0A66FF]/25 bg-[#0A66FF]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#0A66FF] dark:text-sky-300">
+                {t("auth.welcomeBubble")}
+              </p>
             </div>
           </div>
 

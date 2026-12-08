@@ -304,13 +304,8 @@ mod macos {
             };
 
             if rc != 0 {
-                // Clean up mic stream and reclaimed SCK context on failure.
-                if let Some(stop_tx) = self.mic_stop_tx.take() {
-                    let _ = stop_tx.send(());
-                }
-                if let Some(handle) = self.mic_thread.take() {
-                    let _ = handle.join();
-                }
+                // Reclaim SCK context and continue capturing live microphone audio even when
+                // Screen Recording permission has not been granted yet.
                 unsafe {
                     drop(Box::from_raw(ctx_ptr));
                 }
@@ -319,9 +314,14 @@ mod macos {
                         .to_string_lossy()
                         .into_owned()
                 };
-                return Err(HelpyError::Audio(format!(
-                    "failed to start ScreenCaptureKit audio capture: {msg}"
-                )));
+                tracing::warn!(
+                    rc = rc,
+                    reason = %msg,
+                    "ScreenCaptureKit system audio unavailable; continuing with live microphone capture"
+                );
+                self.sck_ctx_ptr = None;
+                self.running.store(true, Ordering::Release);
+                return Ok(());
             }
 
             self.sck_ctx_ptr = Some(ctx_ptr);

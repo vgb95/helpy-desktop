@@ -32,19 +32,21 @@ use crate::domain::{
 };
 use crate::error::{HelpyError, HelpyResult};
 use crate::inference::{
-    AudioInferencePipeline, CloudWhisperStt, DeterministicMockStt, SileroOnnxVad,
+    AudioInferencePipeline, BundledLocalStt, CloudWhisperStt, DeterministicMockStt, SileroOnnxVad,
     SpeechChunkerConfig, SttEngine, WhisperBackend, WhisperLocalStt, WhisperModelVariant,
     DEFAULT_GROQ_STT_MODEL, DEFAULT_GROQ_STT_URL, DEFAULT_OPENAI_STT_MODEL, DEFAULT_OPENAI_STT_URL,
 };
 use crate::llm::schema::{
-    validate_insights, MeetingInsights, MeetingLanguage,
+    validate_insights, ActionItem, ActionOwner, ActionPriority, FollowUpSuggestion,
+    MeetingInsights, MeetingLanguage, SuggestionType,
 };
 use crate::llm::{
-    InsightsEngine, LlmBackend, LlmConfig, OpenAiCompatibleLlmClient, DEFAULT_OLLAMA_BASE_URL,
-    DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, GEMMA3_4B_MODEL, OPENROUTER_FREE_MODEL,
+    ChatMessage, InsightsEngine, LlmBackend, LlmConfig, LlmProvider, OpenAiCompatibleLlmClient,
+    DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, GEMMA3_4B_MODEL,
+    OPENROUTER_FREE_MODEL,
 };
 use crate::runtime::{LocalRuntimeManager, LocalRuntimeStatus};
-use crate::secrets::SecretStore;
+use crate::secrets::{redact_known_secrets, SecretStore};
 use crate::simulator::{
     build_team_admin_overview, parse_scenario, run_instant_simulation, start_live_simulation,
     TeamAdminOverview,
@@ -84,6 +86,7 @@ impl From<SttModelOption> for WhisperModelVariant {
 #[serde(rename_all = "snake_case")]
 pub enum SttBackendOption {
     #[default]
+    BundledLocal,
     WhisperCpp,
     MlxWhisper,
     Mock,
@@ -175,13 +178,14 @@ pub struct AppSettings {
     pub local_runtime_pack: String,
     pub sync_api_url: Option<String>,
     pub low_impact_mode: bool,
+    pub tour_completed: bool,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             stt_model: SttModelOption::LargeV3TurboQ5,
-            stt_backend: SttBackendOption::WhisperCpp,
+            stt_backend: SttBackendOption::BundledLocal,
             llm_backend: LlmBackendOption::Ollama,
             llm_base_url: DEFAULT_OLLAMA_BASE_URL.to_string(),
             llm_model: DEFAULT_OLLAMA_MODEL.to_string(),
@@ -203,6 +207,7 @@ impl Default for AppSettings {
             local_runtime_pack: "auto".to_string(),
             sync_api_url: Some("http://127.0.0.1:8787".to_string()),
             low_impact_mode: true,
+            tour_completed: false,
         }
     }
 }
@@ -321,6 +326,24 @@ pub struct ShareLinkReceipt {
     pub share_url: String,
     pub title: String,
     pub created_at: i64,
+}
+
+/// Interactive shortcut returned by the Helpy Companion assistant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompanionAction {
+    pub id: String,
+    pub label: String,
+    pub action_type: String,
+}
+
+/// Grounded response returned by `ask_helpy_companion`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompanionReply {
+    pub answer: String,
+    pub mood: String,
+    pub source_mode: String,
+    pub cited_meeting_ids: Vec<String>,
+    pub suggested_actions: Vec<CompanionAction>,
 }
 
 /// Handle to a currently running recording pipeline and its background event monitor.
@@ -858,6 +881,24 @@ pub async fn publish_shareable_summary(
         })?
 }
 
+/// Answers a natural-language question grounded in SQLite meetings, manual notes, action items,
+/// and local runtime status for the interactive Helpy Companion drawer.
+#[tauri::command]
+pub async fn ask_helpy_companion(
+    state: State<'_, AppState>,
+    question: String,
+    meeting_id: Option<String>,
+) -> HelpyResult<CompanionReply> {
+    let repo = state.repo()?;
+    let db_path = state.db_path.clone();
+    let secrets = Arc::clone(&state.secrets);
+    tauri::async_runtime::spawn_blocking(move || {
+        ask_helpy_companion_core(&repo, &db_path, &secrets, &question, meeting_id.as_deref())
+    })
+    .await
+    .map_err(|e| HelpyError::Llm(format!("ask_helpy_companion worker failed: {e}")))?
+}
+
 /// Helper invoked by the system tray `Start Meeting` menu item.
 pub fn trigger_start_from_tray(app_handle: &AppHandle) -> HelpyResult<MeetingDetail> {
     let state = app_handle.state::<AppState>();
@@ -1356,6 +1397,51 @@ fn run_post_stop_insights_and_auto_dispatch(
         }
         Err(err) => {
             tracing::warn!(meeting_id = %meeting_id, "insights generation failed: {err}");
+            if settings.execution_mode == ExecutionMode::Local && matches!(err, HelpyError::Llm(_))
+            {
+                if let Ok(mut current) = repo.get_meeting(meeting_id) {
+                    if current.status == MeetingStatus::Failed {
+                        if let Ok(restored) = repo.retry_meeting(meeting_id) {
+                            current = restored;
+                        }
+                    }
+                    if current.status == MeetingStatus::GeneratingInsights {
+                        let segments = repo
+                            .list_transcript_segments(meeting_id)
+                            .unwrap_or_default();
+                        let fallback = build_local_extractive_insights(
+                            &current,
+                            &segments,
+                            settings.ui_language,
+                        );
+                        if validate_insights(&fallback).is_ok() {
+                            if let Ok(insights_json) = serde_json::to_string(&fallback) {
+                                let _ = repo.set_insights_json(meeting_id, &insights_json);
+                                if current
+                                    .title
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .unwrap_or("")
+                                    .is_empty()
+                                {
+                                    let _ = repo.update_meeting_title(meeting_id, Some(&fallback.title));
+                                }
+                                let _ = repo.sync_meeting_fts(meeting_id);
+                                if let Ok(ready) = repo.transition_meeting_status(
+                                    meeting_id,
+                                    MeetingStatus::ReadyForReview,
+                                ) {
+                                    emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &ready);
+                                    if settings.auto_dispatch_enabled {
+                                        run_auto_dispatch(repo, secrets, app_handle, meeting_id)?;
+                                    }
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if let Ok(failed) = repo.get_meeting(meeting_id) {
                 emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &failed);
             }
@@ -1479,6 +1565,18 @@ fn sample_preview_payload() -> MeetingExportPayload {
 /// Returns ready-to-use local and free cloud model presets for Settings and Onboarding.
 pub fn get_model_presets_sync() -> Vec<ModelPreset> {
     vec![
+        ModelPreset {
+            id: "bundled-local".to_string(),
+            name: "Bundled Local (Zero-Setup)".to_string(),
+            kind: "stt".to_string(),
+            execution_mode: ExecutionMode::Local,
+            backend: "bundled_local".to_string(),
+            base_url: String::new(),
+            model: "apple-speech-on-device".to_string(),
+            secret_key: None,
+            description: "Zero-setup on-device transcription using Whisper when provisioned or native Apple Speech recognition.".to_string(),
+            is_free: true,
+        },
         ModelPreset {
             id: "openrouter-free".to_string(),
             name: "OpenRouter Free".to_string(),
@@ -1973,6 +2071,30 @@ pub fn build_stt_engine(
 ) -> HelpyResult<Box<dyn SttEngine>> {
     let variant: WhisperModelVariant = settings.stt_model.into();
     match settings.stt_backend {
+        SttBackendOption::BundledLocal => {
+            let locale = match settings.ui_language {
+                UiLanguage::Es => "es-ES",
+                UiLanguage::En => "en-US",
+            };
+            let whisper = resolve_binary_path(
+                settings.whisper_binary_path.as_deref(),
+                &["whisper-cli", "whisper-cpp", "main"],
+            )
+            .and_then(|bin| {
+                let model = settings
+                    .whisper_model_path
+                    .as_deref()
+                    .map(PathBuf::from)
+                    .filter(|p| p.exists())?;
+                Some(WhisperLocalStt::new(
+                    variant,
+                    WhisperBackend::WhisperCpp,
+                    bin,
+                    Some(model),
+                ))
+            });
+            Ok(Box::new(BundledLocalStt::new(whisper, locale)))
+        }
         SttBackendOption::Mock => Ok(Box::new(DeterministicMockStt::new(variant))),
         SttBackendOption::GroqWhisper => {
             let endpoint_url = if settings.stt_cloud_base_url.trim().is_empty() {
@@ -2210,6 +2332,497 @@ fn emit_event<T: Serialize>(app_handle: Option<&AppHandle>, event: &str, payload
     if let Some(app) = app_handle {
         let _ = app.emit(event, payload);
     }
+}
+
+/// Synthesizes strictly valid Section 4 `MeetingInsights` directly on-device when no local
+/// LLM daemon (Ollama / llama-server) is running, prioritizing user Manual Notes over transcript chunks.
+pub fn build_local_extractive_insights(
+    meeting: &Meeting,
+    segments: &[TranscriptSegment],
+    ui_language: UiLanguage,
+) -> MeetingInsights {
+    let language = match ui_language {
+        UiLanguage::Es => MeetingLanguage::Es,
+        UiLanguage::En => MeetingLanguage::En,
+    };
+
+    let clean_title = meeting
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "Helpy Local Recording Summary".to_string());
+
+    let mut note_highlights = Vec::new();
+    let mut decisions = Vec::new();
+    let mut action_items = Vec::new();
+    let mut open_questions = Vec::new();
+
+    for raw_line in meeting.manual_notes.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let cleaned = trimmed
+            .trim_start_matches("- [ ] ")
+            .trim_start_matches("- [x] ")
+            .trim_start_matches("- [X] ")
+            .trim_start_matches("- ")
+            .trim_start_matches("* ")
+            .trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let lower = cleaned.to_ascii_lowercase();
+        if cleaned.ends_with('?') {
+            open_questions.push(cleaned.to_string());
+        } else if lower.contains("todo")
+            || lower.contains("action")
+            || lower.contains("follow up")
+            || lower.contains("send ")
+            || lower.contains("prepare ")
+            || lower.contains("schedule ")
+            || trimmed.starts_with("- [")
+        {
+            action_items.push(ActionItem {
+                task: cleaned.to_string(),
+                owner: ActionOwner::Me,
+                due_hint: Some("This week".to_string()),
+                priority: ActionPriority::High,
+            });
+        } else if lower.contains("decid") || lower.contains("agreed") || lower.contains("approved") {
+            decisions.push(cleaned.to_string());
+        } else {
+            note_highlights.push(cleaned.to_string());
+        }
+    }
+
+    if decisions.is_empty() && !note_highlights.is_empty() {
+        decisions.push(note_highlights[0].clone());
+    }
+
+    let me_count = segments
+        .iter()
+        .filter(|s| s.speaker == crate::domain::Speaker::Me)
+        .count();
+    let others_count = segments
+        .iter()
+        .filter(|s| s.speaker == crate::domain::Speaker::Others)
+        .count();
+
+    let mut transcript_snippets = Vec::new();
+    for seg in segments.iter().take(4) {
+        let speaker_label = match seg.speaker {
+            crate::domain::Speaker::Me => "Me",
+            crate::domain::Speaker::Others => "Others",
+        };
+        let snippet: String = seg.text.trim().chars().take(180).collect();
+        if !snippet.is_empty() {
+            transcript_snippets.push(format!("{speaker_label}: {snippet}"));
+        }
+    }
+
+    let mut summary_parts = Vec::new();
+    if !note_highlights.is_empty() {
+        summary_parts.push(format!(
+            "Priority manual notes: {}",
+            note_highlights
+                .iter()
+                .take(4)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" | ")
+        ));
+    }
+    if !transcript_snippets.is_empty() {
+        summary_parts.push(format!(
+            "Captured {} local transcript segments ({} Me / {} Others): {}",
+            segments.len(),
+            me_count,
+            others_count,
+            transcript_snippets.join(" / ")
+        ));
+    }
+    if summary_parts.is_empty() {
+        summary_parts.push(
+            "Local capture completed on-device without a running LLM daemon. Add manual notes or connect Ollama/OpenRouter and click Retry to regenerate deep AI insights."
+                .to_string(),
+        );
+    }
+
+    let executive_summary = summary_parts.join(" ");
+
+    if action_items.is_empty() {
+        action_items.push(ActionItem {
+            task: "Review captured notes and transcript summary".to_string(),
+            owner: ActionOwner::Me,
+            due_hint: Some("Today".to_string()),
+            priority: ActionPriority::Medium,
+        });
+    }
+
+    let follow_up_body = format!(
+        "Summary for {}\n\n{}\n\nAction Items:\n{}",
+        clean_title,
+        executive_summary,
+        action_items
+            .iter()
+            .map(|a| format!("- [{}] {}", a.priority_as_label(), a.task))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+
+    MeetingInsights {
+        title: clean_title,
+        language,
+        executive_summary,
+        key_decisions: decisions,
+        action_items,
+        follow_up_suggestions: vec![FollowUpSuggestion {
+            kind: SuggestionType::EmailDraft,
+            title: "On-device follow-up draft".to_string(),
+            suggested_content: follow_up_body,
+        }],
+        open_questions,
+    }
+}
+
+trait PriorityLabelExt {
+    fn priority_as_label(&self) -> &'static str;
+}
+
+impl PriorityLabelExt for ActionItem {
+    fn priority_as_label(&self) -> &'static str {
+        match self.priority {
+            ActionPriority::High => "high",
+            ActionPriority::Medium => "medium",
+            ActionPriority::Low => "low",
+        }
+    }
+}
+
+fn sanitize_fts_query(raw: &str) -> String {
+    raw.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .map(str::trim)
+        .filter(|tok| tok.len() >= 2)
+        .take(6)
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
+fn is_llm_endpoint_reachable_fast(base_url: &str) -> bool {
+    let trimmed = base_url.trim().to_ascii_lowercase();
+    let without_scheme = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .unwrap_or(&trimmed);
+    let host_port = without_scheme.split('/').next().unwrap_or("");
+    if host_port.starts_with("127.0.0.1:") || host_port.starts_with("localhost:") {
+        let addr_candidate = host_port.replacen("localhost:", "127.0.0.1:", 1);
+        if let Ok(sock) = addr_candidate.parse::<std::net::SocketAddr>() {
+            return std::net::TcpStream::connect_timeout(&sock, Duration::from_millis(120)).is_ok();
+        }
+    }
+    false
+}
+
+/// Core implementation for the interactive `ask_helpy_companion` command.
+/// Grounded in SQLite FTS5 meetings, Manual Notes, action items, and hardware runtime status,
+/// cleanly falling back to offline synthesis when no LLM server is reachable.
+pub fn ask_helpy_companion_core(
+    repo: &MeetingRepository,
+    db_path: &Path,
+    secrets: &Arc<dyn SecretStore>,
+    question: &str,
+    meeting_id: Option<&str>,
+) -> HelpyResult<CompanionReply> {
+    let q = question.trim();
+    if q.is_empty() {
+        return Err(HelpyError::Validation(
+            "Companion question cannot be empty".to_string(),
+        ));
+    }
+
+    let settings = load_settings_from_repo(repo)?;
+    let all_meetings = repo.list_meetings().unwrap_or_default();
+    let runtime_status = LocalRuntimeManager::status(
+        resolve_runtime_base_dir(db_path),
+        Some(&settings.local_runtime_pack),
+        settings.low_impact_mode,
+    );
+
+    let mut cited_meeting_ids: Vec<String> = Vec::new();
+    let mut focus_meeting: Option<Meeting> = None;
+    if let Some(explicit_id) = meeting_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(found) = repo.get_meeting(explicit_id) {
+            cited_meeting_ids.push(found.id.clone());
+            focus_meeting = Some(found);
+        }
+    }
+    if focus_meeting.is_none() {
+        if let Some(latest) = all_meetings.first().cloned() {
+            cited_meeting_ids.push(latest.id.clone());
+            focus_meeting = Some(latest);
+        }
+    }
+
+    let mut search_snippets: Vec<String> = Vec::new();
+    let fts_query = sanitize_fts_query(q);
+    if !fts_query.is_empty() {
+        if let Ok(hits) = repo.search_meetings_fts(&fts_query) {
+            for hit in hits.into_iter().take(3) {
+                if !cited_meeting_ids.contains(&hit.meeting.id) {
+                    cited_meeting_ids.push(hit.meeting.id.clone());
+                }
+                let title = hit
+                    .meeting
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| hit.meeting.id.clone());
+                search_snippets.push(format!("{}: {}", title, hit.snippet.trim()));
+            }
+        }
+    }
+
+    let mut open_actions: Vec<String> = Vec::new();
+    for m in all_meetings.iter().take(6) {
+        if let Some(raw_insights) = m.insights_json.as_deref() {
+            if let Ok(parsed) = serde_json::from_str::<MeetingInsights>(raw_insights) {
+                let checks = load_action_checks(repo, m).unwrap_or_default();
+                for (idx, item) in parsed.action_items.iter().enumerate() {
+                    if !checks.get(idx).copied().unwrap_or(false) {
+                        open_actions.push(format!(
+                            "[{}] {}",
+                            m.title.as_deref().unwrap_or(&parsed.title),
+                            item.task
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut context_blocks: Vec<String> = Vec::new();
+    if let Some(ref fm) = focus_meeting {
+        let title = fm.title.as_deref().unwrap_or("Untitled Meeting");
+        context_blocks.push(format!("Active Meeting ({}): {} [{}]", fm.id, title, fm.status));
+        if !fm.manual_notes.trim().is_empty() {
+            let notes_clip: String = fm.manual_notes.trim().chars().take(600).collect();
+            context_blocks.push(format!("Manual Notes:\n{notes_clip}"));
+        }
+        if let Some(raw_insights) = fm.insights_json.as_deref() {
+            if let Ok(parsed) = serde_json::from_str::<MeetingInsights>(raw_insights) {
+                context_blocks.push(format!("Executive Summary: {}", parsed.executive_summary));
+                if !parsed.key_decisions.is_empty() {
+                    context_blocks.push(format!(
+                        "Key Decisions: {}",
+                        parsed.key_decisions.join("; ")
+                    ));
+                }
+            }
+        }
+        let segs = repo.list_transcript_segments(&fm.id).unwrap_or_default();
+        if !segs.is_empty() {
+            let lines: Vec<String> = segs
+                .iter()
+                .take(8)
+                .map(|s| format!("{}: {}", s.speaker.as_str(), s.text.trim()))
+                .collect();
+            context_blocks.push(format!("Transcript Excerpts:\n{}", lines.join("\n")));
+        }
+    }
+    if !search_snippets.is_empty() {
+        context_blocks.push(format!("FTS5 Matches:\n{}", search_snippets.join("\n")));
+    }
+    if !open_actions.is_empty() {
+        context_blocks.push(format!(
+            "Open Action Items ({}):\n{}",
+            open_actions.len(),
+            open_actions.iter().take(6).cloned().collect::<Vec<_>>().join("\n")
+        ));
+    }
+    context_blocks.push(format!(
+        "Local Runtime: mode={}, bundle_ready={}, pack={}, cpu_cores={}, ram_gb={}",
+        runtime_status.runtime_mode,
+        runtime_status.bundle_ready,
+        runtime_status.selected_pack.name,
+        runtime_status.hardware.cpu_cores,
+        runtime_status.hardware.total_ram_gb
+    ));
+
+    let grounded_context = context_blocks.join("\n\n");
+
+    let mut known_secrets = Vec::new();
+    for key_opt in [settings.byok_secret_key.as_deref(), settings.stt_secret_key.as_deref()] {
+        if let Some(k) = key_opt {
+            if let Ok(Some(val)) = secrets.get_secret(k) {
+                known_secrets.push(val);
+            }
+        }
+    }
+    let secret_refs: Vec<&str> = known_secrets.iter().map(String::as_str).collect();
+
+    let mut suggested_actions = Vec::new();
+    if all_meetings.is_empty() {
+        suggested_actions.push(CompanionAction {
+            id: "act-demo".to_string(),
+            label: "Run 2-Min Demo Call".to_string(),
+            action_type: "run_demo".to_string(),
+        });
+        suggested_actions.push(CompanionAction {
+            id: "act-start".to_string(),
+            label: "Start Local Recording".to_string(),
+            action_type: "start_meeting".to_string(),
+        });
+    } else {
+        if focus_meeting
+            .as_ref()
+            .and_then(|m| m.insights_json.as_ref())
+            .is_some()
+        {
+            suggested_actions.push(CompanionAction {
+                id: "act-insights".to_string(),
+                label: "Open Post-Meeting Insights".to_string(),
+                action_type: "open_insights".to_string(),
+            });
+        }
+        suggested_actions.push(CompanionAction {
+            id: "act-start".to_string(),
+            label: "Record New Meeting".to_string(),
+            action_type: "start_meeting".to_string(),
+        });
+    }
+    if !runtime_status.bundle_ready {
+        suggested_actions.push(CompanionAction {
+            id: "act-bundle".to_string(),
+            label: "Prepare Local Bundle".to_string(),
+            action_type: "prepare_bundle".to_string(),
+        });
+    }
+
+    // Attempt live LLM answer only when endpoint is locally reachable (or cloud mode has key).
+    let cloud_key_ready = settings.execution_mode != ExecutionMode::Local
+        && settings
+            .byok_secret_key
+            .as_deref()
+            .and_then(|k| secrets.get_secret(k).ok().flatten())
+            .is_some();
+    if is_llm_endpoint_reachable_fast(&settings.llm_base_url) || cloud_key_ready {
+        let mut llm_cfg = build_llm_config(&settings);
+        llm_cfg.max_retries = 0;
+        llm_cfg.timeout_secs = 8;
+        let client = OpenAiCompatibleLlmClient::new(llm_cfg, Arc::clone(secrets));
+        let lang_hint = if settings.ui_language == UiLanguage::Es {
+            "Reply concisely in Spanish."
+        } else {
+            "Reply concisely in English."
+        };
+        let messages = vec![
+            ChatMessage {
+                role: "system".to_string(),
+                content: format!(
+                    "You are Helpy Companion, a local-first AI meeting assistant. Answer using only the workspace context below. {lang_hint}"
+                ),
+            },
+            ChatMessage {
+                role: "user".to_string(),
+                content: format!("Workspace Context:\n{grounded_context}\n\nUser Question: {q}"),
+            },
+        ];
+        if let Ok(raw) = client.generate_raw(&messages, &serde_json::json!({})) {
+            let safe = redact_known_secrets(raw.content.trim(), &secret_refs);
+            if !safe.is_empty() {
+                return Ok(CompanionReply {
+                    answer: safe,
+                    mood: "happy".to_string(),
+                    source_mode: "llm_grounded".to_string(),
+                    cited_meeting_ids,
+                    suggested_actions,
+                });
+            }
+        }
+    }
+
+    let q_lower = q.to_ascii_lowercase();
+    let answer_raw = if q_lower.contains("action")
+        || q_lower.contains("task")
+        || q_lower.contains("todo")
+        || q_lower.contains("tarea")
+        || q_lower.contains("pendiente")
+    {
+        if open_actions.is_empty() {
+            "All tracked action items are currently completed, or no meetings with action items have been finalized yet.".to_string()
+        } else {
+            format!(
+                "You currently have {} open action item(s):\n{}",
+                open_actions.len(),
+                open_actions
+                    .iter()
+                    .take(5)
+                    .map(|item| format!("- {item}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        }
+    } else if q_lower.contains("local")
+        || q_lower.contains("bundle")
+        || q_lower.contains("ollama")
+        || q_lower.contains("record")
+        || q_lower.contains("grabar")
+        || q_lower.contains("setup")
+        || q_lower.contains("status")
+    {
+        format!(
+            "Local Readiness: pack '{}' ({} CPU cores, {} GB RAM, max {} thread cap, bundle_ready={}). STT backend is set to '{}' (uses native Apple Speech / Whisper with zero external install needed).",
+            runtime_status.selected_pack.name,
+            runtime_status.hardware.cpu_cores,
+            runtime_status.hardware.total_ram_gb,
+            runtime_status.policy.recommended_threads,
+            runtime_status.bundle_ready,
+            serde_json::to_string(&settings.stt_backend).unwrap_or_else(|_| "\"bundled_local\"".to_string()).trim_matches('"')
+        )
+    } else if let Some(ref fm) = focus_meeting {
+        let title = fm.title.as_deref().unwrap_or("Untitled Meeting");
+        let summary = fm
+            .insights_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<MeetingInsights>(raw).ok())
+            .map(|ins| ins.executive_summary)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                let notes = fm.manual_notes.trim();
+                if notes.is_empty() {
+                    None
+                } else {
+                    Some(format!("From manual notes: {}", notes.chars().take(240).collect::<String>()))
+                }
+            })
+            .unwrap_or_else(|| format!("Meeting '{}' is currently in status {}.", title, fm.status));
+
+        let mut parts = vec![format!("{} — {}", title, summary)];
+        if !search_snippets.is_empty() {
+            parts.push(format!("Related matches: {}", search_snippets[0]));
+        }
+        if !open_actions.is_empty() {
+            parts.push(format!("Open follow-ups: {} item(s) tracked.", open_actions.len()));
+        }
+        parts.join("\n\n")
+    } else {
+        format!(
+            "Hi! I am Helpy Companion. I scanned {} stored meeting(s) locally on your machine ({} ready bundle). Start a local recording or launch the 2-minute demo to generate structured insights you can query here anytime.",
+            all_meetings.len(),
+            runtime_status.selected_pack.name
+        )
+    };
+
+    Ok(CompanionReply {
+        answer: redact_known_secrets(&answer_raw, &secret_refs),
+        mood: "happy".to_string(),
+        source_mode: "local_knowledge".to_string(),
+        cited_meeting_ids,
+        suggested_actions,
+    })
 }
 
 #[cfg(test)]
@@ -2914,5 +3527,154 @@ mod tests {
             secrets.get_secret("byok_api_key").unwrap().as_deref(),
             Some(secret_token)
         );
+    }
+
+    #[test]
+    fn v05_p1_settings_tour_completed_and_bundled_local_backward_compat() {
+        let defaults = AppSettings::default();
+        assert!(!defaults.tour_completed);
+        assert_eq!(defaults.stt_backend, SttBackendOption::BundledLocal);
+
+        let v04_json = r#"{
+            "stt_model": "large-v3-turbo-q5",
+            "stt_backend": "whisper_cpp",
+            "llm_backend": "llama_server",
+            "llm_base_url": "http://127.0.0.1:11434/v1",
+            "llm_model": "qwen2.5:7b-instruct-q4_K_M",
+            "byok_secret_key": null,
+            "vad_model_path": null,
+            "whisper_binary_path": null,
+            "whisper_model_path": null,
+            "auto_dispatch_enabled": true,
+            "execution_mode": "local",
+            "onboarding_completed": true,
+            "stt_cloud_base_url": "https://api.groq.com/openai/v1/audio/transcriptions",
+            "stt_cloud_model": "whisper-large-v3-turbo",
+            "stt_secret_key": "groq_api_key",
+            "call_detector_enabled": true,
+            "calendar_sync_enabled": true,
+            "theme": "dark",
+            "custom_vocabulary": null,
+            "ui_language": "es",
+            "local_runtime_pack": "auto",
+            "sync_api_url": "http://127.0.0.1:8787",
+            "low_impact_mode": true
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(v04_json).unwrap();
+        assert!(!parsed.tour_completed);
+        assert_eq!(parsed.ui_language, UiLanguage::Es);
+    }
+
+    #[test]
+    fn v05_p1_bundled_local_stt_engine_builds_without_whisper_binary() {
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+        let mut settings = AppSettings::default();
+        settings.stt_backend = SttBackendOption::BundledLocal;
+        settings.whisper_binary_path = Some("/nonexistent/whisper-cli".to_string());
+        settings.whisper_model_path = Some("/nonexistent/ggml.bin".to_string());
+
+        let mut engine = build_stt_engine(&settings, &secrets).unwrap();
+        engine.load().unwrap();
+        assert!(engine.is_loaded());
+        engine.unload();
+        assert!(!engine.is_loaded());
+    }
+
+    #[test]
+    fn v05_p1_local_extractive_insights_fallback_recovers_without_ollama() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v05_extractive.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+
+        let mut settings = AppSettings::default();
+        settings.execution_mode = ExecutionMode::Local;
+        settings.llm_base_url = "http://127.0.0.1:9/v1".to_string();
+        settings.auto_dispatch_enabled = false;
+        save_settings_to_repo(&repo, &settings).unwrap();
+
+        repo.create_meeting("mtg-v05-ext", Some("Zero-Setup Local Check"), 1_700_000_500)
+            .unwrap();
+        repo.transition_meeting_status("mtg-v05-ext", MeetingStatus::Recording)
+            .unwrap();
+        repo.update_manual_notes(
+            "mtg-v05-ext",
+            "- Decided to ship on-device capture\n- [ ] Prepare DMG installer for team review",
+        )
+        .unwrap();
+        repo.append_transcript_segment(
+            "mtg-v05-ext",
+            crate::domain::Speaker::Me,
+            0,
+            6000,
+            "Testing Helpy on-device recording without installing Ollama.",
+        )
+        .unwrap();
+        repo.transition_meeting_status("mtg-v05-ext", MeetingStatus::FinalizingTranscript)
+            .unwrap();
+
+        run_post_stop_insights_and_auto_dispatch(&repo, &secrets, None, "mtg-v05-ext", false)
+            .unwrap();
+
+        let final_meeting = repo.get_meeting("mtg-v05-ext").unwrap();
+        assert_eq!(final_meeting.status, MeetingStatus::ReadyForReview);
+        let parsed: MeetingInsights =
+            serde_json::from_str(final_meeting.insights_json.as_deref().unwrap()).unwrap();
+        assert!(parsed
+            .key_decisions
+            .iter()
+            .any(|d| d.contains("ship on-device capture")));
+        assert!(parsed
+            .action_items
+            .iter()
+            .any(|a| a.task.contains("Prepare DMG installer")));
+        assert!(parsed.executive_summary.contains("Testing Helpy on-device"));
+    }
+
+    #[test]
+    fn v05_p1_ask_helpy_companion_grounds_answers_and_redacts_secrets() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v05_companion.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+
+        let secret_tok = "sk-helpy-companion-never-leak-778899";
+        save_secret_sync(&secrets, "byok_api_key", secret_tok).unwrap();
+        let mut settings = AppSettings::default();
+        settings.execution_mode = ExecutionMode::Local;
+        settings.llm_base_url = "http://127.0.0.1:9/v1".to_string();
+        settings.byok_secret_key = Some("byok_api_key".to_string());
+        save_settings_to_repo(&repo, &settings).unwrap();
+
+        let active_recording: Arc<Mutex<Option<ActiveRecordingHandle>>> =
+            Arc::new(Mutex::new(None));
+        let active_simulation = Arc::new(AtomicBool::new(false));
+        let detail = run_simulated_meeting_sync(
+            &repo,
+            &db_path,
+            &active_recording,
+            &active_simulation,
+            None,
+            Some("enterprise_sales"),
+            true,
+        )
+        .unwrap();
+
+        let reply = ask_helpy_companion_core(
+            &repo,
+            &db_path,
+            &secrets,
+            "What action items are still open from Acme?",
+            Some(&detail.meeting.id),
+        )
+        .unwrap();
+
+        assert_eq!(reply.source_mode, "local_knowledge");
+        assert!(reply.cited_meeting_ids.contains(&detail.meeting.id));
+        assert!(reply.answer.contains("open action item"));
+        assert!(!reply.answer.contains(secret_tok));
+        assert!(!reply.suggested_actions.is_empty());
     }
 }

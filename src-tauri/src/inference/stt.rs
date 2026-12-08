@@ -1,3 +1,5 @@
+use std::ffi::{CStr, CString};
+use std::os::raw::{c_char, c_int};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -538,6 +540,179 @@ impl SttEngine for CloudWhisperStt {
     }
 
     fn unload(&mut self) {
+        self.loaded = false;
+    }
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn helpy_apple_speech_transcribe_wav(
+        wav_path: *const c_char,
+        locale_id: *const c_char,
+        out_buf: *mut c_char,
+        out_buf_len: usize,
+    ) -> c_int;
+}
+
+/// Native macOS Speech.framework on-device transcription engine requiring zero downloads.
+#[derive(Debug, Clone)]
+pub struct AppleSpeechStt {
+    pub locale: String,
+    loaded: bool,
+}
+
+impl AppleSpeechStt {
+    pub fn new(locale: impl Into<String>) -> Self {
+        let raw = locale.into();
+        let clean = if raw.trim().is_empty() {
+            "en-US".to_string()
+        } else {
+            raw.trim().to_string()
+        };
+        Self {
+            locale: clean,
+            loaded: false,
+        }
+    }
+
+    fn transcribe_wav_file(&self, wav_path: &std::path::Path) -> HelpyResult<String> {
+        #[cfg(target_os = "macos")]
+        {
+            let path_cstr = CString::new(wav_path.to_string_lossy().as_ref()).map_err(|_| {
+                HelpyError::Inference("WAV path contains an interior null byte".to_string())
+            })?;
+            let locale_cstr = CString::new(self.locale.as_str()).map_err(|_| {
+                HelpyError::Inference("Locale contains an interior null byte".to_string())
+            })?;
+            let mut out_buf = vec![0 as c_char; 8192];
+            let rc = unsafe {
+                helpy_apple_speech_transcribe_wav(
+                    path_cstr.as_ptr(),
+                    locale_cstr.as_ptr(),
+                    out_buf.as_mut_ptr(),
+                    out_buf.len(),
+                )
+            };
+            if rc == 0 {
+                let text = unsafe { CStr::from_ptr(out_buf.as_ptr()) }
+                    .to_string_lossy()
+                    .trim()
+                    .to_string();
+                return Ok(text);
+            }
+            if rc == 1 {
+                return Ok(String::new());
+            }
+            let detail = unsafe { CStr::from_ptr(out_buf.as_ptr()) }
+                .to_string_lossy()
+                .trim()
+                .to_string();
+            tracing::warn!(rc = rc, detail = %detail, "Apple Speech chunk transcription skipped");
+            Ok(String::new())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = wav_path;
+            Ok(String::new())
+        }
+    }
+}
+
+impl SttEngine for AppleSpeechStt {
+    fn load(&mut self) -> HelpyResult<()> {
+        self.loaded = true;
+        Ok(())
+    }
+
+    fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+
+    fn transcribe(&mut self, burst: &SpeechBurst) -> HelpyResult<String> {
+        if !self.loaded {
+            return Err(HelpyError::Inference(
+                "AppleSpeechStt cannot transcribe before load()".to_string(),
+            ));
+        }
+        if burst.samples.is_empty() {
+            return Ok(String::new());
+        }
+        let temp_wav = NamedTempFile::new().map_err(|e| {
+            HelpyError::Inference(format!("failed to create temporary WAV file: {e}"))
+        })?;
+        write_16khz_mono_wav(temp_wav.path(), &burst.samples)?;
+        self.transcribe_wav_file(temp_wav.path())
+    }
+
+    fn unload(&mut self) {
+        self.loaded = false;
+    }
+}
+
+/// Zero-setup bundled local STT engine: uses `whisper-cli` + model when provisioned,
+/// otherwise transparently uses native on-device `AppleSpeechStt`.
+#[derive(Debug)]
+pub struct BundledLocalStt {
+    whisper: Option<WhisperLocalStt>,
+    apple_speech: AppleSpeechStt,
+    loaded: bool,
+}
+
+impl BundledLocalStt {
+    pub fn new(whisper: Option<WhisperLocalStt>, locale: impl Into<String>) -> Self {
+        Self {
+            whisper,
+            apple_speech: AppleSpeechStt::new(locale),
+            loaded: false,
+        }
+    }
+
+    pub fn uses_apple_speech_fallback(&self) -> bool {
+        self.whisper.is_none()
+    }
+}
+
+impl SttEngine for BundledLocalStt {
+    fn load(&mut self) -> HelpyResult<()> {
+        if let Some(ref mut w) = self.whisper {
+            if w.load().is_ok() {
+                self.loaded = true;
+                return Ok(());
+            }
+        }
+        self.whisper = None;
+        self.apple_speech.load()?;
+        self.loaded = true;
+        Ok(())
+    }
+
+    fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+
+    fn transcribe(&mut self, burst: &SpeechBurst) -> HelpyResult<String> {
+        if !self.loaded {
+            return Err(HelpyError::Inference(
+                "BundledLocalStt cannot transcribe before load()".to_string(),
+            ));
+        }
+        if let Some(ref mut w) = self.whisper {
+            match w.transcribe(burst) {
+                Ok(text) => return Ok(text),
+                Err(err) => {
+                    tracing::warn!("whisper local failed, falling back to Apple Speech: {err}");
+                    self.apple_speech.load()?;
+                }
+            }
+        }
+        self.apple_speech.transcribe(burst)
+    }
+
+    fn unload(&mut self) {
+        if let Some(ref mut w) = self.whisper {
+            w.unload();
+        }
+        self.apple_speech.unload();
         self.loaded = false;
     }
 }

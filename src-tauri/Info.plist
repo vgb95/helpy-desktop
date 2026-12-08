@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Helpy captures your microphone locally to transcribe your side of the meeting on-device.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Helpy optionally captures system audio locally via ScreenCaptureKit to transcribe remote meeting participants.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Helpy uses Apple on-device Speech Recognition as a zero-setup local transcription engine.</string>
+  <key>NSCalendarsUsageDescription</key>
+  <string>Helpy reads upcoming calendar events locally to prepare pre-meeting briefs.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>Helpy reads upcoming calendar events locally to prepare pre-meeting briefs.</string>
+</dict>
+</plist>

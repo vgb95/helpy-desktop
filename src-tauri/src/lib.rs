@@ -100,6 +100,7 @@ pub fn run() {
             commands::provision_local_runtime,
             commands::sync_telemetry_to_webapp,
             commands::publish_shareable_summary,
+            commands::ask_helpy_companion,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Helpy");
