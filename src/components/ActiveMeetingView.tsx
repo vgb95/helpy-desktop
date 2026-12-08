@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   Calendar,
   ChevronDown,
   ChevronUp,
   Cpu,
+  FilePlus2,
   FileText,
   Mic,
   Play,
@@ -16,6 +18,7 @@ import type {
   AppSettings,
   AudioLevels,
   CalendarEvent,
+  LocalRuntimeStatus,
   Meeting,
   PreMeetingBrief,
   SimulationScenario,
@@ -30,13 +33,17 @@ interface ActiveMeetingViewProps {
   initialAudioLevels: AudioLevels;
   isRecording: boolean;
   isSimulating: boolean;
+  isAiGenerating?: boolean;
   selectedScenario: SimulationScenario;
   settings: AppSettings;
+  runtimeStatus?: LocalRuntimeStatus | null;
   upcomingEvent: CalendarEvent | null;
   preMeetingBrief: PreMeetingBrief | null;
   onChangeScenario: (scenario: SimulationScenario) => void;
   onUpdateManualNotes: (meetingId: string, notes: string) => void;
   onStartMeeting: (title?: string | null) => void;
+  onCreateSoloNote?: (title?: string | null) => void;
+  onGenerateNoteInsights?: (meetingId: string) => void;
   onSimulateMeeting: (scenario: SimulationScenario) => void;
 }
 
@@ -69,18 +76,23 @@ export function ActiveMeetingView({
   initialAudioLevels,
   isRecording,
   isSimulating,
+  isAiGenerating = false,
   selectedScenario,
   settings,
+  runtimeStatus = null,
   upcomingEvent,
   preMeetingBrief,
   onChangeScenario,
   onUpdateManualNotes,
   onStartMeeting,
+  onCreateSoloNote,
+  onGenerateNoteInsights,
   onSimulateMeeting,
 }: ActiveMeetingViewProps) {
   const { t } = useI18n();
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [notesDraft, setNotesDraft] = useState(meeting?.manual_notes ?? "");
+  const [liveMicRms, setLiveMicRms] = useState(initialAudioLevels.mic_rms);
   const [transcriptExpanded, setTranscriptExpanded] = useState(true);
   const [saveStatusKey, setSaveStatusKey] = useState<
     "meeting.synced" | "meeting.saving" | "meeting.savedLocally"
@@ -94,11 +106,26 @@ export function ActiveMeetingView({
     if (!isRecording) {
       return;
     }
+    let mounted = true;
     const timer = window.setInterval(() => {
       setNowSec(Math.floor(Date.now() / 1000));
     }, 1000);
-    return () => window.clearInterval(timer);
-  }, [isRecording]);
+    let unlisten: (() => void) | undefined;
+    void client.onAudioLevels((levels) => {
+      if (mounted) {
+        setLiveMicRms(levels.mic_rms);
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      mounted = false;
+      window.clearInterval(timer);
+      if (unlisten) {
+        unlisten();
+      }
+    };
+  }, [client, isRecording]);
 
   const handleNotesChange = (value: string) => {
     setNotesDraft(value);
@@ -189,7 +216,7 @@ export function ActiveMeetingView({
       <div className="space-y-5">
         {calendarCard}
 
-        <section className="grid gap-4 lg:grid-cols-2">
+        <section className="grid gap-4 lg:grid-cols-3">
           <div className="flex flex-col justify-between rounded-2xl border border-stone-200 bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/85">
             <div>
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-500">
@@ -211,6 +238,36 @@ export function ActiveMeetingView({
               <Mic className="h-4 w-4" aria-hidden="true" />
               {t("meeting.startRecording")}
             </button>
+          </div>
+
+          <div className="flex flex-col justify-between rounded-2xl border border-sky-500/30 bg-sky-500/5 p-6 shadow-xs dark:bg-zinc-900/85">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-500">
+                  <FilePlus2 className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <span className="rounded-full border border-sky-500/30 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                  {t("meeting.soloNoteBadge")}
+                </span>
+              </div>
+              <h2 className="mt-4 text-base font-semibold text-stone-900 dark:text-zinc-100">
+                {t("meeting.soloNoteTitle")}
+              </h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-stone-600 dark:text-zinc-400">
+                {t("meeting.soloNoteDesc")}
+              </p>
+            </div>
+
+            {onCreateSoloNote && (
+              <button
+                type="button"
+                onClick={() => onCreateSoloNote(null)}
+                className="mt-5 inline-flex w-fit items-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-sky-500"
+              >
+                <FilePlus2 className="h-4 w-4" aria-hidden="true" />
+                {t("meeting.soloNoteCta")}
+              </button>
+            )}
           </div>
 
           <div className="flex flex-col justify-between rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-6 shadow-xs dark:bg-zinc-900/85">
@@ -265,6 +322,19 @@ export function ActiveMeetingView({
   }
 
   const timerDisplay = formatTimer(meeting.started_at, meeting.ended_at, nowSec);
+  const sttDisplayName =
+    settings.stt_backend === "bundled_local"
+      ? runtimeStatus?.stt_model_ready
+        ? "whisper-metal"
+        : "apple-speech"
+      : settings.stt_backend;
+  const elapsedSec = Math.max(0, nowSec - meeting.started_at);
+  const showLowMicWarning =
+    isRecording && elapsedSec >= 4 && liveMicRms < 0.0005 && segments.length === 0;
+  const canEnhanceNotes =
+    !isRecording &&
+    !isAiGenerating &&
+    (notesDraft.trim().length > 0 || segments.length > 0);
 
   return (
     <div className="space-y-4">
@@ -322,6 +392,19 @@ export function ActiveMeetingView({
               <span className="ml-1 text-[11px] text-stone-500 dark:text-zinc-400">
                 {t(saveStatusKey)}
               </span>
+              {!isRecording && onGenerateNoteInsights && (
+                <button
+                  type="button"
+                  disabled={!canEnhanceNotes}
+                  onClick={() => onGenerateNoteInsights(meeting.id)}
+                  className="ml-1 inline-flex items-center gap-1.5 rounded-lg bg-[#0A66FF] px-3 py-1 text-[11px] font-semibold text-white shadow-xs transition hover:bg-blue-500 disabled:opacity-45"
+                >
+                  <Sparkles className="h-3 w-3" aria-hidden="true" />
+                  {isAiGenerating
+                    ? t("meeting.enhancingWithAi")
+                    : t("meeting.enhanceWithAi")}
+                </button>
+              )}
             </div>
           </div>
 
@@ -359,11 +442,21 @@ export function ActiveMeetingView({
               <Cpu className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
               <span>
                 {t("meeting.llmUnloadedBadge", {
-                  backend: settings.stt_backend,
+                  backend: sttDisplayName,
                   model: settings.stt_model,
                 })}
               </span>
             </div>
+
+            {showLowMicWarning && (
+              <div
+                role="status"
+                className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t("meeting.lowMicWarning")}</span>
+              </div>
+            )}
 
             <div className="mt-3">
               <AudioMeters

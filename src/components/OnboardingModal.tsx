@@ -565,8 +565,20 @@ export function OnboardingModal({
 
                 <div
                   data-testid="onboarding-llm-readiness"
-                  className="grid gap-2 sm:grid-cols-3"
+                  className="grid gap-2 sm:grid-cols-4"
                 >
+                  <div className="rounded-xl border border-stone-200/80 bg-white/80 px-3 py-2 text-[11px] dark:border-zinc-800 dark:bg-zinc-950/70">
+                    <p className="text-[10px] text-stone-500 uppercase dark:text-zinc-400">
+                      {t("onboarding.chipSttLabel")}
+                    </p>
+                    <p className="mt-0.5 font-semibold text-stone-900 dark:text-zinc-100">
+                      {activeRuntime?.stt_model_ready
+                        ? t("onboarding.statusWhisperMetal")
+                        : activeRuntime?.stt_engine_ready
+                          ? t("onboarding.statusAppleSpeech")
+                          : t("onboarding.statusAutoInstall")}
+                    </p>
+                  </div>
                   <div className="rounded-xl border border-stone-200/80 bg-white/80 px-3 py-2 text-[11px] dark:border-zinc-800 dark:bg-zinc-950/70">
                     <p className="text-[10px] text-stone-500 uppercase dark:text-zinc-400">
                       {t("onboarding.chipEngineLabel")}

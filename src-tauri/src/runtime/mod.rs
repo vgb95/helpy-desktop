@@ -10,8 +10,8 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{HelpyError, HelpyResult};
 use llama_server::{
-    resolve_gguf_model_path, resolve_llama_server_binary, spec_for_pack_id,
-    MANAGED_LLAMA_BASE_URL, PACK_ULTRA_ID,
+    resolve_gguf_model_path, resolve_llama_server_binary, resolve_whisper_cli_binary,
+    resolve_whisper_model_path, spec_for_pack_id, MANAGED_LLAMA_BASE_URL, PACK_ULTRA_ID,
 };
 
 pub const PACK_COMPACT_ID: &str = "helpy-compact-local";
@@ -77,6 +77,10 @@ pub struct LocalRuntimeStatus {
     pub llm_model_size_mb: u64,
     #[serde(default)]
     pub llm_endpoint: String,
+    #[serde(default)]
+    pub stt_engine_ready: bool,
+    #[serde(default)]
+    pub stt_model_ready: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,6 +302,9 @@ impl LocalRuntimeManager {
         let llm_engine_ready = resolve_llama_server_binary(resource_dir, &runtime_root).is_some();
         let resolved_model = resolve_gguf_model_path(&runtime_root, &selected_pack.id);
         let llm_model_ready = resolved_model.is_some();
+        let stt_engine_ready =
+            resolve_whisper_cli_binary(resource_dir, &runtime_root).is_some() || cfg!(target_os = "macos");
+        let stt_model_ready = resolve_whisper_model_path(&runtime_root).is_some();
         let spec_default = spec_for_pack_id(&selected_pack.id);
         let llm_model_file = resolved_model
             .as_ref()
@@ -365,6 +372,8 @@ impl LocalRuntimeManager {
             llm_model_file,
             llm_model_size_mb,
             llm_endpoint: MANAGED_LLAMA_BASE_URL.to_string(),
+            stt_engine_ready,
+            stt_model_ready,
         }
     }
 
@@ -467,6 +476,9 @@ impl LocalRuntimeManager {
         let llm_engine_ready = resolve_llama_server_binary(None, &runtime_root).is_some();
         let resolved_model = resolve_gguf_model_path(&runtime_root, &selected_pack.id);
         let llm_model_ready = resolved_model.is_some();
+        let stt_engine_ready =
+            resolve_whisper_cli_binary(None, &runtime_root).is_some() || cfg!(target_os = "macos");
+        let stt_model_ready = resolve_whisper_model_path(&runtime_root).is_some();
 
         Ok(LocalRuntimeStatus {
             hardware: hw,
@@ -492,6 +504,8 @@ impl LocalRuntimeManager {
                 .map(|(spec, _)| spec.approx_size_mb)
                 .unwrap_or(spec_default.approx_size_mb),
             llm_endpoint: MANAGED_LLAMA_BASE_URL.to_string(),
+            stt_engine_ready,
+            stt_model_ready,
         })
     }
 }

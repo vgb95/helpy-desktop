@@ -642,6 +642,21 @@ impl MeetingRepository {
         tx.commit()?;
         Ok(updated)
     }
+
+    /// Wipes all user meetings, transcript segments, dispatch logs, connectors, settings,
+    /// and FTS5 index entries inside a single transaction for Factory Reset / Clean Reinstall.
+    pub fn reset_all_data(&self) -> HelpyResult<()> {
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM dispatch_logs", [])?;
+        tx.execute("DELETE FROM transcript_segments", [])?;
+        tx.execute("DELETE FROM meetings", [])?;
+        tx.execute("DELETE FROM connectors", [])?;
+        tx.execute("DELETE FROM app_settings", [])?;
+        tx.execute("DELETE FROM meetings_fts", [])?;
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 fn fetch_meeting_conn(conn: &Connection, id: &str) -> HelpyResult<Meeting> {

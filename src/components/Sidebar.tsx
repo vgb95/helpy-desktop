@@ -3,6 +3,7 @@ import {
   Building2,
   Cloud,
   Cpu,
+  FilePlus2,
   LogOut,
   MessageCircle,
   Mic,
@@ -35,6 +36,7 @@ interface SidebarProps {
   isHighlighted?: boolean;
   onStartMeeting: (title?: string | null) => void;
   onStopMeeting: () => void;
+  onCreateSoloNote?: (title?: string | null) => void;
   onSimulateMeeting: () => void;
   onOpenOnboarding: () => void;
   onOpenCompanion: () => void;
@@ -74,6 +76,7 @@ export function Sidebar({
   isHighlighted = false,
   onStartMeeting,
   onStopMeeting,
+  onCreateSoloNote,
   onSimulateMeeting,
   onOpenOnboarding,
   onOpenCompanion,
@@ -188,6 +191,18 @@ export function Sidebar({
             >
               <Mic className="h-3.5 w-3.5" aria-hidden="true" />
               {t("sidebar.startMeeting")}
+            </button>
+          )}
+
+          {onCreateSoloNote && (
+            <button
+              type="button"
+              disabled={isRecording || isProcessing || isSimulating || isBusy}
+              onClick={() => onCreateSoloNote(null)}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs font-semibold text-stone-700 transition hover:bg-stone-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <FilePlus2 className="h-3.5 w-3.5 text-indigo-500" aria-hidden="true" />
+              {t("sidebar.newSoloNote")}
             </button>
           )}
 

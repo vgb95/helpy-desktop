@@ -160,6 +160,8 @@ export interface LocalRuntimeStatus {
   llm_model_file?: string | null;
   llm_model_size_mb?: number;
   llm_endpoint?: string;
+  stt_engine_ready?: boolean;
+  stt_model_ready?: boolean;
 }
 
 export interface RuntimeProgressEvent {

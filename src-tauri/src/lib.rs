@@ -103,6 +103,9 @@ pub fn run() {
             commands::sync_telemetry_to_webapp,
             commands::publish_shareable_summary,
             commands::ask_helpy_companion,
+            commands::create_solo_note,
+            commands::generate_note_insights,
+            commands::factory_reset_workspace,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Helpy");

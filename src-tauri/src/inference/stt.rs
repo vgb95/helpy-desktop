@@ -8,7 +8,6 @@ use std::time::Duration;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 use crate::audio::{compute_rms, write_16khz_mono_wav};
@@ -143,6 +142,12 @@ impl WhisperLocalStt {
 impl SttEngine for WhisperLocalStt {
     fn load(&mut self) -> HelpyResult<()> {
         self.validate_paths()?;
+        #[cfg(target_os = "macos")]
+        if let Some(dir) = self.binary_path.parent() {
+            let _ = Command::new("/usr/bin/xattr")
+                .args(["-cr", &dir.to_string_lossy()])
+                .status();
+        }
         self.active_handle = Some(LoadedWhisperHandle {
             binary_path: self.binary_path.clone(),
             model_path: self.model_path.clone(),
@@ -165,12 +170,24 @@ impl SttEngine for WhisperLocalStt {
             return Ok(String::new());
         }
 
-        let temp_wav = NamedTempFile::new().map_err(|e| {
-            HelpyError::Inference(format!("failed to create temporary WAV file: {e}"))
-        })?;
+        let temp_wav = tempfile::Builder::new()
+            .prefix("helpy-stt-")
+            .suffix(".wav")
+            .tempfile()
+            .map_err(|e| {
+                HelpyError::Inference(format!("failed to create temporary WAV file: {e}"))
+            })?;
         write_16khz_mono_wav(temp_wav.path(), &burst.samples)?;
 
         let mut cmd = Command::new(&handle.binary_path);
+        if let Some(bin_dir) = handle.binary_path.parent() {
+            let dir_str = bin_dir.to_string_lossy().into_owned();
+            if !dir_str.is_empty() {
+                cmd.env("DYLD_LIBRARY_PATH", &dir_str);
+                cmd.env("DYLD_FALLBACK_LIBRARY_PATH", &dir_str);
+                cmd.env("GGML_BACKEND_PATH", &dir_str);
+            }
+        }
         match handle.backend {
             WhisperBackend::WhisperCpp => {
                 let model = handle.model_path.as_ref().ok_or_else(|| {
@@ -182,7 +199,8 @@ impl SttEngine for WhisperLocalStt {
                     .arg(temp_wav.path())
                     .arg("-l")
                     .arg(&handle.language)
-                    .arg("-nt");
+                    .arg("-nt")
+                    .arg("-np");
             }
             WhisperBackend::MlxWhisper => {
                 let model_arg = handle
@@ -217,8 +235,8 @@ impl SttEngine for WhisperLocalStt {
             )));
         }
 
-        let transcript = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        Ok(transcript)
+        let raw = String::from_utf8_lossy(&output.stdout);
+        Ok(sanitize_whisper_output(&raw))
     }
 
     fn unload(&mut self) {
@@ -452,9 +470,13 @@ impl SttEngine for CloudWhisperStt {
         let endpoint_url = self.validate_config()?;
         let api_key = self.resolve_api_key_at_call_time()?;
 
-        let temp_wav = NamedTempFile::new().map_err(|e| {
-            HelpyError::Inference(format!("failed to create temporary WAV file: {e}"))
-        })?;
+        let temp_wav = tempfile::Builder::new()
+            .prefix("helpy-cloud-stt-")
+            .suffix(".wav")
+            .tempfile()
+            .map_err(|e| {
+                HelpyError::Inference(format!("failed to create temporary WAV file: {e}"))
+            })?;
         write_16khz_mono_wav(temp_wav.path(), &burst.samples)?;
         let wav_bytes = std::fs::read(temp_wav.path()).map_err(|e| {
             HelpyError::Inference(format!("failed to read temporary WAV file: {e}"))
@@ -637,9 +659,13 @@ impl SttEngine for AppleSpeechStt {
         if burst.samples.is_empty() {
             return Ok(String::new());
         }
-        let temp_wav = NamedTempFile::new().map_err(|e| {
-            HelpyError::Inference(format!("failed to create temporary WAV file: {e}"))
-        })?;
+        let temp_wav = tempfile::Builder::new()
+            .prefix("helpy-apple-stt-")
+            .suffix(".wav")
+            .tempfile()
+            .map_err(|e| {
+                HelpyError::Inference(format!("failed to create temporary WAV file: {e}"))
+            })?;
         write_16khz_mono_wav(temp_wav.path(), &burst.samples)?;
         self.transcribe_wav_file(temp_wav.path())
     }
@@ -715,6 +741,37 @@ impl SttEngine for BundledLocalStt {
         self.apple_speech.unload();
         self.loaded = false;
     }
+}
+
+/// Strips Whisper blank/non-speech markers and normalizes line breaks into clean prose.
+pub fn sanitize_whisper_output(raw: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let is_marker = matches!(
+            lower.as_str(),
+            "[blank_audio]"
+                | "[silence]"
+                | "(silence)"
+                | "[music]"
+                | "(music)"
+                | "[applause]"
+                | "(applause)"
+                | "[laughter]"
+                | "(laughter)"
+                | "[inaudible]"
+                | "(inaudible)"
+                | "[no_speech]"
+        ) || (trimmed.starts_with('[') && trimmed.ends_with(']') && lower.contains("blank"));
+        if !is_marker {
+            parts.push(trimmed.to_string());
+        }
+    }
+    parts.join(" ").trim().to_string()
 }
 
 fn build_multipart_whisper_payload(
@@ -938,5 +995,14 @@ mod tests {
         assert!(body_lossy.contains(DEFAULT_GROQ_STT_MODEL));
         assert!(body_lossy.contains("Helpy, ScreenCaptureKit"));
         assert!(requests[0].body.windows(4).any(|w| w == b"RIFF"));
+    }
+
+    #[test]
+    fn v07_whisper_output_sanitizes_blank_markers_and_preserves_speech() {
+        assert_eq!(sanitize_whisper_output("  [BLANK_AUDIO]\n[Silence]  "), "");
+        assert_eq!(
+            sanitize_whisper_output("[BLANK_AUDIO]\nHola equipo\n  vamos a lanzar Helpy.  \n(music)"),
+            "Hola equipo vamos a lanzar Helpy."
+        );
     }
 }

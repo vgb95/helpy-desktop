@@ -26,6 +26,7 @@ pub struct AdaptiveFrameVad {
     sample_rate: u32,
     min_rms_threshold: f32,
     noise_floor_rms: f32,
+    noise_margin_multiplier: f32,
     min_speech_band_ratio: f32,
     min_zcr: f32,
     max_zcr: f32,
@@ -44,9 +45,23 @@ impl AdaptiveFrameVad {
             sample_rate: sample_rate.max(8_000),
             min_rms_threshold: 0.008,
             noise_floor_rms: 0.002,
+            noise_margin_multiplier: 2.5,
             min_speech_band_ratio: 0.45,
             min_zcr: 0.004,
             max_zcr: 0.38,
+        }
+    }
+
+    /// Creates a responsive detector tuned for real-world laptop microphones and solo voice notes.
+    pub fn new_live_mic(sample_rate: u32) -> Self {
+        Self {
+            sample_rate: sample_rate.max(8_000),
+            min_rms_threshold: 0.0025,
+            noise_floor_rms: 0.0008,
+            noise_margin_multiplier: 1.65,
+            min_speech_band_ratio: 0.22,
+            min_zcr: 0.001,
+            max_zcr: 0.50,
         }
     }
 
@@ -107,7 +122,8 @@ impl VadEngine for AdaptiveFrameVad {
         }
 
         let rms = compute_rms(frame_16khz);
-        let dynamic_threshold = (self.noise_floor_rms * 2.5).max(self.min_rms_threshold);
+        let dynamic_threshold =
+            (self.noise_floor_rms * self.noise_margin_multiplier).max(self.min_rms_threshold);
         if rms < dynamic_threshold {
             self.noise_floor_rms =
                 (0.98 * self.noise_floor_rms + 0.02 * rms).clamp(0.0005, 0.02);
@@ -163,6 +179,15 @@ impl SileroOnnxVad {
             onnx: None,
             fallback: AdaptiveFrameVad::default(),
             threshold: 0.5,
+        }
+    }
+
+    /// Creates a live microphone fallback VAD sensitive enough for soft speech and laptop mics.
+    pub fn new_live_fallback() -> Self {
+        Self {
+            onnx: None,
+            fallback: AdaptiveFrameVad::new_live_mic(TARGET_SAMPLE_RATE_HZ),
+            threshold: 0.4,
         }
     }
 
@@ -231,6 +256,14 @@ impl SileroOnnxVad {
         match path {
             Some(p) if p.exists() => Self::from_onnx_path(p),
             _ => Ok(Self::new_fallback()),
+        }
+    }
+
+    /// Same as `load_or_fallback`, tuned for live microphone solo dictation and meetings.
+    pub fn load_or_live_fallback(path: Option<&Path>) -> HelpyResult<Self> {
+        match path {
+            Some(p) if p.exists() => Self::from_onnx_path(p),
+            _ => Ok(Self::new_live_fallback()),
         }
     }
 
@@ -397,6 +430,18 @@ impl Default for SpeechChunkerConfig {
             min_burst_ms: 15_000,
             max_burst_ms: 30_000,
             hangover_ms: 800,
+            sample_rate: TARGET_SAMPLE_RATE_HZ,
+        }
+    }
+}
+
+impl SpeechChunkerConfig {
+    /// Responsive chunking window so live captions appear every 2.5-8 seconds while speaking.
+    pub fn live_interactive() -> Self {
+        Self {
+            min_burst_ms: 2_500,
+            max_burst_ms: 8_000,
+            hangover_ms: 700,
             sample_rate: TARGET_SAMPLE_RATE_HZ,
         }
     }

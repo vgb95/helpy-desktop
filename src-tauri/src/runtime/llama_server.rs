@@ -15,6 +15,29 @@ use crate::error::{HelpyError, HelpyResult};
 pub const MANAGED_LLAMA_PORT: u16 = 11435;
 pub const MANAGED_LLAMA_BASE_URL: &str = "http://127.0.0.1:11435/v1";
 pub const PACK_ULTRA_ID: &str = "helpy-ultra-local";
+pub const DEFAULT_WHISPER_MODEL_FILENAME: &str = "ggml-base-q5_1.bin";
+
+/// Curated local Whisper GGML model specification for zero-setup transcription.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhisperModelSpec {
+    pub model_alias: String,
+    pub filename: String,
+    pub download_url: String,
+    pub approx_size_mb: u64,
+    pub min_valid_bytes: u64,
+}
+
+/// Returns the default multilingual Whisper GGML model (`base-q5_1`, ~60 MB, EN+ES).
+pub fn default_whisper_model_spec() -> WhisperModelSpec {
+    WhisperModelSpec {
+        model_alias: "whisper-base-q5_1".to_string(),
+        filename: DEFAULT_WHISPER_MODEL_FILENAME.to_string(),
+        download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin"
+            .to_string(),
+        approx_size_mb: 60,
+        min_valid_bytes: 50 * 1024 * 1024,
+    }
+}
 
 const GITHUB_RELEASES_URL: &str =
     "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10";
@@ -117,6 +140,61 @@ pub fn resolve_llama_server_binary(
     None
 }
 
+/// Resolves the `whisper-cli` executable from bundled app resources, runtime cache, dev manifest dir, or PATH.
+pub fn resolve_whisper_cli_binary(
+    resource_dir: Option<&Path>,
+    runtime_root: &Path,
+) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(res) = resource_dir {
+        candidates.push(
+            res.join("resources")
+                .join("runtime")
+                .join("whisper")
+                .join("whisper-cli"),
+        );
+        candidates.push(res.join("runtime").join("whisper").join("whisper-cli"));
+    }
+    candidates.push(runtime_root.join("whisper").join("whisper-cli"));
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("runtime")
+            .join("whisper")
+            .join("whisper-cli"),
+    );
+
+    for candidate in candidates {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    if let Some(path_os) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_os) {
+            for bin_name in ["whisper-cli", "whisper-cpp"] {
+                let candidate = dir.join(bin_name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Finds a verified Whisper GGML `.bin` model under `<runtime_root>/models/`.
+pub fn resolve_whisper_model_path(runtime_root: &Path) -> Option<PathBuf> {
+    let spec = default_whisper_model_spec();
+    let candidate = runtime_root.join("models").join(&spec.filename);
+    if is_valid_gguf_file(&candidate, spec.min_valid_bytes) {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 /// Finds a verified `.gguf` file under `<runtime_root>/models/` matching `pack_id` (or any valid pack).
 pub fn resolve_gguf_model_path(runtime_root: &Path, pack_id: &str) -> Option<(GgufModelSpec, PathBuf)> {
     let models_dir = runtime_root.join("models");
@@ -148,6 +226,33 @@ pub fn download_file_resumable<F>(
     dest_path: &Path,
     stage_name: &str,
     approx_total_mb: u64,
+    progress_cb: F,
+) -> HelpyResult<()>
+where
+    F: FnMut(&str, u8, Option<u64>, Option<u64>, Option<String>),
+{
+    download_file_resumable_with_range(
+        url,
+        dest_path,
+        stage_name,
+        approx_total_mb,
+        20,
+        70,
+        "Downloading local LLM",
+        progress_cb,
+    )
+}
+
+/// Downloads a file with HTTP Range resume and custom progress percentage bounds `[base_pct, base_pct + span_pct]`.
+#[allow(clippy::too_many_arguments)]
+pub fn download_file_resumable_with_range<F>(
+    url: &str,
+    dest_path: &Path,
+    stage_name: &str,
+    approx_total_mb: u64,
+    base_pct: u8,
+    span_pct: u8,
+    label: &str,
     mut progress_cb: F,
 ) -> HelpyResult<()>
 where
@@ -157,12 +262,19 @@ where
         fs::create_dir_all(parent)?;
     }
 
-    let part_path = dest_path.with_extension("gguf.part");
+    let part_name = format!(
+        "{}.part",
+        dest_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("download.bin")
+    );
+    let part_path = dest_path.with_file_name(part_name);
     let existing_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
 
     let client = Client::builder()
         .timeout(Duration::from_secs(1800))
-        .user_agent("helpy-desktop/0.6.0")
+        .user_agent("helpy-desktop/0.7.0")
         .build()
         .map_err(|e| HelpyError::Llm(format!("failed to initialize download client: {e}")))?;
 
@@ -216,15 +328,16 @@ where
 
         if last_emit.elapsed() >= Duration::from_millis(350) {
             let downloaded_mb = downloaded_bytes / (1024 * 1024);
-            let raw_pct = ((downloaded_bytes as f64 / total_bytes.max(1) as f64) * 70.0)
-                .clamp(0.0, 70.0) as u8;
-            let overall_pct = (20 + raw_pct).min(90);
+            let span = f64::from(span_pct);
+            let raw_pct = ((downloaded_bytes as f64 / total_bytes.max(1) as f64) * span)
+                .clamp(0.0, span) as u8;
+            let overall_pct = base_pct.saturating_add(raw_pct).min(95);
             progress_cb(
                 stage_name,
                 overall_pct,
                 Some(downloaded_mb),
                 Some(total_mb),
-                Some(format!("Downloading local LLM ({downloaded_mb} / {total_mb} MB)")),
+                Some(format!("{label} ({downloaded_mb} / {total_mb} MB)")),
             );
             last_emit = Instant::now();
         }

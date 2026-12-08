@@ -55,6 +55,7 @@ interface HistorySettingsViewProps {
   onTestAudio: () => Promise<AudioDiagnosticReport>;
   onTestLlm: () => Promise<string>;
   onProvisionLocalRuntime?: (packId?: string | null) => Promise<LocalRuntimeStatus>;
+  onFactoryReset?: () => Promise<void>;
   onOpenOnboarding: () => void;
   onOpenTour?: () => void;
 }
@@ -124,10 +125,13 @@ export function HistorySettingsView({
   onTestAudio,
   onTestLlm,
   onProvisionLocalRuntime,
+  onFactoryReset,
   onOpenOnboarding,
   onOpenTour,
 }: HistorySettingsViewProps) {
   const { setLanguage, t } = useI18n();
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
   const [activeSection, setActiveSection] = useState<SectionFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<MeetingSearchResult[] | null>(null);
@@ -991,6 +995,57 @@ export function HistorySettingsView({
             <p className="mt-3 text-xs font-medium text-emerald-600 dark:text-emerald-400">
               {settingsFeedback}
             </p>
+          )}
+
+          {onFactoryReset && (
+            <div className="mt-5 rounded-xl border border-rose-500/30 bg-rose-500/5 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                    {t("history.resetTitle")}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-stone-600 dark:text-zinc-400">
+                    {t("history.resetDesc")}
+                  </p>
+                </div>
+                {confirmReset ? (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={resetBusy}
+                      onClick={() => {
+                        setResetBusy(true);
+                        void onFactoryReset().finally(() => {
+                          setResetBusy(false);
+                          setConfirmReset(false);
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      {resetBusy ? t("history.resetting") : t("history.confirmReset")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resetBusy}
+                      onClick={() => setConfirmReset(false)}
+                      className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                    >
+                      {t("history.cancelReset")}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-500/10 dark:text-rose-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    {t("history.resetButton")}
+                  </button>
+                )}
+              </div>
+            </div>
           )}
         </section>
       )}

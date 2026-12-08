@@ -41,13 +41,14 @@ use crate::llm::schema::{
     MeetingInsights, MeetingLanguage, SuggestionType,
 };
 use crate::llm::{
-    ChatMessage, InsightsEngine, LlmBackend, LlmConfig, LlmProvider, OpenAiCompatibleLlmClient,
-    DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, GEMMA3_4B_MODEL,
-    OPENROUTER_FREE_MODEL,
+    build_insights_messages, parse_and_validate_insights, ChatMessage, InsightsEngine, LlmBackend,
+    LlmConfig, LlmProvider, OpenAiCompatibleLlmClient, DEFAULT_OLLAMA_BASE_URL,
+    DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, GEMMA3_4B_MODEL, OPENROUTER_FREE_MODEL,
 };
 use crate::runtime::llama_server::{
-    download_file_resumable, ensure_llama_server_binary, resolve_gguf_model_path,
-    resolve_llama_server_binary, spec_for_pack_id, ManagedLlamaServer, MANAGED_LLAMA_BASE_URL,
+    default_whisper_model_spec, download_file_resumable_with_range, ensure_llama_server_binary,
+    resolve_gguf_model_path, resolve_llama_server_binary, resolve_whisper_cli_binary,
+    resolve_whisper_model_path, spec_for_pack_id, ManagedLlamaServer, MANAGED_LLAMA_BASE_URL,
 };
 use crate::runtime::{LocalRuntimeManager, LocalRuntimeStatus};
 use crate::secrets::{redact_known_secrets, SecretStore};
@@ -476,18 +477,21 @@ pub async fn start_meeting(
     let secrets = Arc::clone(&state.secrets);
     let active_arc = Arc::clone(&state.active_recording);
     let managed_llm = Arc::clone(&state.managed_llm);
+    let db_path = state.db_path.clone();
+    let resource_dir = state.resource_dir.clone();
     let app_handle = state.app_handle.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         // Ensure 0 MB LLM RAM during active call capture.
         managed_llm.stop();
-        start_meeting_sync(
+        start_meeting_sync_with_runtime(
             &repo,
             &secrets,
             &active_arc,
             Some(&app_handle),
             title,
             use_fixture_audio.unwrap_or(false),
+            Some((&db_path, resource_dir.as_deref())),
         )
     })
     .await
@@ -975,6 +979,60 @@ pub async fn ask_helpy_companion(
     .map_err(|e| HelpyError::Llm(format!("ask_helpy_companion worker failed: {e}")))?
 }
 
+/// Creates a standalone Solo Note / personal memo ready for immediate Markdown typing and AI structuring.
+#[tauri::command]
+pub async fn create_solo_note(
+    state: State<'_, AppState>,
+    title: Option<String>,
+) -> HelpyResult<MeetingDetail> {
+    let repo = state.repo()?;
+    let app_handle = state.app_handle.clone();
+    create_solo_note_sync(&repo, Some(&app_handle), title)
+}
+
+/// Generates or refreshes structured AI insights directly from manual notes and/or spoken segments.
+#[tauri::command]
+pub async fn generate_note_insights(
+    state: State<'_, AppState>,
+    meeting_id: String,
+) -> HelpyResult<MeetingDetail> {
+    let repo = state.repo()?;
+    let secrets = Arc::clone(&state.secrets);
+    let managed_llm = Arc::clone(&state.managed_llm);
+    let db_path = state.db_path.clone();
+    let resource_dir = state.resource_dir.clone();
+    let app_handle = state.app_handle.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        generate_note_insights_sync_with_runtime(
+            &repo,
+            &secrets,
+            Some(&app_handle),
+            &meeting_id,
+            Some((&managed_llm, &db_path, resource_dir.as_deref())),
+        )
+    })
+    .await
+    .map_err(|e| HelpyError::Llm(format!("generate_note_insights worker failed: {e}")))?
+}
+
+/// Performs a clean Factory Reset wiping local SQLite data, downloaded models, Keychain keys, and temp files.
+#[tauri::command]
+pub async fn factory_reset_workspace(state: State<'_, AppState>) -> HelpyResult<AppSnapshot> {
+    let repo = state.repo()?;
+    let db_path = state.db_path.clone();
+    let secrets = Arc::clone(&state.secrets);
+    let active_arc = Arc::clone(&state.active_recording);
+    let managed_llm = Arc::clone(&state.managed_llm);
+    state.active_simulation.store(false, Ordering::Release);
+    tauri::async_runtime::spawn_blocking(move || {
+        managed_llm.stop();
+        factory_reset_workspace_sync(&repo, &db_path, &secrets, &active_arc)
+    })
+    .await
+    .map_err(|e| HelpyError::Validation(format!("factory_reset_workspace worker failed: {e}")))?
+}
+
 /// Helper invoked by the system tray `Start Meeting` menu item.
 pub fn trigger_start_from_tray(app_handle: &AppHandle) -> HelpyResult<MeetingDetail> {
     let state = app_handle.state::<AppState>();
@@ -982,7 +1040,15 @@ pub fn trigger_start_from_tray(app_handle: &AppHandle) -> HelpyResult<MeetingDet
     let secrets = Arc::clone(&state.secrets);
     let active_arc = Arc::clone(&state.active_recording);
     state.managed_llm.stop();
-    start_meeting_sync(&repo, &secrets, &active_arc, Some(app_handle), None, false)
+    start_meeting_sync_with_runtime(
+        &repo,
+        &secrets,
+        &active_arc,
+        Some(app_handle),
+        None,
+        false,
+        Some((&state.db_path, state.resource_dir.as_deref())),
+    )
 }
 
 /// Helper invoked by the system tray `Stop Meeting` menu item.
@@ -1258,6 +1324,26 @@ pub fn start_meeting_sync(
     title: Option<String>,
     use_fixture_audio: bool,
 ) -> HelpyResult<MeetingDetail> {
+    start_meeting_sync_with_runtime(
+        repo,
+        secrets,
+        active_recording,
+        app_handle,
+        title,
+        use_fixture_audio,
+        None,
+    )
+}
+
+pub fn start_meeting_sync_with_runtime(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
+    app_handle: Option<&AppHandle>,
+    title: Option<String>,
+    use_fixture_audio: bool,
+    runtime_ctx: Option<(&Path, Option<&Path>)>,
+) -> HelpyResult<MeetingDetail> {
     {
         let guard = active_recording
             .lock()
@@ -1285,10 +1371,35 @@ pub fn start_meeting_sync(
         .as_deref()
         .map(PathBuf::from)
         .filter(|p| p.exists());
-    let vad_me = Box::new(SileroOnnxVad::load_or_fallback(vad_path.as_deref())?);
-    let vad_others = Box::new(SileroOnnxVad::load_or_fallback(vad_path.as_deref())?);
+    let (vad_me, vad_others, chunker_config) = if use_fixture_audio {
+        (
+            Box::new(SileroOnnxVad::load_or_fallback(vad_path.as_deref())?),
+            Box::new(SileroOnnxVad::load_or_fallback(vad_path.as_deref())?),
+            SpeechChunkerConfig::default(),
+        )
+    } else {
+        (
+            Box::new(SileroOnnxVad::load_or_live_fallback(vad_path.as_deref())?),
+            Box::new(SileroOnnxVad::load_or_live_fallback(vad_path.as_deref())?),
+            SpeechChunkerConfig::live_interactive(),
+        )
+    };
 
-    let stt = build_stt_engine(&settings, secrets)?;
+    let (runtime_root_opt, resource_dir_opt) = match runtime_ctx {
+        Some((db_path, res_dir)) => {
+            let base_dir = resolve_runtime_base_dir(db_path);
+            let (rt_root, _) = LocalRuntimeManager::resolve_runtime_root(base_dir);
+            (Some(rt_root), res_dir)
+        }
+        None => (None, None),
+    };
+
+    let stt = build_stt_engine_with_runtime(
+        &settings,
+        secrets,
+        resource_dir_opt,
+        runtime_root_opt.as_deref(),
+    )?;
     let capturer = build_audio_capturer(use_fixture_audio)?;
 
     let mut pipeline = AudioInferencePipeline::new(
@@ -1298,7 +1409,7 @@ pub fn start_meeting_sync(
         vad_me,
         vad_others,
         stt,
-        SpeechChunkerConfig::default(),
+        chunker_config,
     );
 
     if let Err(err) = pipeline.start() {
@@ -1540,7 +1651,8 @@ fn run_post_stop_insights_and_auto_dispatch_with_runtime(
         }
         Err(err) => {
             tracing::warn!(meeting_id = %meeting_id, "insights generation failed: {err}");
-            if settings.execution_mode == ExecutionMode::Local && matches!(err, HelpyError::Llm(_))
+            if settings.execution_mode != ExecutionMode::Cloud
+                && matches!(err, HelpyError::Llm(_) | HelpyError::Validation(_))
             {
                 if let Ok(mut current) = repo.get_meeting(meeting_id) {
                     if current.status == MeetingStatus::Failed {
@@ -2107,16 +2219,58 @@ pub fn install_real_local_bundle_sync(
     )?;
 
     let (runtime_root, _) = LocalRuntimeManager::resolve_runtime_root(base_dir);
+
+    let whisper_spec = default_whisper_model_spec();
+    let whisper_dest = runtime_root.join("models").join(&whisper_spec.filename);
+    if resolve_whisper_model_path(&runtime_root).is_none() {
+        emit_event(
+            app_handle,
+            EVENT_RUNTIME_PROGRESS,
+            &RuntimeProgressEvent {
+                stage: "downloading_stt_model".to_string(),
+                percent: 12,
+                downloaded_mb: Some(0),
+                total_mb: Some(whisper_spec.approx_size_mb),
+                detail: Some(format!(
+                    "Downloading {} (~{} MB)...",
+                    whisper_spec.filename, whisper_spec.approx_size_mb
+                )),
+            },
+        );
+        download_file_resumable_with_range(
+            &whisper_spec.download_url,
+            &whisper_dest,
+            "downloading_stt_model",
+            whisper_spec.approx_size_mb,
+            12,
+            15,
+            "Downloading local Whisper STT",
+            |stage, pct, dl_mb, total_mb, detail| {
+                emit_event(
+                    app_handle,
+                    EVENT_RUNTIME_PROGRESS,
+                    &RuntimeProgressEvent {
+                        stage: stage.to_string(),
+                        percent: pct,
+                        downloaded_mb: dl_mb,
+                        total_mb: total_mb,
+                        detail,
+                    },
+                );
+            },
+        )?;
+    }
+
     let llama_bin = ensure_llama_server_binary(
         resource_dir,
         &runtime_root,
-        |stage, pct, dl_mb, total_mb, detail| {
+        |stage, _pct, dl_mb, total_mb, detail| {
             emit_event(
                 app_handle,
                 EVENT_RUNTIME_PROGRESS,
                 &RuntimeProgressEvent {
                     stage: stage.to_string(),
-                    percent: pct,
+                    percent: 28,
                     downloaded_mb: dl_mb,
                     total_mb: total_mb,
                     detail,
@@ -2138,7 +2292,7 @@ pub fn install_real_local_bundle_sync(
             EVENT_RUNTIME_PROGRESS,
             &RuntimeProgressEvent {
                 stage: "downloading_gguf_model".to_string(),
-                percent: 20,
+                percent: 30,
                 downloaded_mb: Some(0),
                 total_mb: Some(spec.approx_size_mb),
                 detail: Some(format!(
@@ -2147,11 +2301,14 @@ pub fn install_real_local_bundle_sync(
                 )),
             },
         );
-        download_file_resumable(
+        download_file_resumable_with_range(
             &spec.download_url,
             &model_dest,
             "downloading_gguf_model",
             spec.approx_size_mb,
+            30,
+            62,
+            "Downloading local LLM",
             |stage, pct, dl_mb, total_mb, detail| {
                 emit_event(
                     app_handle,
@@ -2422,29 +2579,61 @@ pub fn build_stt_engine(
     settings: &AppSettings,
     secrets: &Arc<dyn SecretStore>,
 ) -> HelpyResult<Box<dyn SttEngine>> {
+    build_stt_engine_with_runtime(settings, secrets, None, None)
+}
+
+pub fn build_stt_engine_with_runtime(
+    settings: &AppSettings,
+    secrets: &Arc<dyn SecretStore>,
+    resource_dir: Option<&Path>,
+    runtime_root: Option<&Path>,
+) -> HelpyResult<Box<dyn SttEngine>> {
     let variant: WhisperModelVariant = settings.stt_model.into();
+    let effective_rt = runtime_root
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
     match settings.stt_backend {
         SttBackendOption::BundledLocal => {
             let locale = match settings.ui_language {
                 UiLanguage::Es => "es-ES",
                 UiLanguage::En => "en-US",
             };
-            let whisper = resolve_binary_path(
+            let explicit_bin = resolve_binary_path(
                 settings.whisper_binary_path.as_deref(),
                 &["whisper-cli", "whisper-cpp", "main"],
-            )
-            .and_then(|bin| {
-                let model = settings
-                    .whisper_model_path
-                    .as_deref()
-                    .map(PathBuf::from)
-                    .filter(|p| p.exists())?;
-                Some(WhisperLocalStt::new(
-                    variant,
-                    WhisperBackend::WhisperCpp,
-                    bin,
-                    Some(model),
-                ))
+            );
+            let bin_opt = if explicit_bin.is_some() {
+                explicit_bin
+            } else if settings.whisper_binary_path.is_some() {
+                None
+            } else {
+                resolve_whisper_cli_binary(resource_dir, &effective_rt)
+            };
+
+            let explicit_model = settings
+                .whisper_model_path
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|p| p.exists());
+            let model_opt = if explicit_model.is_some() {
+                explicit_model
+            } else if settings.whisper_model_path.is_some() {
+                None
+            } else {
+                runtime_root.and_then(resolve_whisper_model_path)
+            };
+
+            let whisper = bin_opt.and_then(|bin| {
+                let model = model_opt?;
+                Some(
+                    WhisperLocalStt::new(
+                        variant,
+                        WhisperBackend::WhisperCpp,
+                        bin,
+                        Some(model),
+                    )
+                    .with_language("auto"),
+                )
             });
             Ok(Box::new(BundledLocalStt::new(whisper, locale)))
         }
@@ -2727,32 +2916,14 @@ pub fn build_local_extractive_insights(
         if cleaned.is_empty() {
             continue;
         }
-        let lower = cleaned.to_ascii_lowercase();
-        if cleaned.ends_with('?') {
-            open_questions.push(cleaned.to_string());
-        } else if lower.contains("todo")
-            || lower.contains("action")
-            || lower.contains("follow up")
-            || lower.contains("send ")
-            || lower.contains("prepare ")
-            || lower.contains("schedule ")
-            || trimmed.starts_with("- [")
-        {
-            action_items.push(ActionItem {
-                task: cleaned.to_string(),
-                owner: ActionOwner::Me,
-                due_hint: Some("This week".to_string()),
-                priority: ActionPriority::High,
-            });
-        } else if lower.contains("decid") || lower.contains("agreed") || lower.contains("approved") {
-            decisions.push(cleaned.to_string());
-        } else {
-            note_highlights.push(cleaned.to_string());
-        }
-    }
-
-    if decisions.is_empty() && !note_highlights.is_empty() {
-        decisions.push(note_highlights[0].clone());
+        classify_extractive_sentence(
+            cleaned,
+            trimmed.starts_with("- ["),
+            &mut note_highlights,
+            &mut decisions,
+            &mut action_items,
+            &mut open_questions,
+        );
     }
 
     let me_count = segments
@@ -2765,15 +2936,36 @@ pub fn build_local_extractive_insights(
         .count();
 
     let mut transcript_snippets = Vec::new();
-    for seg in segments.iter().take(4) {
-        let speaker_label = match seg.speaker {
-            crate::domain::Speaker::Me => "Me",
-            crate::domain::Speaker::Others => "Others",
-        };
-        let snippet: String = seg.text.trim().chars().take(180).collect();
-        if !snippet.is_empty() {
+    for seg in segments {
+        let seg_clean = seg.text.trim();
+        if seg_clean.is_empty() {
+            continue;
+        }
+        if transcript_snippets.len() < 4 {
+            let speaker_label = match seg.speaker {
+                crate::domain::Speaker::Me => "Me",
+                crate::domain::Speaker::Others => "Others",
+            };
+            let snippet: String = seg_clean.chars().take(180).collect();
             transcript_snippets.push(format!("{speaker_label}: {snippet}"));
         }
+        for sentence in seg_clean.split(['.', '\n', ';']) {
+            let s_trim = sentence.trim();
+            if s_trim.len() >= 6 {
+                classify_extractive_sentence(
+                    s_trim,
+                    false,
+                    &mut Vec::new(),
+                    &mut decisions,
+                    &mut action_items,
+                    &mut open_questions,
+                );
+            }
+        }
+    }
+
+    if decisions.is_empty() && !note_highlights.is_empty() {
+        decisions.push(note_highlights[0].clone());
     }
 
     let mut summary_parts = Vec::new();
@@ -2839,6 +3031,269 @@ pub fn build_local_extractive_insights(
         }],
         open_questions,
     }
+}
+
+fn fold_to_ascii_lower(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        let mapped = match ch {
+            '\u{00E0}'..='\u{00E5}' | '\u{00C0}'..='\u{00C5}' => 'a',
+            '\u{00E8}'..='\u{00EB}' | '\u{00C8}'..='\u{00CB}' => 'e',
+            '\u{00EC}'..='\u{00EF}' | '\u{00CC}'..='\u{00CF}' => 'i',
+            '\u{00F2}'..='\u{00F6}' | '\u{00D2}'..='\u{00D6}' => 'o',
+            '\u{00F9}'..='\u{00FC}' | '\u{00D9}'..='\u{00DC}' => 'u',
+            '\u{00F1}' | '\u{00D1}' => 'n',
+            '\u{00E7}' | '\u{00C7}' => 'c',
+            other => other,
+        };
+        out.push(mapped.to_ascii_lowercase());
+    }
+    out
+}
+
+fn classify_extractive_sentence(
+    cleaned: &str,
+    is_checkbox: bool,
+    highlights: &mut Vec<String>,
+    decisions: &mut Vec<String>,
+    action_items: &mut Vec<ActionItem>,
+    open_questions: &mut Vec<String>,
+) {
+    let lower = fold_to_ascii_lower(cleaned);
+    if cleaned.ends_with('?') {
+        if open_questions.len() < 8 {
+            open_questions.push(cleaned.to_string());
+        }
+    } else if is_checkbox
+        || lower.contains("todo")
+        || lower.contains("action")
+        || lower.contains("accion")
+        || lower.contains("tarea")
+        || lower.contains("pendiente")
+        || lower.contains("follow up")
+        || lower.contains("siguiente paso")
+        || lower.contains("send ")
+        || lower.contains("enviar ")
+        || lower.contains("prepare ")
+        || lower.contains("preparar ")
+        || lower.contains("schedule ")
+        || lower.contains("agendar ")
+        || lower.contains("revisar ")
+        || lower.contains("recordar ")
+        || lower.contains("llamar ")
+    {
+        if action_items.len() < 10 {
+            action_items.push(ActionItem {
+                task: cleaned.to_string(),
+                owner: ActionOwner::Me,
+                due_hint: Some("This week".to_string()),
+                priority: ActionPriority::High,
+            });
+        }
+    } else if lower.contains("decid")
+        || lower.contains("agreed")
+        || lower.contains("approved")
+        || lower.contains("acord")
+        || lower.contains("aprobad")
+        || lower.contains("decision")
+    {
+        if decisions.len() < 8 {
+            decisions.push(cleaned.to_string());
+        }
+    } else {
+        highlights.push(cleaned.to_string());
+    }
+}
+
+pub fn create_solo_note_sync(
+    repo: &MeetingRepository,
+    app_handle: Option<&AppHandle>,
+    title: Option<String>,
+) -> HelpyResult<MeetingDetail> {
+    let settings = load_settings_from_repo(repo)?;
+    let default_title = match settings.ui_language {
+        UiLanguage::Es => "Nota personal",
+        UiLanguage::En => "Solo Note",
+    };
+    let clean_title = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_title);
+    let note_id = format!("note-{}", Uuid::new_v4());
+    let now = Utc::now().timestamp();
+    let meeting = repo.create_meeting(&note_id, Some(clean_title), now)?;
+    emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &meeting);
+    load_meeting_detail(repo, &note_id)
+}
+
+pub fn generate_note_insights_sync_with_runtime(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    app_handle: Option<&AppHandle>,
+    meeting_id: &str,
+    managed_llm_ctx: Option<(&Arc<ManagedLlamaServer>, &Path, Option<&Path>)>,
+) -> HelpyResult<MeetingDetail> {
+    let meeting = repo.get_meeting(meeting_id)?;
+    let segments = repo.list_transcript_segments(meeting_id)?;
+    if meeting.manual_notes.trim().is_empty() && segments.is_empty() {
+        return Err(HelpyError::Validation(
+            "Write some notes or record speech first before generating AI insights.".to_string(),
+        ));
+    }
+
+    match meeting.status {
+        MeetingStatus::Recording => {
+            return Err(HelpyError::Validation(
+                "Stop the active recording before running AI insights.".to_string(),
+            ));
+        }
+        MeetingStatus::Idle => {
+            repo.transition_meeting_status(meeting_id, MeetingStatus::Recording)?;
+            repo.transition_meeting_status(meeting_id, MeetingStatus::FinalizingTranscript)?;
+            let now = Utc::now().timestamp();
+            let _ = repo.update_meeting_timestamps(meeting_id, meeting.started_at, Some(now));
+            run_post_stop_insights_and_auto_dispatch_with_runtime(
+                repo,
+                secrets,
+                app_handle,
+                meeting_id,
+                false,
+                managed_llm_ctx,
+            )?;
+            return load_meeting_detail(repo, meeting_id);
+        }
+        MeetingStatus::Failed => {
+            return retry_meeting_sync_with_runtime(
+                repo,
+                secrets,
+                app_handle,
+                meeting_id,
+                managed_llm_ctx,
+            );
+        }
+        MeetingStatus::FinalizingTranscript | MeetingStatus::GeneratingInsights => {
+            run_post_stop_insights_and_auto_dispatch_with_runtime(
+                repo,
+                secrets,
+                app_handle,
+                meeting_id,
+                false,
+                managed_llm_ctx,
+            )?;
+            return load_meeting_detail(repo, meeting_id);
+        }
+        MeetingStatus::ReadyForReview | MeetingStatus::Dispatching | MeetingStatus::Completed => {
+            // Re-run insights on an already processed solo note or meeting.
+        }
+    }
+
+    let settings = load_settings_from_repo(repo)?;
+    let llm_config = managed_llm_ctx
+        .and_then(|(managed, db_path, res_dir)| {
+            resolve_and_start_managed_local_llm(repo, db_path, res_dir, managed)
+        })
+        .unwrap_or_else(|| build_llm_config(&settings));
+
+    let client = OpenAiCompatibleLlmClient::new(llm_config, Arc::clone(secrets));
+    let schema = crate::llm::insights_json_schema();
+    let messages = build_insights_messages(&meeting.manual_notes, &segments, None);
+
+    let generated = match client.generate_raw(&messages, &schema) {
+        Ok(raw) => parse_and_validate_insights(&raw.content).or_else(|err| {
+            if settings.execution_mode != ExecutionMode::Cloud {
+                Ok(build_local_extractive_insights(
+                    &meeting,
+                    &segments,
+                    settings.ui_language,
+                ))
+            } else {
+                Err(err)
+            }
+        })?,
+        Err(err) => {
+            if settings.execution_mode != ExecutionMode::Cloud {
+                build_local_extractive_insights(&meeting, &segments, settings.ui_language)
+            } else {
+                return Err(err);
+            }
+        }
+    };
+
+    let insights_json = serde_json::to_string(&generated)
+        .map_err(|e| HelpyError::Llm(format!("failed to serialize insights JSON: {e}")))?;
+    repo.set_insights_json(meeting_id, &insights_json)?;
+    if let Some(title) = meeting.title.as_deref() {
+        let lower = title.trim().to_ascii_lowercase();
+        if lower.is_empty()
+            || lower == "solo note"
+            || lower == "nota personal"
+            || lower == "untitled"
+            || lower == "untitled meeting"
+        {
+            let _ = repo.update_meeting_title(meeting_id, Some(&generated.title));
+        }
+    } else {
+        let _ = repo.update_meeting_title(meeting_id, Some(&generated.title));
+    }
+    repo.sync_meeting_fts(meeting_id)?;
+    let updated_meeting = repo.get_meeting(meeting_id)?;
+    emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &updated_meeting);
+    load_meeting_detail(repo, meeting_id)
+}
+
+pub fn factory_reset_workspace_sync(
+    repo: &MeetingRepository,
+    db_path: &Path,
+    secrets: &Arc<dyn SecretStore>,
+    active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
+) -> HelpyResult<AppSnapshot> {
+    if let Ok(mut guard) = active_recording.lock() {
+        if let Some(mut handle) = guard.take() {
+            handle.monitor_stop.store(true, Ordering::Release);
+            if let Some(thread_handle) = handle.monitor_thread.take() {
+                let _ = thread_handle.join();
+            }
+            if let Ok(mut p_guard) = handle.pipeline.lock() {
+                drop(p_guard.take());
+            }
+        }
+    }
+
+    let known_secret_keys = [
+        "openrouter_api_key",
+        "groq_api_key",
+        "openai_api_key",
+        "byok_api_key",
+        "telegram_bot_token",
+        "teams_webhook_url",
+        "smtp_app_password",
+        "webhook_signing_secret",
+        "helpy_sync_token",
+    ];
+    for key in known_secret_keys {
+        let _ = secrets.delete_secret(key);
+    }
+
+    repo.reset_all_data()?;
+
+    let base_dir = resolve_runtime_base_dir(db_path);
+    let runtime_dir = base_dir.join("runtime");
+    if runtime_dir.exists() {
+        let _ = std::fs::remove_dir_all(&runtime_dir);
+    }
+
+    if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                if name.starts_with("helpy-") {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+
+    build_app_snapshot_sync(repo, active_recording)
 }
 
 trait PriorityLabelExt {
@@ -4101,5 +4556,69 @@ mod tests {
         assert!(!managed.is_healthy());
         managed.stop();
         assert!(!managed.is_healthy());
+    }
+
+    #[test]
+    fn v07_solo_note_insights_and_factory_reset_lifecycle() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v07_solo_reset.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+        let active_recording: Arc<Mutex<Option<ActiveRecordingHandle>>> =
+            Arc::new(Mutex::new(None));
+
+        let mut settings = AppSettings::default();
+        settings.execution_mode = ExecutionMode::Local;
+        settings.llm_base_url = "http://127.0.0.1:9/v1".to_string();
+        settings.ui_language = UiLanguage::Es;
+        settings.onboarding_completed = true;
+        save_settings_to_repo(&repo, &settings).unwrap();
+        save_secret_sync(&secrets, "byok_api_key", "sk-reset-test-123").unwrap();
+
+        // Stage a runtime folder that should be wiped by Factory Reset
+        let rt_dir = dir.path().join("runtime").join("models");
+        std::fs::create_dir_all(&rt_dir).unwrap();
+        std::fs::write(rt_dir.join("dummy.bin"), b"test-bytes").unwrap();
+
+        let note = create_solo_note_sync(&repo, None, Some("Plan semanal".to_string())).unwrap();
+        assert_eq!(note.meeting.status, MeetingStatus::Idle);
+        repo.update_manual_notes(
+            &note.meeting.id,
+            "- Decision: Priorizar lanzamiento desktop esta semana\n- tarea: enviar propuesta a cliente manana",
+        )
+        .unwrap();
+
+        let enriched = generate_note_insights_sync_with_runtime(
+            &repo,
+            &secrets,
+            None,
+            &note.meeting.id,
+            None,
+        )
+        .unwrap();
+        assert_eq!(enriched.meeting.status, MeetingStatus::ReadyForReview);
+        let parsed: MeetingInsights =
+            serde_json::from_str(enriched.meeting.insights_json.as_deref().unwrap()).unwrap();
+        assert!(parsed
+            .key_decisions
+            .iter()
+            .any(|d| d.contains("Priorizar lanzamiento")));
+        assert!(parsed
+            .action_items
+            .iter()
+            .any(|a| a.task.contains("enviar propuesta")));
+
+        // Verify FTS5 indexes the enriched solo note
+        assert_eq!(repo.search_meetings_fts("propuesta").unwrap().len(), 1);
+
+        // Factory Reset wipes DB tables, settings, secrets, and runtime cache cleanly
+        let reset_snapshot =
+            factory_reset_workspace_sync(&repo, &db_path, &secrets, &active_recording).unwrap();
+        assert!(reset_snapshot.meetings.is_empty());
+        assert!(reset_snapshot.active_meeting.is_none());
+        assert!(!reset_snapshot.settings.onboarding_completed);
+        assert!(secrets.get_secret("byok_api_key").unwrap().is_none());
+        assert!(!dir.path().join("runtime").exists());
     }
 }

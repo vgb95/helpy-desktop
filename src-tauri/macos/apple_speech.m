@@ -16,9 +16,84 @@ static void helpy_copy_cstr(const char *src, char *dst, size_t dst_len) {
     dst[dst_len - 1] = '\0';
 }
 
+static int helpy_run_speech_request(
+    SFSpeechRecognizer *recognizer,
+    NSURL *audioUrl,
+    BOOL onDeviceOnly,
+    char *out_buf,
+    size_t out_buf_len
+) {
+    SFSpeechURLRecognitionRequest *request =
+        [[SFSpeechURLRecognitionRequest alloc] initWithURL:audioUrl];
+    request.shouldReportPartialResults = NO;
+    if (@available(macOS 10.15, *)) {
+        if (onDeviceOnly && recognizer.supportsOnDeviceRecognition) {
+            request.requiresOnDeviceRecognition = YES;
+        } else {
+            request.requiresOnDeviceRecognition = NO;
+        }
+    }
+
+    dispatch_semaphore_t doneSem = dispatch_semaphore_create(0);
+    __block NSString *finalText = nil;
+    __block NSError *recognitionError = nil;
+    __block BOOL finished = NO;
+
+    SFSpeechRecognitionTask *task = [recognizer
+        recognitionTaskWithRequest:request
+                     resultHandler:^(SFSpeechRecognitionResult * _Nullable result,
+                                     NSError * _Nullable error) {
+                         if (result != nil) {
+                             NSString *formatted = result.bestTranscription.formattedString;
+                             if (formatted != nil && formatted.length > 0) {
+                                 finalText = formatted;
+                             }
+                             if (result.isFinal) {
+                                 finished = YES;
+                                 dispatch_semaphore_signal(doneSem);
+                                 return;
+                             }
+                         }
+                         if (error != nil) {
+                             recognitionError = error;
+                             finished = YES;
+                             dispatch_semaphore_signal(doneSem);
+                         }
+                     }];
+
+    long timedOut =
+        dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, 12LL * NSEC_PER_SEC));
+    if (timedOut != 0 && !finished) {
+        [task cancel];
+        helpy_copy_cstr("Apple Speech transcription timed out", out_buf, out_buf_len);
+        return -4;
+    }
+
+    if (finalText != nil) {
+        NSString *trimmed =
+            [finalText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (trimmed.length > 0) {
+            helpy_copy_cstr(trimmed.UTF8String, out_buf, out_buf_len);
+            return 0;
+        }
+    }
+
+    if (recognitionError != nil) {
+        NSInteger code = recognitionError.code;
+        if (code == 1110 || code == 203) {
+            return 1;
+        }
+        helpy_copy_cstr(recognitionError.localizedDescription.UTF8String, out_buf, out_buf_len);
+        return -4;
+    }
+
+    return 1;
+}
+
 /*
  * Transcribes a short 16 kHz mono WAV file using macOS Speech.framework.
- * Uses on-device recognition whenever the selected locale supports it.
+ * Prefers on-device recognition and retries cleanly without strict on-device asset
+ * requirement if macOS offline dictation assets are absent for the chosen locale.
  *
  * Returns:
  *   0  -> transcribed text written to out_buf
@@ -52,10 +127,17 @@ int helpy_apple_speech_transcribe_wav(
         if (status == SFSpeechRecognizerAuthorizationStatusNotDetermined) {
             dispatch_semaphore_t authSem = dispatch_semaphore_create(0);
             __block SFSpeechRecognizerAuthorizationStatus resolvedStatus = status;
-            [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus nextStatus) {
-                resolvedStatus = nextStatus;
-                dispatch_semaphore_signal(authSem);
-            }];
+            void (^askBlock)(void) = ^{
+                [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus nextStatus) {
+                    resolvedStatus = nextStatus;
+                    dispatch_semaphore_signal(authSem);
+                }];
+            };
+            if ([NSThread isMainThread]) {
+                askBlock();
+            } else {
+                dispatch_async(dispatch_get_main_queue(), askBlock);
+            }
             dispatch_semaphore_wait(authSem, dispatch_time(DISPATCH_TIME_NOW, 15LL * NSEC_PER_SEC));
             status = resolvedStatus;
         }
@@ -84,69 +166,11 @@ int helpy_apple_speech_transcribe_wav(
         }
 
         NSURL *audioUrl = [NSURL fileURLWithPath:pathStr];
-        SFSpeechURLRecognitionRequest *request =
-            [[SFSpeechURLRecognitionRequest alloc] initWithURL:audioUrl];
-        request.shouldReportPartialResults = NO;
-        if (@available(macOS 10.15, *)) {
-            if (recognizer.supportsOnDeviceRecognition) {
-                request.requiresOnDeviceRecognition = YES;
-            }
+        int rc = helpy_run_speech_request(recognizer, audioUrl, YES, out_buf, out_buf_len);
+        if (rc == -4) {
+            out_buf[0] = '\0';
+            rc = helpy_run_speech_request(recognizer, audioUrl, NO, out_buf, out_buf_len);
         }
-
-        dispatch_semaphore_t doneSem = dispatch_semaphore_create(0);
-        __block NSString *finalText = nil;
-        __block NSError *recognitionError = nil;
-        __block BOOL finished = NO;
-
-        SFSpeechRecognitionTask *task = [recognizer
-            recognitionTaskWithRequest:request
-                         resultHandler:^(SFSpeechRecognitionResult * _Nullable result,
-                                         NSError * _Nullable error) {
-                             if (result != nil) {
-                                 NSString *formatted = result.bestTranscription.formattedString;
-                                 if (formatted != nil && formatted.length > 0) {
-                                     finalText = formatted;
-                                 }
-                                 if (result.isFinal) {
-                                     finished = YES;
-                                     dispatch_semaphore_signal(doneSem);
-                                     return;
-                                 }
-                             }
-                             if (error != nil) {
-                                 recognitionError = error;
-                                 finished = YES;
-                                 dispatch_semaphore_signal(doneSem);
-                             }
-                         }];
-
-        long timedOut =
-            dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, 12LL * NSEC_PER_SEC));
-        if (timedOut != 0 && !finished) {
-            [task cancel];
-            helpy_copy_cstr("Apple Speech transcription timed out", out_buf, out_buf_len);
-            return -4;
-        }
-
-        if (finalText != nil) {
-            NSString *trimmed =
-                [finalText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            if (trimmed.length > 0) {
-                helpy_copy_cstr(trimmed.UTF8String, out_buf, out_buf_len);
-                return 0;
-            }
-        }
-
-        if (recognitionError != nil) {
-            // Code 1110 / 203 commonly indicates no speech detected in an audio chunk.
-            NSInteger code = recognitionError.code;
-            if (code == 1110 || code == 203) {
-                return 1;
-            }
-            helpy_copy_cstr(recognitionError.localizedDescription.UTF8String, out_buf, out_buf_len);
-            return -4;
-        }
-
-        return 1;
+        return rc;
     }
 }

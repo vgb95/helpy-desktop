@@ -89,6 +89,9 @@ export interface HelpyClient {
   syncTelemetryToWebapp(trackerKeywords?: string[]): Promise<SyncReceipt>;
   publishShareableSummary(meetingId: string): Promise<ShareLinkReceipt>;
   askHelpyCompanion(question: string, meetingId?: string | null): Promise<CompanionReply>;
+  createSoloNote(title?: string | null): Promise<MeetingDetail>;
+  generateNoteInsights(meetingId: string): Promise<MeetingDetail>;
+  factoryResetWorkspace(): Promise<AppSnapshot>;
   onMeetingStateChanged(cb: (meeting: Meeting) => void): Promise<() => void>;
   onAudioLevels(cb: (levels: AudioLevels) => void): Promise<() => void>;
   onTranscriptSegment(cb: (segment: TranscriptSegment) => void): Promise<() => void>;
@@ -291,6 +294,20 @@ class TauriHelpyClient implements HelpyClient {
       question,
       meetingId: meetingId ?? null,
     });
+  }
+
+  createSoloNote(title?: string | null): Promise<MeetingDetail> {
+    return invoke<MeetingDetail>("create_solo_note", {
+      title: title ?? null,
+    });
+  }
+
+  generateNoteInsights(meetingId: string): Promise<MeetingDetail> {
+    return invoke<MeetingDetail>("generate_note_insights", { meetingId });
+  }
+
+  factoryResetWorkspace(): Promise<AppSnapshot> {
+    return invoke<AppSnapshot>("factory_reset_workspace");
   }
 
   async onMeetingStateChanged(cb: (meeting: Meeting) => void): Promise<() => void> {
@@ -852,6 +869,8 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
             ? 4680
             : 1930,
       llm_endpoint: "http://127.0.0.1:11435/v1",
+      stt_engine_ready: true,
+      stt_model_ready: bundleReady,
     };
   };
 
@@ -2192,6 +2211,116 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         source_mode: "local_knowledge",
         cited_meeting_ids: citedIds,
         suggested_actions: suggestedActions,
+      };
+    },
+
+    async createSoloNote(title?: string | null): Promise<MeetingDetail> {
+      const now = Math.floor(Date.now() / 1000);
+      const cleanTitle =
+        title?.trim() || (settings.ui_language === "es" ? "Nota personal" : "Solo Note");
+      const noteId = `note-${now}-${Math.floor(Math.random() * 1000)}`;
+      const noteMeeting: Meeting = {
+        id: noteId,
+        title: cleanTitle,
+        status: "IDLE",
+        last_valid_status: null,
+        last_error: null,
+        started_at: now,
+        ended_at: null,
+        manual_notes: "",
+        insights_json: null,
+        created_at: now,
+      };
+      meetings.unshift(noteMeeting);
+      segmentsByMeeting.set(noteId, []);
+      dispatchLogsByMeeting.set(noteId, []);
+      stateListeners.forEach((cb) => cb(noteMeeting));
+      return getDetail(noteId);
+    },
+
+    async generateNoteInsights(meetingId: string): Promise<MeetingDetail> {
+      const meeting = meetings.find((m) => m.id === meetingId);
+      if (!meeting) {
+        throw new Error(`Meeting ${meetingId} not found`);
+      }
+      const segs = segmentsByMeeting.get(meetingId) ?? [];
+      if (!meeting.manual_notes.trim() && segs.length === 0) {
+        throw new Error(
+          "Write some notes or record speech first before generating AI insights."
+        );
+      }
+      const lines = meeting.manual_notes
+        .split("\n")
+        .map((l) => l.trim().replace(/^-\s*(\[[ xX]\]\s*)?/, "").trim())
+        .filter((l) => l && !l.startsWith("#"));
+      const decisions = lines.filter((l) => /decid|acord|decision/i.test(l));
+      const actions: MeetingInsights["action_items"] = lines
+        .filter((l) => /todo|action|tarea|enviar|preparar|revisar|agendar/i.test(l))
+        .map((task) => ({
+          task,
+          owner: "me",
+          due_hint: "This week",
+          priority: "high",
+        }));
+      if (actions.length === 0) {
+        actions.push({
+          task: lines[0] ?? "Review captured note insights",
+          owner: "me",
+          due_hint: "Today",
+          priority: "medium",
+        });
+      }
+      const generated: MeetingInsights = {
+        title:
+          meeting.title &&
+          !["Solo Note", "Nota personal", "Untitled Meeting"].includes(meeting.title)
+            ? meeting.title
+            : lines[0]?.slice(0, 60) || "Solo Note Summary",
+        language: settings.ui_language === "es" ? "es" : "en",
+        executive_summary:
+          lines.length > 0
+            ? `Notes summary: ${lines.slice(0, 3).join(" | ")}`
+            : `Captured ${segs.length} spoken segment(s) on-device.`,
+        key_decisions: decisions.length > 0 ? decisions : lines.slice(0, 2),
+        action_items: actions,
+        follow_up_suggestions: [
+          {
+            type: "email_draft",
+            title: "Shareable solo note brief",
+            suggested_content: lines.join("\n") || "Ready for review.",
+          },
+        ],
+        open_questions: lines.filter((l) => l.endsWith("?")),
+      };
+      meeting.status = "READY_FOR_REVIEW";
+      meeting.ended_at = meeting.ended_at ?? Math.floor(Date.now() / 1000);
+      meeting.insights_json = JSON.stringify(generated);
+      stateListeners.forEach((cb) => cb({ ...meeting }));
+      return getDetail(meetingId);
+    },
+
+    async factoryResetWorkspace(): Promise<AppSnapshot> {
+      meetings.length = 0;
+      segmentsByMeeting.clear();
+      dispatchLogsByMeeting.clear();
+      actionChecksByMeeting.clear();
+      connectors.length = 0;
+      secrets.clear();
+      bundleReady = false;
+      authSession = null;
+      settings = {
+        ...settings,
+        onboarding_completed: false,
+        tour_completed: false,
+      };
+      return {
+        meetings: [],
+        active_meeting: null,
+        connectors: [],
+        settings: { ...settings },
+        audio_levels: { mic_rms: 0, system_rms: 0 },
+        is_recording: false,
+        auth_session: null,
       };
     },
 

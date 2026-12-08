@@ -672,4 +672,48 @@ mod tests {
             2
         );
     }
+
+    #[test]
+    fn v07_live_interactive_chunker_and_vad_emit_responsive_chunks() {
+        let mut vad = SileroOnnxVad::load_or_live_fallback(None).unwrap();
+        let mut chunker = SpeechChunker::new(SpeechChunkerConfig::live_interactive());
+        let silence = vec![0.0f32; SAMPLES_PER_FRAME];
+
+        let mut emitted = Vec::new();
+        // 3.0s (100 frames) of soft speech followed by 750ms (25 frames) of silence
+        for idx in 0..100u64 {
+            let mut soft = synth_speech_frame(idx, 150.0);
+            for sample in &mut soft {
+                *sample *= 0.15;
+            }
+            let frame = AudioFrame {
+                speaker: Speaker::Me,
+                samples: soft,
+                timestamp_ms: idx * 30,
+            };
+            let is_speech = vad.is_speech(&frame.samples).unwrap();
+            assert!(is_speech, "soft live speech frame {idx} should pass live VAD");
+            if let Some(burst) = chunker.push_frame(&frame, is_speech) {
+                emitted.push(burst);
+            }
+        }
+        for sil in 0..25u64 {
+            let idx = 100 + sil;
+            let frame = AudioFrame {
+                speaker: Speaker::Me,
+                samples: silence.clone(),
+                timestamp_ms: idx * 30,
+            };
+            let is_speech = vad.is_speech(&frame.samples).unwrap();
+            if let Some(burst) = chunker.push_frame(&frame, is_speech) {
+                emitted.push(burst);
+            }
+        }
+        assert_eq!(emitted.len(), 1);
+        let dur = emitted[0].end_ms - emitted[0].start_ms;
+        assert!(
+            (2_500..=8_000).contains(&dur),
+            "expected responsive burst 2.5s..8s, got {dur}ms"
+        );
+    }
 }

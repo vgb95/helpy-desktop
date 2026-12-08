@@ -114,6 +114,7 @@ export function App({ client: injectedClient }: AppProps) {
   const [selectedScenario, setSelectedScenario] =
     useState<SimulationScenario>("enterprise_sales");
   const [isBusy, setIsBusy] = useState(false);
+  const [isAiGenerating, setIsAiGenerating] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [presets, setPresets] = useState<ModelPreset[]>([]);
@@ -495,6 +496,63 @@ export function App({ client: injectedClient }: AppProps) {
     }
   };
 
+  const handleCreateSoloNote = async (title?: string | null) => {
+    setErrorBanner(null);
+    setIsBusy(true);
+    try {
+      const detail = await client.createSoloNote(title ?? null);
+      setActiveDetail(detail);
+      setActiveTab("meeting");
+      setMeetings(await client.listMeetings());
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleGenerateNoteInsights = async (meetingId: string) => {
+    setErrorBanner(null);
+    setIsAiGenerating(true);
+    try {
+      const detail = await client.generateNoteInsights(meetingId);
+      setActiveDetail(detail);
+      setMeetings(await client.listMeetings());
+      setActiveTab("insights");
+      void refreshAnalytics();
+      void refreshTeamOverview();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsAiGenerating(false);
+    }
+  };
+
+  const handleFactoryReset = async () => {
+    setErrorBanner(null);
+    setIsBusy(true);
+    try {
+      const snap = await client.factoryResetWorkspace();
+      setMeetings(snap.meetings);
+      setActiveDetail(snap.active_meeting);
+      setConnectors(snap.connectors);
+      latestSettingsRef.current = snap.settings;
+      setSettings(snap.settings);
+      setAuthSession(snap.auth_session ?? null);
+      setIsRecording(false);
+      setOnboardingOpen(false);
+      setTourOpen(false);
+      setRuntimeStatus(null);
+      setAnalytics(null);
+      setTeamOverview(null);
+      setActiveTab("meeting");
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   const handleSimulateMeeting = async (
     scenario: SimulationScenario = selectedScenario,
     instant = false
@@ -730,6 +788,7 @@ export function App({ client: injectedClient }: AppProps) {
               isHighlighted={tourTarget === "sidebar"}
               onStartMeeting={(title) => void handleStartMeeting(title)}
               onStopMeeting={() => void handleStopMeeting()}
+              onCreateSoloNote={(title) => void handleCreateSoloNote(title)}
               onSimulateMeeting={() => void handleSimulateMeeting(selectedScenario, false)}
               onOpenOnboarding={() => setOnboardingOpen(true)}
               onOpenCompanion={() => setCompanionOpen(true)}
@@ -781,13 +840,17 @@ export function App({ client: injectedClient }: AppProps) {
                     initialAudioLevels={initialAudioLevels}
                     isRecording={isRecording}
                     isSimulating={isSimulating}
+                    isAiGenerating={isAiGenerating}
                     selectedScenario={selectedScenario}
                     settings={settings}
+                    runtimeStatus={runtimeStatus}
                     upcomingEvent={upcomingEvent}
                     preMeetingBrief={preMeetingBrief}
                     onChangeScenario={setSelectedScenario}
                     onUpdateManualNotes={handleUpdateManualNotes}
                     onStartMeeting={(title) => void handleStartMeeting(title)}
+                    onCreateSoloNote={(title) => void handleCreateSoloNote(title)}
+                    onGenerateNoteInsights={(id) => void handleGenerateNoteInsights(id)}
                     onSimulateMeeting={(scenario) => void handleSimulateMeeting(scenario, false)}
                   />
                 )}
@@ -889,6 +952,7 @@ export function App({ client: injectedClient }: AppProps) {
                     onTestAudio={() => client.testAudioCapture()}
                     onTestLlm={() => client.testLlmConnection()}
                     onProvisionLocalRuntime={handleProvisionLocalRuntime}
+                    onFactoryReset={handleFactoryReset}
                     onOpenOnboarding={() => setOnboardingOpen(true)}
                     onOpenTour={() => setTourOpen(true)}
                   />
