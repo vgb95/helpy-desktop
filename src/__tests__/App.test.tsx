@@ -51,8 +51,11 @@ describe("Helpy 4-View Desktop UI", () => {
       expect(screen.getByTestId("status-pill")).toHaveTextContent("READY_FOR_REVIEW");
     });
     expect(
-      screen.getByText(/Summary prioritized from manual notes/i)
+      screen.getByText(/Decided: ship Helpy MVP v0\.1 with local Ollama/i)
     ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Summary prioritized from manual notes/i)
+    ).not.toBeInTheDocument();
   });
 
   it("supports action item checkboxes, follow-up draft dispatch, and editable preview modal", async () => {

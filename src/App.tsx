@@ -75,7 +75,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   stt_secret_key: "groq_api_key",
   call_detector_enabled: true,
   calendar_sync_enabled: true,
-  theme: "dark",
+  theme: "light",
   custom_vocabulary: null,
   ui_language: "en",
   local_runtime_pack: "auto",

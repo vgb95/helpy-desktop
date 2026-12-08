@@ -112,10 +112,10 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
             <span>{t("auth.versionBadge")}</span>
           </div>
 
-          <div className="flex items-center gap-4">
-            <HelpyMascot mood="waving" size="lg" showGlow />
+          <div className="flex items-center gap-5">
+            <HelpyMascot mood="waving" size="xl" showGlow />
             <div>
-              <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">
+              <h1 className="text-3xl font-extrabold tracking-tight text-[#181613] sm:text-5xl dark:text-zinc-100">
                 {t("auth.headline")}
               </h1>
               <p className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-[#0A66FF]/25 bg-[#0A66FF]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#0A66FF] dark:text-sky-300">
@@ -178,7 +178,7 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
         </section>
 
         {/* Right glassmorphic Sign-In panel */}
-        <section className="rounded-3xl border border-stone-200 bg-white/90 p-6 shadow-2xl backdrop-blur-xl sm:p-7 lg:col-span-5 dark:border-zinc-800 dark:bg-zinc-900/85">
+        <section className="rounded-3xl border border-[#e5e5e3] bg-white p-6 shadow-xl sm:p-7 lg:col-span-5 dark:border-zinc-800 dark:bg-zinc-900/85">
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-lg font-semibold tracking-tight">{t("auth.signInTitle")}</h2>

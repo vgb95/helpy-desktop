@@ -226,9 +226,9 @@
     "editSummary": "Edit Summary",
     "createShareLink": "Create Share Link",
     "creatingShareLink": "Creating Link...",
-    "shareLinkCreated": "Shareable Client Recap",
+    "shareLinkCreated": "Shareable Recap Link",
     "executiveSummary": "Executive Summary",
-    "executiveSummaryEditor": "Executive Summary Editor",
+    "executiveSummaryEditor": "Edit Executive Summary",
     "saveSummary": "Save Summary",
     "keyDecisions": "Key Decisions",
     "actionItems": "Action Items",
@@ -243,9 +243,9 @@
     "priorityHigh": "high",
     "priorityMedium": "medium",
     "priorityLow": "low",
-    "actionInbox": "Action Inbox & Follow-Up Suggestions",
+    "actionInbox": "Ready-to-Send Drafts",
     "noSuggestions": "No follow-up suggestions for this meeting.",
-    "draftDispatch": "Draft Dispatch",
+    "draftDispatch": "Open Draft",
     "openQuestions": "Open Questions",
     "connectorDispatch": "Connector Dispatch",
     "connectorDispatchSubtitle": "Preview and edit any export payload before delivery.",
@@ -561,5 +561,15 @@
     "inputPlaceholder": "Ask Helpy about meetings, tasks, or local setup...",
     "inputAria": "Ask Helpy Companion",
     "sendLabel": "Send question"
+  },
+  "status": {
+    "IDLE": "Ready",
+    "RECORDING": "Recording",
+    "FINALIZING_TRANSCRIPT": "Preparing Audio",
+    "GENERATING_INSIGHTS": "Summarizing",
+    "READY_FOR_REVIEW": "Ready",
+    "DISPATCHING": "Sending",
+    "COMPLETED": "Sent",
+    "FAILED": "Needs Attention"
   }
 }
