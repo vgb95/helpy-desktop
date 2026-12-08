@@ -1,6 +1,6 @@
 [package]
 name = "helpy"
-version = "0.7.0"
+version = "1.0.0"
 description = "Local-first privacy-by-default desktop meeting assistant"
 authors = ["Helpy Contributors"]
 edition = "2021"

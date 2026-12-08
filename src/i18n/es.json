@@ -204,7 +204,9 @@
     "segmentsCount": "{count} segmentos",
     "waitingSpeech": "Escuchando voz en vivo (fragmentos de 2.5-8s con VAD + Whisper/Apple Speech)...",
     "speakerMe": "Yo",
-    "speakerOthers": "Otros"
+    "speakerOthers": "Otros",
+    "memoryTitle": "Acuerdos Previos y Compromisos Abiertos",
+    "memoryEmpty": "Aún no hay acuerdos previos relacionados."
   },
   "insights": {
     "emptySelect": "Selecciona una reunión del Historial o graba una nueva para ver los resúmenes.",
@@ -260,7 +262,24 @@
     "suggestionEmailDraft": "Borrador de Correo",
     "suggestionChatMessage": "Mensaje de Chat",
     "suggestionQuestionUnresolved": "Pregunta Pendiente",
-    "suggestionRiskAlert": "Alerta de Riesgo"
+    "suggestionRiskAlert": "Alerta de Riesgo",
+    "projectTagLabel": "Proyecto",
+    "projectPlaceholder": "ej. Piloto Acme",
+    "saveProject": "Etiquetar",
+    "projectSaved": "Proyecto guardado",
+    "memoryTitle": "Memoria Híbrida Entre Reuniones",
+    "memorySubtitle": "Recuperación semántica de acuerdos pasados y compromisos pendientes desde tu historial SQLite local.",
+    "memoryEmpty": "No hay acuerdos previos relacionados en el historial local.",
+    "memoryDecisions": "Acuerdos previos",
+    "memoryOpenCommitments": "Aún abierto",
+    "memoryMatchScore": "{pct}% similitud",
+    "actionCardHint": "Ejecutar en 1 clic:",
+    "execGmail": "Gmail",
+    "execOutlook": "Outlook",
+    "execWhatsApp": "WhatsApp",
+    "execLinear": "Linear",
+    "execJira": "Jira",
+    "actionExecuted": "Acción ejecutada ({target})"
   },
   "analytics": {
     "title": "Analítica de Conversación y Gestión",
@@ -278,7 +297,14 @@
     "updateTrackers": "Actualizar",
     "telemetryPreviewTitle": "Vista Previa Telemetría Edge Nivel 1 (Sin PII)",
     "copied": "Copiado",
-    "copyJson": "Copiar JSON"
+    "copyJson": "Copiar JSON",
+    "projectsTitle": "Reuniones y Ejecución por Proyecto",
+    "projectsSubtitle": "Carga por proyecto y tasa de cumplimiento de tareas calculada en local.",
+    "colProject": "Proyecto",
+    "colMeetings": "Reuniones",
+    "colMinutes": "Tiempo Invertido",
+    "colCompletion": "Cumplimiento",
+    "noProjects": "Etiqueta una reunión con un proyecto (ej. 'Acme - Kickoff') para ver el desglose."
   },
   "admin": {
     "titleSuffix": "Consola Admin de Equipo",
@@ -321,7 +347,13 @@
     "govGdprStatus": "Verificado Activo",
     "govSso": "Aplicación SSO / SAML",
     "govSsoActive": "Activo (Listo para SAML)",
-    "govSsoTier": "Nivel Enterprise"
+    "govSsoTier": "Nivel Enterprise",
+    "projectsTitle": "Desglose por Proyecto de la Organización",
+    "projectsSubtitle": "Reuniones, tiempo invertido y % de cumplimiento agregados con privacidad local.",
+    "colProject": "Proyecto",
+    "colMeetings": "Reuniones",
+    "colMinutes": "Tiempo Invertido",
+    "colCompletion": "Cumplimiento"
   },
   "history": {
     "filterAll": "Todo",
@@ -388,6 +420,13 @@
     "secretValOpt": "Valor Secreto Keychain (Nunca en SQLite)",
     "autoDispatchHelp": "Enviar automáticamente al pasar a READY_FOR_REVIEW",
     "saveConnector": "Guardar Conector",
+    "quickPresetsLabel": "Presets Rápidos en 1 Clic",
+    "presetMarkdown": "Vault Markdown",
+    "presetEmail": "Borrador Email",
+    "presetTelegram": "Bot Telegram",
+    "presetTeams": "Microsoft Teams",
+    "presetLinear": "Issue Linear",
+    "presetJira": "Ticket Jira",
     "resetTitle": "Restablecer de Fábrica (Instalación Limpia)",
     "resetDesc": "Borra reuniones, ajustes, modelos descargados y claves del Keychain en Helpy. Para desinstalación total, abre Uninstall Helpy.command en el DMG.",
     "resetButton": "Restablecer App de Cero",

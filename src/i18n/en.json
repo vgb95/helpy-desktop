@@ -204,7 +204,9 @@
     "segmentsCount": "{count} segments",
     "waitingSpeech": "Listening for live speech (2.5-8s bursts via VAD + Whisper/Apple Speech)...",
     "speakerMe": "Me",
-    "speakerOthers": "Others"
+    "speakerOthers": "Others",
+    "memoryTitle": "Past Agreements & Open Commitments",
+    "memoryEmpty": "No prior related agreements found yet."
   },
   "insights": {
     "emptySelect": "Select a meeting from History or record a new meeting to inspect insights.",
@@ -260,7 +262,24 @@
     "suggestionEmailDraft": "Email Draft",
     "suggestionChatMessage": "Chat Message",
     "suggestionQuestionUnresolved": "Unresolved Question",
-    "suggestionRiskAlert": "Risk Alert"
+    "suggestionRiskAlert": "Risk Alert",
+    "projectTagLabel": "Project Tag",
+    "projectPlaceholder": "e.g. Acme Pilot",
+    "saveProject": "Tag Project",
+    "projectSaved": "Project updated",
+    "memoryTitle": "Cross-Meeting Hybrid Memory",
+    "memorySubtitle": "Semantic recall of past agreements and open commitments from your local SQLite history.",
+    "memoryEmpty": "No related prior agreements found in local history.",
+    "memoryDecisions": "Past agreements",
+    "memoryOpenCommitments": "Still open",
+    "memoryMatchScore": "{pct}% match",
+    "actionCardHint": "1-Click Execute:",
+    "execGmail": "Gmail",
+    "execOutlook": "Outlook",
+    "execWhatsApp": "WhatsApp",
+    "execLinear": "Linear",
+    "execJira": "Jira",
+    "actionExecuted": "Action executed ({target})"
   },
   "analytics": {
     "title": "Conversation & Management Analytics",
@@ -278,7 +297,14 @@
     "updateTrackers": "Update Trackers",
     "telemetryPreviewTitle": "Level 1 Privacy-Safe Edge Telemetry Preview (PII-Free)",
     "copied": "Copied",
-    "copyJson": "Copy JSON"
+    "copyJson": "Copy JSON",
+    "projectsTitle": "Meetings & Execution by Project",
+    "projectsSubtitle": "Aggregated project workload and action-item completion rate derived locally.",
+    "colProject": "Project",
+    "colMeetings": "Meetings",
+    "colMinutes": "Time Invested",
+    "colCompletion": "Action Completion",
+    "noProjects": "Tag a meeting with a project (e.g. 'Acme - Kickoff') to see project rollups."
   },
   "admin": {
     "titleSuffix": "Team Admin Console",
@@ -321,7 +347,13 @@
     "govGdprStatus": "Verified Active",
     "govSso": "SSO / SAML Enforcement",
     "govSsoActive": "Active (SAML Ready)",
-    "govSsoTier": "Enterprise Tier"
+    "govSsoTier": "Enterprise Tier",
+    "projectsTitle": "Organization Project Rollups",
+    "projectsSubtitle": "Privacy-safe project counts, minutes invested, and action fulfillment across teams.",
+    "colProject": "Project",
+    "colMeetings": "Meetings",
+    "colMinutes": "Time Invested",
+    "colCompletion": "Fulfillment"
   },
   "history": {
     "filterAll": "All",
@@ -388,6 +420,13 @@
     "secretValOpt": "Keychain Secret Value (Never persisted in SQLite)",
     "autoDispatchHelp": "Auto-dispatch after Stop when READY_FOR_REVIEW",
     "saveConnector": "Save Connector",
+    "quickPresetsLabel": "1-Click Connector Presets",
+    "presetMarkdown": "Markdown Vault",
+    "presetEmail": "Email Draft",
+    "presetTelegram": "Telegram Bot",
+    "presetTeams": "Microsoft Teams",
+    "presetLinear": "Linear Issue",
+    "presetJira": "Jira Ticket",
     "resetTitle": "Factory Reset (Fresh Reinstall State)",
     "resetDesc": "Erase local meetings, settings, downloaded models, and OS Keychain secrets inside Helpy. For full app removal, run Uninstall Helpy.command from the DMG.",
     "resetButton": "Reset App to Fresh State",

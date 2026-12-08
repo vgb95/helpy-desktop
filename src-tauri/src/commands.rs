@@ -12,7 +12,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
 use crate::analytics::{
-    compute_workspace_analytics, export_privacy_safe_telemetry_json, WorkspaceAnalytics,
+    compute_workspace_analytics, export_privacy_safe_telemetry_json, set_meeting_project_setting,
+    WorkspaceAnalytics,
 };
 use crate::audio::wav::{read_wav_as_16khz_mono, WavFileAudioCapturer};
 use crate::audio::{compute_rms, AudioCapturer, AudioLevels, PlatformAudioCapturer};
@@ -45,6 +46,7 @@ use crate::llm::{
     LlmConfig, LlmProvider, OpenAiCompatibleLlmClient, DEFAULT_OLLAMA_BASE_URL,
     DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, GEMMA3_4B_MODEL, OPENROUTER_FREE_MODEL,
 };
+use crate::memory::{recall_related_memories, MemoryRecallResponse};
 use crate::runtime::llama_server::{
     default_whisper_model_spec, download_file_resumable_with_range, ensure_llama_server_binary,
     resolve_gguf_model_path, resolve_llama_server_binary, resolve_whisper_cli_binary,
@@ -355,6 +357,17 @@ pub struct CompanionReply {
     pub source_mode: String,
     pub cited_meeting_ids: Vec<String>,
     pub suggested_actions: Vec<CompanionAction>,
+}
+
+/// Receipt returned by 1-click Action Card execution (Gmail, Outlook, WhatsApp, Linear, Jira, Markdown).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionCardExecutionReceipt {
+    pub target: String,
+    pub mode: String,
+    pub summary: String,
+    pub launch_url: Option<String>,
+    pub clipboard_text: String,
+    pub external_id: Option<String>,
 }
 
 /// Handle to a currently running recording pipeline and its background event monitor.
@@ -836,7 +849,9 @@ pub async fn sign_in(
     request: SignInRequest,
 ) -> HelpyResult<AuthSession> {
     let repo = state.repo()?;
-    sign_in_sync(&repo, &state.secrets, &request)
+    let session = sign_in_sync(&repo, &state.secrets, &request)?;
+    let _ = ensure_default_starter_connectors(&repo);
+    Ok(session)
 }
 
 /// Signs out by clearing session metadata from SQLite and secrets from `SecretStore`.
@@ -1031,6 +1046,62 @@ pub async fn factory_reset_workspace(state: State<'_, AppState>) -> HelpyResult<
     })
     .await
     .map_err(|e| HelpyError::Validation(format!("factory_reset_workspace worker failed: {e}")))?
+}
+
+/// Recalls semantically related prior meetings, agreements, and unresolved action items from local SQLite.
+#[tauri::command]
+pub async fn get_meeting_memory(
+    state: State<'_, AppState>,
+    meeting_id: Option<String>,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> HelpyResult<MemoryRecallResponse> {
+    let repo = state.repo()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        recall_related_memories(&repo, meeting_id.as_deref(), query.as_deref(), limit.unwrap_or(4))
+    })
+    .await
+    .map_err(|e| HelpyError::Inference(format!("get_meeting_memory worker failed: {e}")))?
+}
+
+/// Executes a 1-click Action Card against Gmail, Outlook, WhatsApp, Linear, Jira, Telegram, Teams, or Markdown.
+#[tauri::command]
+pub async fn execute_action_card(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    target: String,
+    title: String,
+    body: String,
+    priority: Option<String>,
+    open_in_browser: Option<bool>,
+) -> HelpyResult<ActionCardExecutionReceipt> {
+    let repo = state.repo()?;
+    let secrets = Arc::clone(&state.secrets);
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_action_card_sync(
+            &repo,
+            &secrets,
+            &meeting_id,
+            &target,
+            &title,
+            &body,
+            priority.as_deref(),
+            open_in_browser.unwrap_or(true),
+        )
+    })
+    .await
+    .map_err(|e| HelpyError::Connector(format!("execute_action_card worker failed: {e}")))?
+}
+
+/// Assigns or updates the B2B project/client label for a meeting or solo note.
+#[tauri::command]
+pub async fn set_meeting_project(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    project_name: String,
+) -> HelpyResult<String> {
+    let repo = state.repo()?;
+    set_meeting_project_setting(&repo, &meeting_id, &project_name)
 }
 
 /// Helper invoked by the system tray `Start Meeting` menu item.
@@ -1970,6 +2041,33 @@ pub fn sign_in_sync(
     request: &SignInRequest,
 ) -> HelpyResult<AuthSession> {
     LocalAuthProvider::new().sign_in(request, repo, secrets.as_ref())
+}
+
+/// Ensures every freshly signed-in workspace starts with 2 zero-key delivery connectors
+/// (Local Markdown Vault + Email Follow-Up Draft) ready immediately after recording Stop.
+pub fn ensure_default_starter_connectors(repo: &MeetingRepository) -> HelpyResult<()> {
+    if !repo.list_connectors()?.is_empty() {
+        return Ok(());
+    }
+    let starter_markdown = Connector {
+        id: "conn-markdown-vault".to_string(),
+        connector_type: "markdown".to_string(),
+        name: "Local Markdown Vault".to_string(),
+        config_json: serde_json::json!({ "output_dir": "~/Documents/HelpyNotes" }).to_string(),
+        enabled: true,
+        auto_dispatch: false,
+    };
+    let starter_email = Connector {
+        id: "conn-email-draft".to_string(),
+        connector_type: "email_draft".to_string(),
+        name: "Email Follow-Up Draft".to_string(),
+        config_json: serde_json::json!({ "to": [] }).to_string(),
+        enabled: true,
+        auto_dispatch: false,
+    };
+    let _ = repo.upsert_connector(&starter_markdown)?;
+    let _ = repo.upsert_connector(&starter_email)?;
+    Ok(())
 }
 
 pub fn sign_out_sync(
@@ -3296,6 +3394,141 @@ pub fn factory_reset_workspace_sync(
     build_app_snapshot_sync(repo, active_recording)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn execute_action_card_sync(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    meeting_id: &str,
+    target: &str,
+    title: &str,
+    body: &str,
+    priority: Option<&str>,
+    open_in_browser: bool,
+) -> HelpyResult<ActionCardExecutionReceipt> {
+    let clean_target = target.trim().to_ascii_lowercase();
+    let clean_title = if title.trim().is_empty() {
+        "Helpy Action Item"
+    } else {
+        title.trim()
+    };
+    let clean_body = body.trim();
+    let prio_tag = priority
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("medium");
+
+    let rendered = format!(
+        "# {clean_title}\n\nPriority: {prio_tag}\n\n{clean_body}"
+    );
+
+    let preferred_connector_types: &[&str] = match clean_target.as_str() {
+        "linear" => &["linear"],
+        "jira" => &["jira"],
+        "telegram" => &["telegram"],
+        "teams" | "teams_webhook" => &["teams_webhook"],
+        "markdown" => &["markdown"],
+        "whatsapp" => &["whatsapp"],
+        "gmail" | "outlook" => &["smtp"],
+        _ => &[],
+    };
+
+    if !preferred_connector_types.is_empty() {
+        if let Ok(connectors) = repo.list_connectors() {
+            if let Some(conn) = connectors.into_iter().find(|c| {
+                c.enabled
+                    && preferred_connector_types
+                        .iter()
+                        .any(|t| *t == c.connector_type.as_str())
+            }) {
+                if let Ok(payload) = build_export_payload_for_meeting(
+                    repo,
+                    meeting_id,
+                    Some(rendered.clone()),
+                    false,
+                    true,
+                ) {
+                    if let Ok(receipt) =
+                        DispatchManager::new(repo.clone(), Arc::clone(secrets))
+                            .dispatch(&conn, &payload)
+                    {
+                        return Ok(ActionCardExecutionReceipt {
+                            target: clean_target,
+                            mode: "connector".to_string(),
+                            summary: receipt.summary,
+                            launch_url: receipt.artifacts.into_iter().next(),
+                            clipboard_text: rendered,
+                            external_id: receipt.external_id,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let enc_title = urlencoding::encode(clean_title);
+    let enc_body = urlencoding::encode(clean_body);
+    let whatsapp_raw = format!("{clean_title}\n{clean_body}");
+    let whatsapp_msg = urlencoding::encode(&whatsapp_raw);
+
+    let (launch_url, summary) = match clean_target.as_str() {
+        "gmail" => (
+            Some(format!(
+                "https://mail.google.com/mail/?view=cm&fs=1&su={enc_title}&body={enc_body}"
+            )),
+            "Opened pre-filled Gmail compose draft.".to_string(),
+        ),
+        "outlook" => (
+            Some(format!(
+                "https://outlook.office.com/mail/deeplink/compose?subject={enc_title}&body={enc_body}"
+            )),
+            "Opened pre-filled Outlook Web compose draft.".to_string(),
+        ),
+        "whatsapp" => (
+            Some(format!("https://wa.me/?text={whatsapp_msg}")),
+            "Prepared 1-click WhatsApp share draft.".to_string(),
+        ),
+        "linear" => (
+            Some(format!(
+                "https://linear.new?title={enc_title}&description={enc_body}"
+            )),
+            "Opened Linear 1-click issue composer (add Linear API key in Settings for silent API creation).".to_string(),
+        ),
+        "jira" => (
+            None,
+            "Prepared Jira ticket payload ready to paste (configure Jira credentials in Settings for 1-click REST creation).".to_string(),
+        ),
+        _ => {
+            return Err(HelpyError::Validation(format!(
+                "unsupported action card target '{clean_target}'"
+            )));
+        }
+    };
+
+    if open_in_browser {
+        if let Some(ref url) = launch_url {
+            if url.starts_with("https://") {
+                #[cfg(target_os = "macos")]
+                let _ = std::process::Command::new("/usr/bin/open")
+                    .arg(url)
+                    .spawn();
+            }
+        }
+    }
+
+    Ok(ActionCardExecutionReceipt {
+        target: clean_target,
+        mode: if launch_url.is_some() {
+            "deeplink".to_string()
+        } else {
+            "clipboard".to_string()
+        },
+        summary,
+        launch_url,
+        clipboard_text: rendered,
+        external_id: None,
+    })
+}
+
 trait PriorityLabelExt {
     fn priority_as_label(&self) -> &'static str;
 }
@@ -4620,5 +4853,67 @@ mod tests {
         assert!(!reset_snapshot.settings.onboarding_completed);
         assert!(secrets.get_secret("byok_api_key").unwrap().is_none());
         assert!(!dir.path().join("runtime").exists());
+    }
+
+    #[test]
+    fn v10_starter_connectors_and_action_card_executor_work_end_to_end() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v10_actions.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+
+        let _session = sign_in_sync(
+            &repo,
+            &secrets,
+            &SignInRequest {
+                mode: "trial_pro".to_string(),
+                email: None,
+                password: None,
+                license_key: None,
+                sso_domain: None,
+                display_name: None,
+            },
+        )
+        .unwrap();
+        ensure_default_starter_connectors(&repo).unwrap();
+        let starter_conns = repo.list_connectors().unwrap();
+        assert!(starter_conns.iter().any(|c| c.connector_type == "markdown"));
+        assert!(starter_conns.iter().any(|c| c.connector_type == "email_draft"));
+
+        repo.create_meeting("mtg-v10-act", Some("Launch Sync"), 1_700_000_000)
+            .unwrap();
+        let gmail = execute_action_card_sync(
+            &repo,
+            &secrets,
+            "mtg-v10-act",
+            "gmail",
+            "Send Q4 contract",
+            "Attached final pricing terms.",
+            Some("high"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(gmail.mode, "deeplink");
+        assert!(gmail
+            .launch_url
+            .unwrap()
+            .starts_with("https://mail.google.com/mail/"));
+
+        let linear = execute_action_card_sync(
+            &repo,
+            &secrets,
+            "mtg-v10-act",
+            "linear",
+            "Fix Whisper bundle",
+            "Verify ggml-metal plugin on ARM64.",
+            Some("high"),
+            false,
+        )
+        .unwrap();
+        assert!(linear
+            .launch_url
+            .unwrap()
+            .starts_with("https://linear.new"));
     }
 }

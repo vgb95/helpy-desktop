@@ -12,6 +12,7 @@ import { PostMeetingView } from "./components/PostMeetingView";
 import { Sidebar } from "./components/Sidebar";
 import { I18nProvider, t } from "./i18n";
 import type {
+  ActionCardExecutionReceipt,
   AppSettings,
   AudioLevels,
   AuthSession,
@@ -24,6 +25,7 @@ import type {
   MeetingDetail,
   MeetingInsights,
   MeetingStatus,
+  MemoryRecallResponse,
   ModelPreset,
   PreMeetingBrief,
   RuntimeProgressEvent,
@@ -136,6 +138,7 @@ export function App({ client: injectedClient }: AppProps) {
   const [adminTrackerInput, setAdminTrackerInput] = useState(
     "pricing, competitor, timeline, security, keychain, OpenRouter"
   );
+  const [memoryRecall, setMemoryRecall] = useState<MemoryRecallResponse | null>(null);
 
   const activeMeetingIdRef = useRef<string | null>(null);
   activeMeetingIdRef.current = activeDetail?.meeting.id ?? null;
@@ -363,6 +366,36 @@ export function App({ client: injectedClient }: AppProps) {
     refreshRuntimeStatus,
     refreshSnapshot,
     refreshTeamOverview,
+  ]);
+
+  // Fetch cross-meeting hybrid memory recall whenever the active meeting or its insights update
+  useEffect(() => {
+    const meetingId = activeDetail?.meeting.id;
+    if (!meetingId) {
+      setMemoryRecall(null);
+      return;
+    }
+    let cancelled = false;
+    void client
+      .getMeetingMemory(meetingId, null, 4)
+      .then((res) => {
+        if (!cancelled) {
+          setMemoryRecall(res);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setMemoryRecall(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeDetail?.meeting.id,
+    activeDetail?.meeting.status,
+    activeDetail?.meeting.insights_json,
+    client,
   ]);
 
   // Global Cmd+K / Ctrl+K shortcut for Command Palette
@@ -649,6 +682,35 @@ export function App({ client: injectedClient }: AppProps) {
     return receipt;
   };
 
+  const handleExecuteActionCard = async (params: {
+    meetingId: string;
+    target: string;
+    title: string;
+    body: string;
+    priority?: string | null;
+  }): Promise<ActionCardExecutionReceipt> => {
+    const receipt = await client.executeActionCard({
+      ...params,
+      openInBrowser: false,
+    });
+    if (receipt.mode === "connector") {
+      const detail = await client.getMeetingDetail(params.meetingId);
+      setActiveDetail(detail);
+      void refreshAnalytics();
+      void refreshTeamOverview();
+    }
+    return receipt;
+  };
+
+  const handleSetMeetingProject = async (
+    meetingId: string,
+    projectName: string
+  ): Promise<string> => {
+    const saved = await client.setMeetingProject(meetingId, projectName);
+    void refreshAnalytics();
+    return saved;
+  };
+
   const handleSelectMeeting = async (meetingId: string) => {
     const detail = await client.getMeetingDetail(meetingId);
     setActiveDetail(detail);
@@ -846,6 +908,7 @@ export function App({ client: injectedClient }: AppProps) {
                     runtimeStatus={runtimeStatus}
                     upcomingEvent={upcomingEvent}
                     preMeetingBrief={preMeetingBrief}
+                    memoryRecall={memoryRecall}
                     onChangeScenario={setSelectedScenario}
                     onUpdateManualNotes={handleUpdateManualNotes}
                     onStartMeeting={(title) => void handleStartMeeting(title)}
@@ -862,12 +925,15 @@ export function App({ client: injectedClient }: AppProps) {
                     actionChecks={activeDetail?.action_checks ?? []}
                     dispatchLogs={activeDetail?.dispatch_logs ?? []}
                     connectors={connectors}
+                    memoryRecall={memoryRecall}
                     onRetryMeeting={handleRetryMeeting}
                     onUpdateInsights={handleUpdateInsights}
                     onDispatchMeeting={handleDispatchMeeting}
                     onPublishShareLink={(meetingId) =>
                       client.publishShareableSummary(meetingId)
                     }
+                    onExecuteActionCard={handleExecuteActionCard}
+                    onSetMeetingProject={handleSetMeetingProject}
                   />
                 )}
 
@@ -892,6 +958,7 @@ export function App({ client: injectedClient }: AppProps) {
                     <AdminConsoleView
                       authSession={authSession}
                       overview={teamOverview}
+                      projectRollups={analytics?.project_rollups ?? []}
                       trackerInput={adminTrackerInput}
                       isLoading={teamOverviewLoading}
                       onChangeTrackerInput={setAdminTrackerInput}

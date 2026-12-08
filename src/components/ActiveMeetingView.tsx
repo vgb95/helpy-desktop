@@ -20,6 +20,7 @@ import type {
   CalendarEvent,
   LocalRuntimeStatus,
   Meeting,
+  MemoryRecallResponse,
   PreMeetingBrief,
   SimulationScenario,
   TranscriptSegment,
@@ -39,6 +40,7 @@ interface ActiveMeetingViewProps {
   runtimeStatus?: LocalRuntimeStatus | null;
   upcomingEvent: CalendarEvent | null;
   preMeetingBrief: PreMeetingBrief | null;
+  memoryRecall?: MemoryRecallResponse | null;
   onChangeScenario: (scenario: SimulationScenario) => void;
   onUpdateManualNotes: (meetingId: string, notes: string) => void;
   onStartMeeting: (title?: string | null) => void;
@@ -82,6 +84,7 @@ export function ActiveMeetingView({
   runtimeStatus = null,
   upcomingEvent,
   preMeetingBrief,
+  memoryRecall = null,
   onChangeScenario,
   onUpdateManualNotes,
   onStartMeeting,
@@ -528,6 +531,42 @@ export function ActiveMeetingView({
               </div>
             )}
           </section>
+
+          {memoryRecall && memoryRecall.matches.length > 0 && (
+            <section
+              data-testid="active-memory-card"
+              className="rounded-2xl border border-indigo-500/25 bg-indigo-500/5 p-4 shadow-xs dark:bg-zinc-900/80"
+            >
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+                <h3 className="text-xs font-semibold text-stone-900 dark:text-zinc-100">
+                  {t("meeting.memoryTitle")}
+                </h3>
+              </div>
+              <ul className="mt-2.5 space-y-2">
+                {memoryRecall.matches.slice(0, 2).map((match) => (
+                  <li
+                    key={match.meeting_id}
+                    className="rounded-xl border border-stone-200/80 bg-white/80 p-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-950/60"
+                  >
+                    <p className="font-semibold text-stone-900 dark:text-zinc-100">
+                      {match.title}
+                    </p>
+                    {match.key_decisions[0] && (
+                      <p className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-300">
+                        {match.key_decisions[0]}
+                      </p>
+                    )}
+                    {match.open_action_items[0] && (
+                      <p className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300">
+                        {match.open_action_items[0]}
+                      </p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
         </div>
       </div>
     </div>

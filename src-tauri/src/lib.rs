@@ -10,6 +10,7 @@ pub mod domain;
 pub mod error;
 pub mod inference;
 pub mod llm;
+pub mod memory;
 pub mod runtime;
 pub mod secrets;
 pub mod simulator;
@@ -106,6 +107,9 @@ pub fn run() {
             commands::create_solo_note,
             commands::generate_note_insights,
             commands::factory_reset_workspace,
+            commands::get_meeting_memory,
+            commands::execute_action_card,
+            commands::set_meeting_project,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Helpy");

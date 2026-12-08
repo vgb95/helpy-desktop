@@ -101,7 +101,68 @@ const CONNECTOR_CONFIG_TEMPLATES: Record<string, string> = {
     null,
     2
   ),
+  linear: JSON.stringify(
+    { team_id: "ENG", api_key_secret_key: "linear_api_key" },
+    null,
+    2
+  ),
+  jira: JSON.stringify(
+    {
+      base_url: "https://your-org.atlassian.net",
+      project_key: "HLP",
+      issue_type: "Task",
+      email: "pm@company.com",
+      api_token_secret_key: "jira_api_token",
+    },
+    null,
+    2
+  ),
 };
+
+const QUICK_CONNECTOR_PRESETS = [
+  {
+    id: "conn-markdown-vault",
+    type: "markdown",
+    name: "Local Markdown Vault",
+    secretKey: "",
+    labelKey: "history.presetMarkdown",
+  },
+  {
+    id: "conn-email-draft",
+    type: "email_draft",
+    name: "Email Follow-Up Draft",
+    secretKey: "",
+    labelKey: "history.presetEmail",
+  },
+  {
+    id: "conn-telegram-bot",
+    type: "telegram",
+    name: "Telegram Dispatch",
+    secretKey: "telegram_bot_token",
+    labelKey: "history.presetTelegram",
+  },
+  {
+    id: "conn-teams-channel",
+    type: "teams_webhook",
+    name: "Microsoft Teams",
+    secretKey: "teams_webhook_url",
+    labelKey: "history.presetTeams",
+  },
+  {
+    id: "conn-linear-team",
+    type: "linear",
+    name: "Linear Issues",
+    secretKey: "linear_api_key",
+    labelKey: "history.presetLinear",
+  },
+  {
+    id: "conn-jira-project",
+    type: "jira",
+    name: "Jira Software",
+    secretKey: "jira_api_token",
+    labelKey: "history.presetJira",
+  },
+];
 
 export function HistorySettingsView({
   meetings,
@@ -1106,9 +1167,33 @@ export function HistorySettingsView({
             </p>
           )}
 
+          <div className="mt-4 border-t border-stone-100 pt-4 dark:border-zinc-800">
+            <p className="text-[11px] font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
+              {t("history.quickPresetsLabel")}
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {QUICK_CONNECTOR_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    setConnId(preset.id);
+                    setConnType(preset.type);
+                    setConnName(preset.name);
+                    setConnConfigJson(CONNECTOR_CONFIG_TEMPLATES[preset.type] ?? "{}");
+                    setConnSecretKey(preset.secretKey);
+                  }}
+                  className="rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                >
+                  {t(preset.labelKey)}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <form
             onSubmit={(e) => void handleSaveConnectorSubmit(e)}
-            className="mt-5 grid gap-3 border-t border-stone-100 pt-4 sm:grid-cols-3 dark:border-zinc-800"
+            className="mt-4 grid gap-3 sm:grid-cols-3"
           >
             <div>
               <label
@@ -1149,6 +1234,8 @@ export function HistorySettingsView({
                 <option value="email_draft">email_draft</option>
                 <option value="webhook">webhook</option>
                 <option value="whatsapp">whatsapp</option>
+                <option value="linear">linear</option>
+                <option value="jira">jira</option>
               </select>
             </div>
             <div>

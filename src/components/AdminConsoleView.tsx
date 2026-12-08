@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   CloudUpload,
+  FolderKanban,
   Lock,
   PhoneCall,
   RefreshCw,
@@ -14,11 +15,17 @@ import {
   Users,
 } from "lucide-react";
 import { useI18n } from "../i18n";
-import type { AuthSession, SyncReceipt, TeamAdminOverview } from "../types";
+import type {
+  AuthSession,
+  ProjectTelemetryRollup,
+  SyncReceipt,
+  TeamAdminOverview,
+} from "../types";
 
 interface AdminConsoleViewProps {
   authSession: AuthSession;
   overview: TeamAdminOverview | null;
+  projectRollups?: ProjectTelemetryRollup[];
   trackerInput: string;
   isLoading: boolean;
   onChangeTrackerInput: (val: string) => void;
@@ -30,6 +37,7 @@ interface AdminConsoleViewProps {
 export function AdminConsoleView({
   authSession,
   overview,
+  projectRollups = [],
   trackerInput,
   isLoading,
   onChangeTrackerInput,
@@ -328,6 +336,52 @@ export function AdminConsoleView({
           </table>
         </div>
       </section>
+
+      {projectRollups.length > 0 && (
+        <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/85">
+          <div className="flex items-center gap-2">
+            <FolderKanban className="h-4 w-4 text-emerald-500" aria-hidden="true" />
+            <div>
+              <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
+                {t("admin.projectsTitle")}
+              </h3>
+              <p className="text-xs text-stone-500 dark:text-zinc-400">
+                {t("admin.projectsSubtitle")}
+              </p>
+            </div>
+          </div>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-stone-200 text-[11px] font-semibold tracking-wide text-stone-500 uppercase dark:border-zinc-800 dark:text-zinc-400">
+                  <th className="py-2 pr-3">{t("admin.colProject")}</th>
+                  <th className="px-3 py-2">{t("admin.colMeetings")}</th>
+                  <th className="px-3 py-2">{t("admin.colMinutes")}</th>
+                  <th className="pl-3 py-2 text-right">{t("admin.colCompletion")}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100 dark:divide-zinc-800">
+                {projectRollups.map((proj) => (
+                  <tr key={proj.project_name}>
+                    <td className="py-2.5 pr-3 font-medium text-stone-900 dark:text-zinc-100">
+                      {proj.project_name}
+                    </td>
+                    <td className="px-3 py-2.5 font-mono text-stone-700 dark:text-zinc-300">
+                      {proj.meeting_count}
+                    </td>
+                    <td className="px-3 py-2.5 font-mono text-stone-700 dark:text-zinc-300">
+                      {proj.total_minutes.toFixed(1)}m
+                    </td>
+                    <td className="pl-3 py-2.5 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                      {Math.round(proj.action_completion_rate * 100)}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* Tracker Hit Matrix & Enterprise Governance Strip */}
       <div className="grid gap-4 lg:grid-cols-12">

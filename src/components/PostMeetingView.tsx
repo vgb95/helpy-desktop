@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import type {
+  ActionCardExecutionReceipt,
   ActionOwner,
   ActionPriority,
   Connector,
@@ -21,10 +22,19 @@ import type {
   FollowUpSuggestion,
   Meeting,
   MeetingInsights,
+  MemoryRecallResponse,
   ShareLinkReceipt,
   SuggestionType,
   TranscriptSegment,
 } from "../types";
+
+const ACTION_CARD_TARGETS = [
+  { id: "gmail", labelKey: "insights.execGmail" },
+  { id: "outlook", labelKey: "insights.execOutlook" },
+  { id: "whatsapp", labelKey: "insights.execWhatsApp" },
+  { id: "linear", labelKey: "insights.execLinear" },
+  { id: "jira", labelKey: "insights.execJira" },
+] as const;
 
 interface PostMeetingViewProps {
   meeting: Meeting | null;
@@ -32,6 +42,7 @@ interface PostMeetingViewProps {
   actionChecks: boolean[];
   dispatchLogs: DispatchLog[];
   connectors: Connector[];
+  memoryRecall?: MemoryRecallResponse | null;
   onRetryMeeting: (meetingId: string) => Promise<void>;
   onUpdateInsights: (
     meetingId: string,
@@ -46,6 +57,14 @@ interface PostMeetingViewProps {
     force: boolean;
   }) => Promise<DispatchReceipt>;
   onPublishShareLink?: (meetingId: string) => Promise<ShareLinkReceipt>;
+  onExecuteActionCard?: (params: {
+    meetingId: string;
+    target: string;
+    title: string;
+    body: string;
+    priority?: string | null;
+  }) => Promise<ActionCardExecutionReceipt>;
+  onSetMeetingProject?: (meetingId: string, projectName: string) => Promise<string>;
 }
 
 const SUGGESTION_STYLE: Record<SuggestionType, { labelKey: string; badge: string }> = {
@@ -83,10 +102,13 @@ export function PostMeetingView({
   actionChecks,
   dispatchLogs,
   connectors,
+  memoryRecall = null,
   onRetryMeeting,
   onUpdateInsights,
   onDispatchMeeting,
   onPublishShareLink,
+  onExecuteActionCard,
+  onSetMeetingProject,
 }: PostMeetingViewProps) {
   const { t } = useI18n();
   const parsedInsights = useMemo<MeetingInsights | null>(() => {
@@ -108,6 +130,12 @@ export function PostMeetingView({
   const [shareReceipt, setShareReceipt] = useState<ShareLinkReceipt | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
 
+  const [projectInput, setProjectInput] = useState("");
+  const [projectStatus, setProjectStatus] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [actionReceipt, setActionReceipt] = useState<ActionCardExecutionReceipt | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
   const [modalConnector, setModalConnector] = useState<Connector | null>(null);
   const [previewBody, setPreviewBody] = useState("");
   const [forceResend, setForceResend] = useState(false);
@@ -125,6 +153,10 @@ export function PostMeetingView({
   useEffect(() => {
     setShareReceipt(null);
     setShareError(null);
+    setProjectInput("");
+    setProjectStatus(null);
+    setActionReceipt(null);
+    setActionError(null);
   }, [meeting?.id]);
 
   if (!meeting) {
@@ -176,6 +208,43 @@ export function PostMeetingView({
       setShareError(err instanceof Error ? err.message : String(err));
     } finally {
       setShareBusy(false);
+    }
+  };
+
+  const handleSaveProject = async () => {
+    if (!onSetMeetingProject) {
+      return;
+    }
+    const savedName = await onSetMeetingProject(meeting.id, projectInput);
+    setProjectInput(savedName);
+    setProjectStatus(`${t("insights.projectSaved")}: ${savedName}`);
+  };
+
+  const handleRunActionCard = async (
+    target: string,
+    title: string,
+    body: string,
+    priority?: string | null
+  ) => {
+    if (!onExecuteActionCard) {
+      return;
+    }
+    const key = `${target}:${title}`;
+    setActionBusy(key);
+    setActionError(null);
+    try {
+      const receipt = await onExecuteActionCard({
+        meetingId: meeting.id,
+        target,
+        title,
+        body,
+        priority: priority ?? null,
+      });
+      setActionReceipt(receipt);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActionBusy(null);
     }
   };
 
@@ -395,6 +464,26 @@ export function PostMeetingView({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {onSetMeetingProject && (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      id="meeting-project-input"
+                      aria-label={t("insights.projectTagLabel")}
+                      type="text"
+                      value={projectInput}
+                      onChange={(e) => setProjectInput(e.target.value)}
+                      placeholder={t("insights.projectPlaceholder")}
+                      className="w-36 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs text-stone-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveProject()}
+                      className="rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    >
+                      {t("insights.saveProject")}
+                    </button>
+                  </div>
+                )}
                 {onPublishShareLink && (
                   <button
                     type="button"
@@ -417,6 +506,12 @@ export function PostMeetingView({
                 </button>
               </div>
             </div>
+
+            {projectStatus && (
+              <p className="mt-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                {projectStatus}
+              </p>
+            )}
 
             {shareReceipt && (
               <div
@@ -500,6 +595,58 @@ export function PostMeetingView({
             )}
           </section>
 
+          {memoryRecall && memoryRecall.matches.length > 0 && (
+            <section
+              data-testid="post-meeting-memory-card"
+              className="rounded-2xl border border-indigo-500/25 bg-indigo-500/5 p-5 shadow-xs dark:bg-zinc-900/80"
+            >
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-indigo-400" aria-hidden="true" />
+                <div>
+                  <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
+                    {t("insights.memoryTitle")}
+                  </h3>
+                  <p className="text-xs text-stone-500 dark:text-zinc-400">
+                    {t("insights.memorySubtitle")}
+                  </p>
+                </div>
+              </div>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                {memoryRecall.matches.map((match) => (
+                  <article
+                    key={match.meeting_id}
+                    className="rounded-xl border border-stone-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="text-xs font-semibold text-stone-900 dark:text-zinc-100">
+                        {match.title}
+                      </h4>
+                      <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                        {t("insights.memoryMatchScore", {
+                          pct: Math.round(match.similarity_score * 100),
+                        })}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-stone-600 dark:text-zinc-400">
+                      {match.excerpt}
+                    </p>
+                    {match.key_decisions.length > 0 && (
+                      <p className="mt-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                        {t("insights.memoryDecisions")}: {match.key_decisions.join(" · ")}
+                      </p>
+                    )}
+                    {match.open_action_items.length > 0 && (
+                      <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                        {t("insights.memoryOpenCommitments")}:{" "}
+                        {match.open_action_items.join(" · ")}
+                      </p>
+                    )}
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
+
           <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
@@ -551,7 +698,7 @@ export function PostMeetingView({
                         </span>
                       </label>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         {item.due_hint && (
                           <span className="rounded-md bg-stone-100 px-2 py-0.5 text-xs text-stone-600 dark:bg-zinc-800 dark:text-zinc-300">
                             {t("insights.duePrefix", { due: item.due_hint })}
@@ -582,6 +729,35 @@ export function PostMeetingView({
                           <option value="low">{t("insights.priorityLow")}</option>
                         </select>
                       </div>
+                      {onExecuteActionCard && (
+                        <div className="mt-1.5 flex w-full flex-wrap items-center gap-1.5 pl-7">
+                          <span className="text-[11px] font-medium text-stone-400 dark:text-zinc-500">
+                            {t("insights.actionCardHint")}
+                          </span>
+                          {ACTION_CARD_TARGETS.map((target) => {
+                            const body = `${item.task}\n\nSummary: ${insightsDraft.executive_summary}`;
+                            const isBusy = actionBusy === `${target.id}:${item.task}`;
+                            return (
+                              <button
+                                key={target.id}
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  void handleRunActionCard(
+                                    target.id,
+                                    item.task,
+                                    body,
+                                    item.priority
+                                  )
+                                }
+                                className="rounded-md border border-stone-200 bg-stone-50 px-2 py-0.5 text-[11px] font-medium text-stone-700 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-indigo-500/20 dark:hover:text-indigo-200"
+                              >
+                                {t(target.labelKey)}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </li>
                   );
                 })}
@@ -593,6 +769,34 @@ export function PostMeetingView({
             <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
               {t("insights.actionInbox")}
             </h3>
+            {actionReceipt && (
+              <div
+                data-testid="action-card-receipt"
+                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-200"
+              >
+                <div>
+                  <p className="font-semibold">
+                    {t("insights.actionExecuted", { target: actionReceipt.target })}
+                  </p>
+                  <p>{actionReceipt.summary}</p>
+                </div>
+                {actionReceipt.launch_url && (
+                  <a
+                    href={actionReceipt.launch_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-lg border border-emerald-500/40 px-2.5 py-1 font-mono text-[11px] font-semibold hover:bg-emerald-500/15"
+                  >
+                    {actionReceipt.mode}
+                  </a>
+                )}
+              </div>
+            )}
+            {actionError && (
+              <p className="mt-2 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-500">
+                {actionError}
+              </p>
+            )}
             {insightsDraft.follow_up_suggestions.length === 0 ? (
               <p className="mt-2 text-sm text-stone-500 dark:text-zinc-400">
                 {t("insights.noSuggestions")}
@@ -625,14 +829,48 @@ export function PostMeetingView({
                         </p>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => void handleDraftSuggestion(suggestion)}
-                        className="mt-3 inline-flex w-fit items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-800 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                      >
-                        <Send className="h-3 w-3" aria-hidden="true" />
-                        {t("insights.draftDispatch")}
-                      </button>
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleDraftSuggestion(suggestion)}
+                          className="inline-flex w-fit items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-800 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                        >
+                          <Send className="h-3 w-3" aria-hidden="true" />
+                          {t("insights.draftDispatch")}
+                        </button>
+                        {onExecuteActionCard && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleRunActionCard(
+                                  "gmail",
+                                  suggestion.title,
+                                  suggestion.suggested_content,
+                                  "medium"
+                                )
+                              }
+                              className="rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-stone-700 hover:bg-indigo-50 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                            >
+                              {t("insights.execGmail")}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleRunActionCard(
+                                  "whatsapp",
+                                  suggestion.title,
+                                  suggestion.suggested_content,
+                                  "medium"
+                                )
+                              }
+                              className="rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-stone-700 hover:bg-indigo-50 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                            >
+                              {t("insights.execWhatsApp")}
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </article>
                   );
                 })}

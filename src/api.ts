@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AccountPlan,
   AccountRole,
+  ActionCardExecutionReceipt,
   AppSettings,
   AppSnapshot,
   AudioDiagnosticReport,
@@ -24,8 +25,11 @@ import type {
   MeetingDetail,
   MeetingInsights,
   MeetingSearchResult,
+  MemoryMatch,
+  MemoryRecallResponse,
   ModelPreset,
   PreMeetingBrief,
+  ProjectTelemetryRollup,
   RuntimeProgressEvent,
   ShareLinkReceipt,
   SignInRequest,
@@ -92,6 +96,20 @@ export interface HelpyClient {
   createSoloNote(title?: string | null): Promise<MeetingDetail>;
   generateNoteInsights(meetingId: string): Promise<MeetingDetail>;
   factoryResetWorkspace(): Promise<AppSnapshot>;
+  getMeetingMemory(
+    meetingId?: string | null,
+    query?: string | null,
+    limit?: number | null
+  ): Promise<MemoryRecallResponse>;
+  executeActionCard(params: {
+    meetingId: string;
+    target: string;
+    title: string;
+    body: string;
+    priority?: string | null;
+    openInBrowser?: boolean | null;
+  }): Promise<ActionCardExecutionReceipt>;
+  setMeetingProject(meetingId: string, projectName: string): Promise<string>;
   onMeetingStateChanged(cb: (meeting: Meeting) => void): Promise<() => void>;
   onAudioLevels(cb: (levels: AudioLevels) => void): Promise<() => void>;
   onTranscriptSegment(cb: (segment: TranscriptSegment) => void): Promise<() => void>;
@@ -308,6 +326,40 @@ class TauriHelpyClient implements HelpyClient {
 
   factoryResetWorkspace(): Promise<AppSnapshot> {
     return invoke<AppSnapshot>("factory_reset_workspace");
+  }
+
+  getMeetingMemory(
+    meetingId?: string | null,
+    query?: string | null,
+    limit?: number | null
+  ): Promise<MemoryRecallResponse> {
+    return invoke<MemoryRecallResponse>("get_meeting_memory", {
+      meetingId: meetingId ?? null,
+      query: query ?? null,
+      limit: limit ?? null,
+    });
+  }
+
+  executeActionCard(params: {
+    meetingId: string;
+    target: string;
+    title: string;
+    body: string;
+    priority?: string | null;
+    openInBrowser?: boolean | null;
+  }): Promise<ActionCardExecutionReceipt> {
+    return invoke<ActionCardExecutionReceipt>("execute_action_card", {
+      meetingId: params.meetingId,
+      target: params.target,
+      title: params.title,
+      body: params.body,
+      priority: params.priority ?? null,
+      openInBrowser: params.openInBrowser ?? null,
+    });
+  }
+
+  setMeetingProject(meetingId: string, projectName: string): Promise<string> {
+    return invoke<string>("set_meeting_project", { meetingId, projectName });
   }
 
   async onMeetingStateChanged(cb: (meeting: Meeting) => void): Promise<() => void> {
@@ -963,6 +1015,25 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
   ];
 
   const dismissedApps = new Map<string, number>();
+  const meetingProjects = new Map<string, string>();
+
+  const resolveProjectName = (meeting: Meeting, parsed: MeetingInsights | null): string => {
+    const explicit = meetingProjects.get(meeting.id)?.trim();
+    if (explicit) {
+      return explicit;
+    }
+    const rawTitle = (meeting.title?.trim() || parsed?.title || "").trim();
+    for (const sep of [" - ", ": ", " / "]) {
+      const idx = rawTitle.indexOf(sep);
+      if (idx > 1) {
+        const prefix = rawTitle.slice(0, idx).trim();
+        if (prefix.length >= 2 && prefix.length <= 36) {
+          return prefix;
+        }
+      }
+    }
+    return "General";
+  };
 
   let activeRecordingId: string | null = null;
   let nextSegmentId = 10;
@@ -1024,6 +1095,15 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
     const dailyMap = new Map<string, { meeting_count: number; total_minutes: number }>();
     const perMeeting: MeetingAnalytics[] = [];
     const searchTexts: Array<{ id: string; text: string }> = [];
+    const projectMap = new Map<
+      string,
+      {
+        meeting_count: number;
+        total_minutes: number;
+        action_items_total: number;
+        action_items_completed: number;
+      }
+    >();
 
     let totalDurationSec = 0;
     let ratioSum = 0;
@@ -1106,6 +1186,20 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         .filter(Boolean).length;
       totalActions += actionItemsTotal;
       totalActionsDone += actionItemsCompleted;
+
+      const projectName = resolveProjectName(meeting, parsed);
+      const prevProj = projectMap.get(projectName) ?? {
+        meeting_count: 0,
+        total_minutes: 0,
+        action_items_total: 0,
+        action_items_completed: 0,
+      };
+      projectMap.set(projectName, {
+        meeting_count: prevProj.meeting_count + 1,
+        total_minutes: prevProj.total_minutes + durationSeconds / 60,
+        action_items_total: prevProj.action_items_total + actionItemsTotal,
+        action_items_completed: prevProj.action_items_completed + actionItemsCompleted,
+      });
 
       let firstSentAt: number | null = null;
       for (const log of logs) {
@@ -1191,6 +1285,22 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
 
     const totalMeetings = perMeeting.length;
     const totalCallMinutes = totalDurationSec / 60;
+    const projectRollups: ProjectTelemetryRollup[] = Array.from(projectMap.entries())
+      .map(([project_name, stat]) => ({
+        project_name,
+        meeting_count: stat.meeting_count,
+        total_minutes: Number(stat.total_minutes.toFixed(1)),
+        action_items_total: stat.action_items_total,
+        action_items_completed: stat.action_items_completed,
+        action_completion_rate:
+          stat.action_items_total > 0
+            ? stat.action_items_completed / stat.action_items_total
+            : 0,
+      }))
+      .sort(
+        (a, b) =>
+          b.total_minutes - a.total_minutes || a.project_name.localeCompare(b.project_name)
+      );
 
     return {
       total_meetings: totalMeetings,
@@ -1204,6 +1314,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       meetings_by_day: meetingsByDay,
       tracker_hits: trackerHits,
       per_meeting: perMeeting,
+      project_rollups: projectRollups,
     };
   };
 
@@ -2304,6 +2415,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       segmentsByMeeting.clear();
       dispatchLogsByMeeting.clear();
       actionChecksByMeeting.clear();
+      meetingProjects.clear();
       connectors.length = 0;
       secrets.clear();
       bundleReady = false;
@@ -2322,6 +2434,190 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         is_recording: false,
         auth_session: null,
       };
+    },
+
+    async getMeetingMemory(
+      meetingId?: string | null,
+      query?: string | null,
+      limit?: number | null
+    ): Promise<MemoryRecallResponse> {
+      const target = meetingId ? meetings.find((m) => m.id === meetingId) ?? null : null;
+      const targetSegs = meetingId ? segmentsByMeeting.get(meetingId) ?? [] : [];
+      const derivedQuery = [
+        query?.trim() ?? "",
+        target?.title ?? "",
+        target?.manual_notes ?? "",
+        target?.insights_json ?? "",
+        targetSegs.slice(0, 4).map((s) => s.text).join(" "),
+      ]
+        .join(" ")
+        .trim();
+      const queryTokens = Array.from(
+        new Set(
+          derivedQuery
+            .toLowerCase()
+            .split(/[^a-z0-9]+/)
+            .filter((tok) => tok.length >= 3)
+        )
+      );
+
+      const maxResults = Math.min(Math.max(limit ?? 4, 1), 10);
+      const matches: MemoryMatch[] = [];
+      const openCommitments: string[] = [];
+
+      for (const candidate of meetings) {
+        if (candidate.id === meetingId) {
+          continue;
+        }
+        const parsed: MeetingInsights | null = candidate.insights_json
+          ? (JSON.parse(candidate.insights_json) as MeetingInsights)
+          : null;
+        const checks = actionChecksByMeeting.get(candidate.id) ?? [];
+        const openItems: string[] = [];
+        if (parsed) {
+          parsed.action_items.forEach((item, idx) => {
+            if (!checks[idx]) {
+              openItems.push(item.task);
+              openCommitments.push(`[${candidate.title ?? parsed.title}] ${item.task}`);
+            }
+          });
+        }
+        const docText = [
+          candidate.title ?? "",
+          candidate.manual_notes,
+          parsed?.executive_summary ?? "",
+          ...(parsed?.key_decisions ?? []),
+          ...openItems,
+        ]
+          .join(" ")
+          .toLowerCase();
+        const matched = queryTokens.filter((tok) => docText.includes(tok));
+        const similarity =
+          queryTokens.length > 0
+            ? Math.min(1, matched.length / Math.max(1, Math.min(queryTokens.length, 6)) + 0.15)
+            : 0.45;
+        if (queryTokens.length > 0 && matched.length > 0) {
+          matches.push({
+            meeting_id: candidate.id,
+            title: candidate.title?.trim() || parsed?.title || "Untitled Meeting",
+            started_at: candidate.started_at,
+            similarity_score: Number(similarity.toFixed(2)),
+            matched_terms: matched.slice(0, 6),
+            excerpt:
+              parsed?.executive_summary ||
+              candidate.manual_notes.trim().slice(0, 140) ||
+              "Local meeting record",
+            key_decisions: (parsed?.key_decisions ?? []).slice(0, 4),
+            open_action_items: openItems.slice(0, 4),
+          });
+        }
+      }
+
+      matches.sort((a, b) => b.similarity_score - a.similarity_score || b.started_at - a.started_at);
+      return {
+        query_used: derivedQuery.slice(0, 160),
+        matches: matches.slice(0, maxResults),
+        open_commitments: openCommitments.slice(0, 6),
+      };
+    },
+
+    async executeActionCard(params): Promise<ActionCardExecutionReceipt> {
+      const target = params.target.trim().toLowerCase();
+      const matchingConnector = connectors.find(
+        (c) => c.enabled && c.connector_type.toLowerCase() === target
+      );
+      if (matchingConnector) {
+        const logs = dispatchLogsByMeeting.get(params.meetingId) ?? [];
+        const sentAt = Math.floor(Date.now() / 1000);
+        const logEntry = {
+          id: `log-card-${Date.now()}`,
+          meeting_id: params.meetingId,
+          connector_id: matchingConnector.id,
+          status: "SENT" as const,
+          idempotency_key: `card:${params.meetingId}:${target}:${sentAt}`,
+          payload_preview: `${params.title}\n\n${params.body}`,
+          external_id: `${target}-card-1`,
+          error_message: null,
+          attempt_count: 1,
+          sent_at: sentAt,
+          created_at: sentAt,
+        };
+        logs.push(logEntry);
+        dispatchLogsByMeeting.set(params.meetingId, logs);
+        return {
+          target,
+          mode: "connector",
+          summary: `Executed '${params.title}' via connector '${matchingConnector.name}'.`,
+          launch_url: null,
+          external_id: logEntry.external_id,
+        };
+      }
+
+      const encTitle = encodeURIComponent(params.title.trim());
+      const encBody = encodeURIComponent(params.body.trim());
+      const encWa = encodeURIComponent(`${params.title.trim()}\n${params.body.trim()}`);
+      if (target === "gmail") {
+        return {
+          target,
+          mode: "deeplink",
+          summary: "Opened pre-filled Gmail compose draft.",
+          launch_url: `https://mail.google.com/mail/?view=cm&fs=1&su=${encTitle}&body=${encBody}`,
+          external_id: null,
+        };
+      }
+      if (target === "outlook") {
+        return {
+          target,
+          mode: "deeplink",
+          summary: "Opened pre-filled Outlook Web compose draft.",
+          launch_url: `https://outlook.office.com/mail/deeplink/compose?subject=${encTitle}&body=${encBody}`,
+          external_id: null,
+        };
+      }
+      if (target === "whatsapp") {
+        return {
+          target,
+          mode: "deeplink",
+          summary: "Opened WhatsApp pre-filled message draft.",
+          launch_url: `https://wa.me/?text=${encWa}`,
+          external_id: null,
+        };
+      }
+      if (target === "linear") {
+        return {
+          target,
+          mode: "deeplink",
+          summary: "Opened Linear issue composer.",
+          launch_url: `https://linear.new?title=${encTitle}&description=${encBody}`,
+          external_id: null,
+        };
+      }
+      if (target === "jira") {
+        return {
+          target,
+          mode: "deeplink",
+          summary: "Jira ticket prepared cleanly.",
+          launch_url: "https://id.atlassian.com",
+          external_id: null,
+        };
+      }
+      return {
+        target,
+        mode: "clipboard",
+        summary: `Prepared action '${params.title}' for ${target}.`,
+        launch_url: null,
+        external_id: null,
+      };
+    },
+
+    async setMeetingProject(meetingId: string, projectName: string): Promise<string> {
+      const normalized = projectName.trim() || "General";
+      if (normalized.toLowerCase() === "general") {
+        meetingProjects.delete(meetingId);
+        return "General";
+      }
+      meetingProjects.set(meetingId, normalized);
+      return normalized;
     },
 
     async onMeetingStateChanged(cb) {

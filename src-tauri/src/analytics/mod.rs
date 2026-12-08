@@ -10,6 +10,7 @@ use crate::error::{HelpyError, HelpyResult};
 use crate::llm::schema::{MeetingInsights, SuggestionType};
 
 const ACTION_CHECKS_KEY_PREFIX: &str = "meeting_action_checks:";
+pub const MEETING_PROJECT_KEY_PREFIX: &str = "meeting_project:";
 const TELEMETRY_SCHEMA_VERSION: &str = "helpy.edge_telemetry.v1";
 const MONOLOGUE_MERGE_GAP_MS: i64 = 3_000;
 
@@ -46,6 +47,17 @@ pub struct TrackerHit {
     pub meeting_ids: Vec<String>,
 }
 
+/// Per-project aggregated telemetry metrics for B2B manager visibility (zero raw content).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectTelemetryRollup {
+    pub project_name: String,
+    pub meeting_count: usize,
+    pub total_minutes: f64,
+    pub action_items_total: usize,
+    pub action_items_completed: usize,
+    pub action_completion_rate: f64,
+}
+
 /// Aggregated workspace conversation and management analytics.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceAnalytics {
@@ -59,6 +71,8 @@ pub struct WorkspaceAnalytics {
     pub meetings_by_day: Vec<DailyMeetingStat>,
     pub tracker_hits: Vec<TrackerHit>,
     pub per_meeting: Vec<MeetingAnalytics>,
+    #[serde(default)]
+    pub project_rollups: Vec<ProjectTelemetryRollup>,
 }
 
 /// Aggregate keyword count free of meeting identifiers or content.
@@ -84,6 +98,8 @@ pub struct PrivacySafeTelemetryExport {
     pub total_risk_alerts: usize,
     pub meetings_by_day: Vec<DailyMeetingStat>,
     pub tracker_keyword_counts: Vec<TrackerKeywordCount>,
+    #[serde(default)]
+    pub project_rollups: Vec<ProjectTelemetryRollup>,
 }
 
 /// Computes workspace-wide and per-meeting conversation, action, dispatch, and tracker analytics.
@@ -95,6 +111,7 @@ pub fn compute_workspace_analytics(
 
     let mut per_meeting = Vec::with_capacity(meetings.len());
     let mut daily_map: BTreeMap<String, (usize, f64)> = BTreeMap::new();
+    let mut project_map: BTreeMap<String, (usize, f64, usize, usize)> = BTreeMap::new();
     let mut meeting_searchable_texts: Vec<(String, String)> = Vec::with_capacity(meetings.len());
 
     let mut total_duration_seconds: i64 = 0;
@@ -246,6 +263,17 @@ pub fn compute_workspace_analytics(
             })
             .or_insert((1, minutes));
 
+        let project_name = infer_meeting_project(repo, &meeting.id, &title, &meeting.manual_notes);
+        project_map
+            .entry(project_name)
+            .and_modify(|(count, mins, tot_act, done_act)| {
+                *count += 1;
+                *mins += minutes;
+                *tot_act += action_items_total;
+                *done_act += action_items_completed;
+            })
+            .or_insert((1, minutes, action_items_total, action_items_completed));
+
         let searchable = build_meeting_searchable_text(
             &title,
             &meeting.manual_notes,
@@ -304,6 +332,31 @@ pub fn compute_workspace_analytics(
         })
         .collect();
 
+    let mut project_rollups: Vec<ProjectTelemetryRollup> = project_map
+        .into_iter()
+        .map(|(project_name, (meeting_count, total_minutes, action_items_total, action_items_completed))| {
+            let rate = if action_items_total > 0 {
+                action_items_completed as f64 / action_items_total as f64
+            } else {
+                0.0
+            };
+            ProjectTelemetryRollup {
+                project_name,
+                meeting_count,
+                total_minutes,
+                action_items_total,
+                action_items_completed,
+                action_completion_rate: rate,
+            }
+        })
+        .collect();
+    project_rollups.sort_by(|a, b| {
+        b.total_minutes
+            .partial_cmp(&a.total_minutes)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.project_name.cmp(&b.project_name))
+    });
+
     Ok(WorkspaceAnalytics {
         total_meetings,
         total_call_minutes,
@@ -315,6 +368,7 @@ pub fn compute_workspace_analytics(
         meetings_by_day,
         tracker_hits,
         per_meeting,
+        project_rollups,
     })
 }
 
@@ -359,10 +413,83 @@ pub fn export_privacy_safe_telemetry_json(analytics: &WorkspaceAnalytics) -> Hel
         total_risk_alerts,
         meetings_by_day: analytics.meetings_by_day.clone(),
         tracker_keyword_counts,
+        project_rollups: analytics.project_rollups.clone(),
     };
 
     serde_json::to_string_pretty(&export)
         .map_err(|e| HelpyError::Validation(format!("failed to serialize telemetry export: {e}")))
+}
+
+/// Resolves the project/client label for a meeting from explicit settings or structural markers.
+pub fn infer_meeting_project(
+    repo: &MeetingRepository,
+    meeting_id: &str,
+    title: &str,
+    manual_notes: &str,
+) -> String {
+    let key = format!("{MEETING_PROJECT_KEY_PREFIX}{meeting_id}");
+    if let Ok(Some(raw)) = repo.get_setting(&key) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if let Some(clean) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                return clean.chars().take(48).collect();
+            }
+        }
+    }
+
+    for line in manual_notes.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        for prefix in ["project:", "client:", "proyecto:", "cliente:"] {
+            if lower.starts_with(prefix) {
+                let candidate = trimmed[prefix.len()..].trim();
+                if !candidate.is_empty() {
+                    return candidate.chars().take(48).collect();
+                }
+            }
+        }
+    }
+
+    let trimmed_title = title.trim();
+    if trimmed_title.starts_with('[') {
+        if let Some(end_idx) = trimmed_title.find(']') {
+            let tag = trimmed_title[1..end_idx].trim();
+            if !tag.is_empty() && tag.len() <= 40 {
+                return tag.to_string();
+            }
+        }
+    }
+
+    for sep in [" - ", " | ", ": "] {
+        if let Some(pos) = trimmed_title.find(sep) {
+            let prefix = trimmed_title[..pos].trim();
+            if prefix.len() >= 2 && prefix.len() <= 36 {
+                return prefix.to_string();
+            }
+        }
+    }
+
+    "General".to_string()
+}
+
+/// Persists an explicit project/client tag for `meeting_id` in `app_settings`.
+pub fn set_meeting_project_setting(
+    repo: &MeetingRepository,
+    meeting_id: &str,
+    project_name: &str,
+) -> HelpyResult<String> {
+    let _ = repo.get_meeting(meeting_id)?;
+    let normalized: String = project_name.trim().chars().take(48).collect();
+    let final_name = if normalized.is_empty() {
+        "General".to_string()
+    } else {
+        normalized
+    };
+    let key = format!("{MEETING_PROJECT_KEY_PREFIX}{meeting_id}");
+    let json_val = serde_json::to_string(&final_name).map_err(|e| {
+        HelpyError::Validation(format!("failed to encode project name: {e}"))
+    })?;
+    repo.set_setting(&key, &json_val)?;
+    Ok(final_name)
 }
 
 fn build_meeting_searchable_text(
@@ -634,5 +761,35 @@ mod tests {
         assert!(!telemetry_json.contains("Hello team"));
         assert!(!telemetry_json.contains("procurement team"));
         assert!(!telemetry_json.contains("mtg-ana-1"));
+        assert_eq!(parsed.project_rollups.len(), 1);
+        assert_eq!(parsed.project_rollups[0].project_name, "General");
+    }
+
+    #[test]
+    fn v10_project_rollups_aggregate_explicit_and_prefixed_client_projects() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+
+        repo.create_meeting("mtg-proj-1", Some("Acme Corp - Kickoff"), 1_700_010_000)
+            .unwrap();
+        repo.transition_meeting_status("mtg-proj-1", MeetingStatus::Recording)
+            .unwrap();
+        repo.update_meeting_timestamps("mtg-proj-1", 1_700_010_000, Some(1_700_011_800))
+            .unwrap();
+
+        repo.create_meeting("mtg-proj-2", Some("Sprint Retro"), 1_700_020_000)
+            .unwrap();
+        repo.transition_meeting_status("mtg-proj-2", MeetingStatus::Recording)
+            .unwrap();
+        repo.update_meeting_timestamps("mtg-proj-2", 1_700_020_000, Some(1_700_020_600))
+            .unwrap();
+        set_meeting_project_setting(&repo, "mtg-proj-2", "Platform v1").unwrap();
+
+        let analytics = compute_workspace_analytics(&repo, &[]).unwrap();
+        assert_eq!(analytics.project_rollups.len(), 2);
+        assert_eq!(analytics.project_rollups[0].project_name, "Acme Corp");
+        assert!((analytics.project_rollups[0].total_minutes - 30.0).abs() < 1e-6);
+        assert_eq!(analytics.project_rollups[1].project_name, "Platform v1");
+        assert!((analytics.project_rollups[1].total_minutes - 10.0).abs() < 1e-6);
     }
 }

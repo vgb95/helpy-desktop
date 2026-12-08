@@ -1,5 +1,7 @@
 pub mod dispatch;
 pub mod email;
+pub mod jira;
+pub mod linear;
 pub mod markdown;
 pub mod oauth_v1;
 pub mod teams;
@@ -26,6 +28,8 @@ pub use dispatch::{
     compute_idempotency_key, compute_payload_hash, DispatchManager, DEFAULT_DISPATCH_MAX_RETRIES,
 };
 pub use email::{EmailConfig, EmailConnector, EmailDraftConfig, SmtpConfig, SmtpTlsMode};
+pub use jira::{JiraConfig, JiraConnector};
+pub use linear::{LinearConfig, LinearConnector, DEFAULT_LINEAR_GRAPHQL_URL};
 pub use markdown::{MarkdownConfig, MarkdownObsidianConnector};
 pub use oauth_v1::{
     GmailOAuthScaffold, MicrosoftGraphOAuthScaffold, OAuthConnectorScaffold, OAuthPkceConfig,
@@ -95,6 +99,8 @@ pub enum ConnectorType {
     Whatsapp,
     GmailOauth,
     GraphOauth,
+    Linear,
+    Jira,
 }
 
 impl ConnectorType {
@@ -110,6 +116,8 @@ impl ConnectorType {
             Self::Whatsapp => "whatsapp",
             Self::GmailOauth => "gmail_oauth",
             Self::GraphOauth => "graph_oauth",
+            Self::Linear => "linear",
+            Self::Jira => "jira",
         }
     }
 }
@@ -134,6 +142,8 @@ impl FromStr for ConnectorType {
             "whatsapp" => Ok(Self::Whatsapp),
             "gmail_oauth" => Ok(Self::GmailOauth),
             "graph_oauth" => Ok(Self::GraphOauth),
+            "linear" => Ok(Self::Linear),
+            "jira" => Ok(Self::Jira),
             other => Err(HelpyError::Validation(format!(
                 "unsupported connector type: {other}"
             ))),
@@ -201,6 +211,14 @@ impl ConnectorFactory {
                 let config: OAuthPkceConfig =
                     parse_config(&connector.config_json, "graph_oauth")?;
                 Ok(Box::new(OAuthConnectorScaffold::microsoft_graph(id, config)))
+            }
+            ConnectorType::Linear => {
+                let config: LinearConfig = parse_config(&connector.config_json, "linear")?;
+                Ok(Box::new(LinearConnector::new(id, config, store)))
+            }
+            ConnectorType::Jira => {
+                let config: JiraConfig = parse_config(&connector.config_json, "jira")?;
+                Ok(Box::new(JiraConnector::new(id, config, store)))
             }
         }
     }

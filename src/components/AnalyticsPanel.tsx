@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BarChart3, CheckCircle2, Copy, ShieldCheck, Tag } from "lucide-react";
+import { BarChart3, CheckCircle2, Copy, FolderKanban, ShieldCheck, Tag } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { WorkspaceAnalytics } from "../types";
 
@@ -197,6 +197,62 @@ export function AnalyticsPanel({
             ))}
           </div>
         </div>
+      </div>
+
+      <div
+        data-testid="analytics-project-rollups"
+        className="mt-4 rounded-xl border border-stone-200 bg-stone-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60"
+      >
+        <div className="flex items-center gap-1.5">
+          <FolderKanban className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+          <div>
+            <p className="text-xs font-semibold text-stone-800 dark:text-zinc-200">
+              {t("analytics.projectsTitle")}
+            </p>
+            <p className="text-[11px] text-stone-500 dark:text-zinc-400">
+              {t("analytics.projectsSubtitle")}
+            </p>
+          </div>
+        </div>
+        {(analytics?.project_rollups ?? []).length === 0 ? (
+          <p className="mt-2.5 text-xs text-stone-500 dark:text-zinc-400">
+            {t("analytics.noProjects")}
+          </p>
+        ) : (
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-stone-200 text-[11px] font-semibold tracking-wide text-stone-500 uppercase dark:border-zinc-800 dark:text-zinc-400">
+                  <th className="py-2 pr-3">{t("analytics.colProject")}</th>
+                  <th className="px-3 py-2">{t("analytics.colMeetings")}</th>
+                  <th className="px-3 py-2">{t("analytics.colMinutes")}</th>
+                  <th className="pl-3 py-2 text-right">{t("analytics.colCompletion")}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-200/70 dark:divide-zinc-800">
+                {(analytics?.project_rollups ?? []).map((proj) => {
+                  const pct = Math.round(proj.action_completion_rate * 100);
+                  return (
+                    <tr key={proj.project_name}>
+                      <td className="py-2 pr-3 font-medium text-stone-800 dark:text-zinc-200">
+                        {proj.project_name}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-stone-700 dark:text-zinc-300">
+                        {proj.meeting_count}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-stone-700 dark:text-zinc-300">
+                        {proj.total_minutes.toFixed(1)}m
+                      </td>
+                      <td className="pl-3 py-2 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                        {pct}% ({proj.action_items_completed}/{proj.action_items_total})
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {telemetryPreview && (

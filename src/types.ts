@@ -261,6 +261,40 @@ export interface TrackerHit {
   meeting_ids: string[];
 }
 
+export interface ProjectTelemetryRollup {
+  project_name: string;
+  meeting_count: number;
+  total_minutes: number;
+  action_items_total: number;
+  action_items_completed: number;
+  action_completion_rate: number;
+}
+
+export interface MemoryMatch {
+  meeting_id: string;
+  title: string;
+  started_at: number;
+  similarity_score: number;
+  matched_terms: string[];
+  excerpt: string;
+  key_decisions: string[];
+  open_action_items: string[];
+}
+
+export interface MemoryRecallResponse {
+  query_used: string;
+  matches: MemoryMatch[];
+  open_commitments: string[];
+}
+
+export interface ActionCardExecutionReceipt {
+  target: string;
+  mode: string;
+  summary: string;
+  launch_url: string | null;
+  external_id: string | null;
+}
+
 export interface WorkspaceAnalytics {
   total_meetings: number;
   total_call_minutes: number;
@@ -272,6 +306,7 @@ export interface WorkspaceAnalytics {
   meetings_by_day: DailyMeetingStat[];
   tracker_hits: TrackerHit[];
   per_meeting: MeetingAnalytics[];
+  project_rollups?: ProjectTelemetryRollup[];
 }
 
 export interface AppSettings {
