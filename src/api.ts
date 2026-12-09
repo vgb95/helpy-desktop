@@ -94,6 +94,8 @@ export interface HelpyClient {
   publishShareableSummary(meetingId: string): Promise<ShareLinkReceipt>;
   askHelpyCompanion(question: string, meetingId?: string | null): Promise<CompanionReply>;
   createSoloNote(title?: string | null): Promise<MeetingDetail>;
+  startNoteDictation(meetingId: string, useFixtureAudio?: boolean): Promise<MeetingDetail>;
+  stopNoteDictation(meetingId?: string | null): Promise<MeetingDetail>;
   generateNoteInsights(meetingId: string): Promise<MeetingDetail>;
   factoryResetWorkspace(): Promise<AppSnapshot>;
   getMeetingMemory(
@@ -317,6 +319,19 @@ class TauriHelpyClient implements HelpyClient {
   createSoloNote(title?: string | null): Promise<MeetingDetail> {
     return invoke<MeetingDetail>("create_solo_note", {
       title: title ?? null,
+    });
+  }
+
+  startNoteDictation(meetingId: string, useFixtureAudio?: boolean): Promise<MeetingDetail> {
+    return invoke<MeetingDetail>("start_note_dictation", {
+      meetingId,
+      useFixtureAudio: useFixtureAudio ?? null,
+    });
+  }
+
+  stopNoteDictation(meetingId?: string | null): Promise<MeetingDetail> {
+    return invoke<MeetingDetail>("stop_note_dictation", {
+      meetingId: meetingId ?? null,
     });
   }
 
@@ -2349,6 +2364,58 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       return getDetail(noteId);
     },
 
+    async startNoteDictation(
+      meetingId: string,
+      _useFixtureAudio?: boolean
+    ): Promise<MeetingDetail> {
+      const meeting = meetings.find((m) => m.id === meetingId);
+      if (!meeting) {
+        throw new Error(`Meeting ${meetingId} not found`);
+      }
+      if (activeRecordingId) {
+        throw new Error(`Recording '${activeRecordingId}' is already active`);
+      }
+      meeting.status = "RECORDING";
+      activeRecordingId = meetingId;
+      stateListeners.forEach((cb) => cb({ ...meeting }));
+      const segs = segmentsByMeeting.get(meetingId) ?? [];
+      const spokenSeg: TranscriptSegment = {
+        id: ++nextSegmentId,
+        meeting_id: meetingId,
+        speaker: "me",
+        start_ms: segs.length * 4000,
+        end_ms: segs.length * 4000 + 3500,
+        text: "Dictated memo: send Slack and Teams rollout summary after reviewing Gmail draft.",
+      };
+      segs.push(spokenSeg);
+      segmentsByMeeting.set(meetingId, segs);
+      segmentListeners.forEach((cb) => cb(spokenSeg));
+      return getDetail(meetingId);
+    },
+
+    async stopNoteDictation(meetingId?: string | null): Promise<MeetingDetail> {
+      const targetId = meetingId ?? activeRecordingId;
+      if (!targetId) {
+        throw new Error("No active dictation session to stop");
+      }
+      const meeting = meetings.find((m) => m.id === targetId);
+      if (!meeting) {
+        throw new Error(`Meeting ${targetId} not found`);
+      }
+      activeRecordingId = null;
+      const segs = segmentsByMeeting.get(targetId) ?? [];
+      const spoken = segs.map((s) => s.text.trim()).filter(Boolean);
+      const latest = spoken[spoken.length - 1];
+      if (latest && !meeting.manual_notes.includes(latest)) {
+        meeting.manual_notes = meeting.manual_notes.trim()
+          ? `${meeting.manual_notes.trim()}\n${latest}`
+          : latest;
+      }
+      meeting.status = meeting.insights_json ? "READY_FOR_REVIEW" : "IDLE";
+      stateListeners.forEach((cb) => cb({ ...meeting }));
+      return getDetail(targetId);
+    },
+
     async generateNoteInsights(meetingId: string): Promise<MeetingDetail> {
       const meeting = meetings.find((m) => m.id === meetingId);
       if (!meeting) {
@@ -2524,8 +2591,16 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
 
     async executeActionCard(params): Promise<ActionCardExecutionReceipt> {
       const target = params.target.trim().toLowerCase();
+      const targetTypes =
+        target === "slack"
+          ? ["slack_webhook", "slack"]
+          : target === "teams"
+            ? ["teams_webhook", "teams"]
+            : target === "gmail" || target === "outlook"
+              ? ["smtp", target]
+              : [target];
       const matchingConnector = connectors.find(
-        (c) => c.enabled && c.connector_type.toLowerCase() === target
+        (c) => c.enabled && targetTypes.includes(c.connector_type.toLowerCase())
       );
       if (matchingConnector) {
         const logs = dispatchLogsByMeeting.get(params.meetingId) ?? [];

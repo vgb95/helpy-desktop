@@ -29,6 +29,7 @@ interface SidebarProps {
   authSession: AuthSession;
   status: MeetingStatus;
   isRecording: boolean;
+  isDictating?: boolean;
   isSimulating: boolean;
   isBusy: boolean;
   executionMode: ExecutionMode;
@@ -36,6 +37,7 @@ interface SidebarProps {
   isHighlighted?: boolean;
   onStartMeeting: (title?: string | null) => void;
   onStopMeeting: () => void;
+  onStopDictation?: () => void;
   onCreateSoloNote?: (title?: string | null) => void;
   onSimulateMeeting: () => void;
   onOpenOnboarding: () => void;
@@ -69,6 +71,7 @@ export function Sidebar({
   authSession,
   status,
   isRecording,
+  isDictating = false,
   isSimulating,
   isBusy,
   executionMode,
@@ -76,6 +79,7 @@ export function Sidebar({
   isHighlighted = false,
   onStartMeeting,
   onStopMeeting,
+  onStopDictation,
   onCreateSoloNote,
   onSimulateMeeting,
   onOpenOnboarding,
@@ -121,7 +125,7 @@ export function Sidebar({
   return (
     <aside
       aria-label={t("sidebar.navAriaLabel")}
-      className={`flex w-full shrink-0 flex-col justify-between border-b border-[#e5e5e3] bg-white/95 p-4 backdrop-blur md:sticky md:top-0 md:h-screen md:w-64 md:border-r md:border-b-0 dark:border-zinc-800 dark:bg-zinc-950/95 ${
+      className={`flex w-full shrink-0 flex-col justify-between border-b border-[#E8E6E1] bg-white/95 p-5 backdrop-blur md:sticky md:top-0 md:h-screen md:w-64 md:border-r md:border-b-0 dark:border-zinc-800 dark:bg-zinc-950/95 ${
         isHighlighted ? "helpy-tour-spotlight" : ""
       }`}
     >
@@ -172,23 +176,23 @@ export function Sidebar({
         </div>
 
         {/* Primary Capture & Simulation CTAs */}
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           {isRecording ? (
             <button
               type="button"
               disabled={isBusy}
-              onClick={onStopMeeting}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-rose-600 px-3.5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-rose-500 disabled:opacity-50"
+              onClick={isDictating && onStopDictation ? onStopDictation : onStopMeeting}
+              className="flex w-full items-center justify-center gap-2 rounded-full bg-rose-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-rose-500 disabled:opacity-50"
             >
               <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-              {t("sidebar.stopMeeting")}
+              {isDictating ? t("sidebar.stopDictation") : t("sidebar.stopMeeting")}
             </button>
           ) : (
             <button
               type="button"
               disabled={isBusy || isProcessing || isSimulating}
               onClick={() => onStartMeeting(null)}
-              className="flex w-full items-center justify-center gap-2 rounded-full bg-[#181613] px-3.5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-stone-800 disabled:opacity-50 dark:bg-indigo-600 dark:hover:bg-indigo-500"
+              className="flex w-full items-center justify-center gap-2 rounded-full bg-[#181613] px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:-translate-y-0.5 hover:bg-stone-800 disabled:opacity-50 dark:bg-indigo-600 dark:hover:bg-indigo-500"
             >
               <Mic className="h-3.5 w-3.5" aria-hidden="true" />
               {t("sidebar.startMeeting")}
@@ -200,9 +204,9 @@ export function Sidebar({
               type="button"
               disabled={isRecording || isProcessing || isSimulating || isBusy}
               onClick={() => onCreateSoloNote(null)}
-              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs font-semibold text-stone-700 transition hover:bg-stone-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              className="flex w-full items-center justify-center gap-1.5 rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-3.5 py-2 text-xs font-semibold text-[#181613] transition hover:bg-[#F2F0EB] disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
-              <FilePlus2 className="h-3.5 w-3.5 text-indigo-500" aria-hidden="true" />
+              <FilePlus2 className="h-3.5 w-3.5 text-[#0A66FF]" aria-hidden="true" />
               {t("sidebar.newSoloNote")}
             </button>
           )}
@@ -211,7 +215,7 @@ export function Sidebar({
             type="button"
             disabled={isRecording || isProcessing || isSimulating || isBusy}
             onClick={onSimulateMeeting}
-            className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+            className="flex w-full items-center justify-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/8 px-3.5 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-500/15 disabled:opacity-50 dark:text-emerald-300"
           >
             <Play className="h-3.5 w-3.5" aria-hidden="true" />
             {isSimulating ? t("sidebar.simulatingCall") : t("sidebar.simulateCall")}

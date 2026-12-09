@@ -166,6 +166,60 @@ impl MeetingRepository {
         Ok(updated)
     }
 
+    /// Prepares an existing solo note (`IDLE`, `READY_FOR_REVIEW`, or `COMPLETED`) to start voice dictation (`IDLE`).
+    pub fn begin_note_dictation(&self, id: &str) -> HelpyResult<Meeting> {
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        let current = fetch_meeting_conn(&tx, id)?;
+        if current.status == MeetingStatus::Recording {
+            return Err(HelpyError::Validation(format!(
+                "note '{id}' is already recording dictation"
+            )));
+        }
+        tx.execute(
+            "UPDATE meetings
+             SET status = ?1,
+                 last_valid_status = NULL,
+                 last_error = NULL
+             WHERE id = ?2",
+            params![MeetingStatus::Idle.as_str(), id],
+        )?;
+        let updated = fetch_meeting_conn(&tx, id)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Ends voice dictation on a solo note cleanly, restoring `IDLE` or `READY_FOR_REVIEW` without forcing AI pipeline transitions.
+    pub fn finish_note_dictation(
+        &self,
+        id: &str,
+        restore_status: MeetingStatus,
+    ) -> HelpyResult<Meeting> {
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        let current = fetch_meeting_conn(&tx, id)?;
+        if !matches!(
+            current.status,
+            MeetingStatus::Recording | MeetingStatus::FinalizingTranscript
+        ) {
+            return Err(HelpyError::InvalidTransition {
+                from: current.status.to_string(),
+                to: restore_status.to_string(),
+            });
+        }
+        tx.execute(
+            "UPDATE meetings
+             SET status = ?1,
+                 last_valid_status = NULL,
+                 last_error = NULL
+             WHERE id = ?2",
+            params![restore_status.as_str(), id],
+        )?;
+        let updated = fetch_meeting_conn(&tx, id)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
     /// Transitions an active meeting to `FAILED`, recording `last_valid_status` and `last_error`.
     pub fn fail_meeting(&self, id: &str, error_message: &str) -> HelpyResult<Meeting> {
         let mut conn = self.db.lock_conn()?;

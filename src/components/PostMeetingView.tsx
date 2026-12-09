@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Link2,
   Mail,
   MessageSquare,
@@ -27,8 +29,11 @@ import type {
   SuggestionType,
   TranscriptSegment,
 } from "../types";
+import { HelpyMascot } from "./HelpyMascot";
 
 const ACTION_CARD_TARGETS = [
+  { id: "slack", labelKey: "insights.execSlack" },
+  { id: "teams", labelKey: "insights.execTeams" },
   { id: "gmail", labelKey: "insights.execGmail" },
   { id: "outlook", labelKey: "insights.execOutlook" },
   { id: "whatsapp", labelKey: "insights.execWhatsApp" },
@@ -135,6 +140,7 @@ export function PostMeetingView({
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [actionReceipt, setActionReceipt] = useState<ActionCardExecutionReceipt | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [copiedDraftIdx, setCopiedDraftIdx] = useState<number | null>(null);
 
   const [modalConnector, setModalConnector] = useState<Connector | null>(null);
   const [previewBody, setPreviewBody] = useState("");
@@ -161,8 +167,9 @@ export function PostMeetingView({
 
   if (!meeting) {
     return (
-      <section className="rounded-2xl border border-stone-200 bg-white p-8 text-center shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
-        <p className="text-sm text-stone-600 dark:text-zinc-400">
+      <section className="flex flex-col items-center justify-center gap-3 rounded-3xl border border-[#E8E6E1] bg-white p-10 text-center shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+        <HelpyMascot mood="happy" size="md" showGlow />
+        <p className="max-w-md text-sm text-stone-600 dark:text-zinc-400">
           {t("insights.emptySelect")}
         </p>
       </section>
@@ -248,6 +255,15 @@ export function PostMeetingView({
     }
   };
 
+  const handleCopyDraft = async (idx: number, title: string, content: string) => {
+    const fullText = `${title}\n\n${content}`;
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(fullText);
+    }
+    setCopiedDraftIdx(idx);
+    window.setTimeout(() => setCopiedDraftIdx(null), 1500);
+  };
+
   const handleSaveInsights = async (
     nextInsights: MeetingInsights,
     nextChecks: boolean[]
@@ -327,7 +343,7 @@ export function PostMeetingView({
             )
           ) ?? enabledConnectors[0]
         : enabledConnectors.find((c) =>
-            ["telegram", "teams_webhook", "whatsapp", "webhook"].includes(
+            ["slack_webhook", "teams_webhook", "telegram", "whatsapp", "webhook"].includes(
               c.connector_type
             )
           ) ?? enabledConnectors[0];
@@ -403,7 +419,7 @@ export function PostMeetingView({
         </section>
       )}
 
-      <section className="grid gap-3 rounded-2xl border border-stone-200 bg-white p-4 shadow-xs sm:grid-cols-3 dark:border-zinc-800 dark:bg-zinc-900/80">
+      <section className="grid gap-4 rounded-3xl border border-[#E8E6E1] bg-white p-5 shadow-xs sm:grid-cols-3 dark:border-zinc-800 dark:bg-zinc-900/80">
         <div className="flex items-center gap-2.5">
           <Clock className="h-4 w-4 text-indigo-400" aria-hidden="true" />
           <div>
@@ -646,7 +662,7 @@ export function PostMeetingView({
             </section>
           )}
 
-          <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+          <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
                 {t("insights.actionItems")}
@@ -764,14 +780,14 @@ export function PostMeetingView({
             )}
           </section>
 
-          <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
-            <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
+          <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+            <h3 className="text-sm font-semibold text-[#181613] dark:text-zinc-100">
               {t("insights.actionInbox")}
             </h3>
             {actionReceipt && (
               <div
                 data-testid="action-card-receipt"
-                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-200"
+                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200"
               >
                 <div>
                   <p className="font-semibold">
@@ -801,17 +817,18 @@ export function PostMeetingView({
                 {t("insights.noSuggestions")}
               </p>
             ) : (
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <div className="mt-3 grid gap-4 sm:grid-cols-2">
                 {insightsDraft.follow_up_suggestions.map((suggestion, idx) => {
                   const meta = SUGGESTION_STYLE[suggestion.type];
+                  const isCopied = copiedDraftIdx === idx;
                   return (
                     <article
                       key={`${suggestion.title}-${idx}`}
-                      className="flex flex-col justify-between rounded-xl border border-stone-200 bg-stone-50/70 p-4 dark:border-zinc-800 dark:bg-zinc-950/60"
+                      className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 dark:border-zinc-800 dark:bg-zinc-950/60"
                     >
                       <div>
                         <span
-                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${meta.badge}`}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${meta.badge}`}
                         >
                           {suggestion.type === "email_draft" ? (
                             <Mail className="h-3 w-3" aria-hidden="true" />
@@ -820,7 +837,7 @@ export function PostMeetingView({
                           )}
                           {t(meta.labelKey)}
                         </span>
-                        <h4 className="mt-2 text-sm font-semibold text-stone-900 dark:text-zinc-100">
+                        <h4 className="mt-2.5 text-sm font-semibold text-[#181613] dark:text-zinc-100">
                           {suggestion.title}
                         </h4>
                         <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#57544f] dark:text-zinc-300">
@@ -828,47 +845,61 @@ export function PostMeetingView({
                         </p>
                       </div>
 
-                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <div className="mt-4 flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => void handleDraftSuggestion(suggestion)}
-                          className="inline-flex w-fit items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-800 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                          className="inline-flex w-fit items-center gap-1.5 rounded-full border border-[#E8E6E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#181613] transition hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                         >
                           <Send className="h-3 w-3" aria-hidden="true" />
                           {t("insights.draftDispatch")}
                         </button>
                         {onExecuteActionCard && (
                           <>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleRunActionCard(
-                                  "gmail",
-                                  suggestion.title,
-                                  suggestion.suggested_content,
-                                  "medium"
-                                )
-                              }
-                              className="rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-stone-700 hover:bg-indigo-50 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
-                            >
-                              {t("insights.execGmail")}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleRunActionCard(
-                                  "whatsapp",
-                                  suggestion.title,
-                                  suggestion.suggested_content,
-                                  "medium"
-                                )
-                              }
-                              className="rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-stone-700 hover:bg-indigo-50 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
-                            >
-                              {t("insights.execWhatsApp")}
-                            </button>
+                            {(
+                              [
+                                ["slack", "insights.execSlack"],
+                                ["teams", "insights.execTeams"],
+                                ["gmail", "insights.execGmail"],
+                                ["outlook", "insights.execOutlook"],
+                              ] as const
+                            ).map(([targetId, labelKey]) => (
+                              <button
+                                key={targetId}
+                                type="button"
+                                onClick={() =>
+                                  void handleRunActionCard(
+                                    targetId,
+                                    suggestion.title,
+                                    suggestion.suggested_content,
+                                    "medium"
+                                  )
+                                }
+                                className="rounded-full border border-[#E8E6E1] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#181613] transition hover:border-[#0A66FF]/40 hover:text-[#0A66FF] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                              >
+                                {t(labelKey)}
+                              </button>
+                            ))}
                           </>
                         )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyDraft(
+                              idx,
+                              suggestion.title,
+                              suggestion.suggested_content
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-white px-2.5 py-1.5 text-[11px] font-medium text-stone-600 transition hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                        >
+                          {isCopied ? (
+                            <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                          ) : (
+                            <Copy className="h-3 w-3" aria-hidden="true" />
+                          )}
+                          {isCopied ? t("insights.copiedDraft") : t("insights.copyDraft")}
+                        </button>
                       </div>
                     </article>
                   );
@@ -890,7 +921,7 @@ export function PostMeetingView({
             )}
           </section>
 
-          <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+          <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">

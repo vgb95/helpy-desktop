@@ -50,7 +50,7 @@ export function AnalyticsPanel({
   );
 
   return (
-    <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+    <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <BarChart3 className="h-4 w-4 text-indigo-500" aria-hidden="true" />
@@ -74,8 +74,8 @@ export function AnalyticsPanel({
         </button>
       </div>
 
-      <div className="mt-4 grid gap-3 sm:grid-cols-5">
-        <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+      <div className="mt-5 grid gap-4 sm:grid-cols-5">
+        <div className="rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
           <p className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">
             {t("analytics.totalMeetings")}
           </p>

@@ -112,6 +112,7 @@ export function App({ client: injectedClient }: AppProps) {
     system_rms: 0,
   });
   const [isRecording, setIsRecording] = useState(false);
+  const [isDictating, setIsDictating] = useState(false);
   const [isSimulating, setIsSimulating] = useState(false);
   const [selectedScenario, setSelectedScenario] =
     useState<SimulationScenario>("enterprise_sales");
@@ -143,6 +144,7 @@ export function App({ client: injectedClient }: AppProps) {
   const activeMeetingIdRef = useRef<string | null>(null);
   activeMeetingIdRef.current = activeDetail?.meeting.id ?? null;
 
+  const activeDictationIdRef = useRef<string | null>(null);
   const simulatingMeetingIdRef = useRef<string | null>(null);
 
   const trackerKeywordsRef = useRef<string[]>(parseTrackerKeywords(trackerInput));
@@ -279,6 +281,10 @@ export function App({ client: injectedClient }: AppProps) {
             });
             if (simulatingMeetingIdRef.current !== meeting.id) {
               setIsRecording(meeting.status === "RECORDING");
+              if (meeting.status !== "RECORDING" && activeDictationIdRef.current === meeting.id) {
+                activeDictationIdRef.current = null;
+                setIsDictating(false);
+              }
             }
 
             if (
@@ -486,6 +492,9 @@ export function App({ client: injectedClient }: AppProps) {
     setOnboardingOpen(false);
     setCommandPaletteOpen(false);
     setTeamOverview(null);
+    activeDictationIdRef.current = null;
+    setIsDictating(false);
+    setIsRecording(false);
     setActiveTab("meeting");
   };
 
@@ -509,7 +518,59 @@ export function App({ client: injectedClient }: AppProps) {
     }
   };
 
+  const handleStartDictation = async (meetingId?: string | null) => {
+    setErrorBanner(null);
+    setIsBusy(true);
+    try {
+      let targetId = meetingId ?? null;
+      if (!targetId) {
+        const created = await client.createSoloNote(null);
+        targetId = created.meeting.id;
+      }
+      activeDictationIdRef.current = targetId;
+      const detail = await client.startNoteDictation(targetId, false);
+      setActiveDetail(detail);
+      setIsDictating(true);
+      setIsRecording(true);
+      setActiveTab("meeting");
+      setMeetings(await client.listMeetings());
+    } catch (err) {
+      activeDictationIdRef.current = null;
+      setIsDictating(false);
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleStopDictation = async (meetingId?: string | null) => {
+    setErrorBanner(null);
+    setIsBusy(true);
+    try {
+      const targetId =
+        meetingId ?? activeDictationIdRef.current ?? activeDetail?.meeting.id ?? null;
+      const detail = await client.stopNoteDictation(targetId);
+      activeDictationIdRef.current = null;
+      setActiveDetail(detail);
+      setIsDictating(false);
+      setIsRecording(false);
+      setMeetings(await client.listMeetings());
+    } catch (err) {
+      activeDictationIdRef.current = null;
+      setIsDictating(false);
+      setIsRecording(false);
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+      await refreshSnapshot();
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   const handleStopMeeting = async () => {
+    if (isDictating) {
+      await handleStopDictation(activeDetail?.meeting.id ?? null);
+      return;
+    }
     setErrorBanner(null);
     setIsBusy(true);
     try {
@@ -572,6 +633,8 @@ export function App({ client: injectedClient }: AppProps) {
       latestSettingsRef.current = snap.settings;
       setSettings(snap.settings);
       setAuthSession(snap.auth_session ?? null);
+      activeDictationIdRef.current = null;
+      setIsDictating(false);
       setIsRecording(false);
       setOnboardingOpen(false);
       setTourOpen(false);
@@ -691,7 +754,8 @@ export function App({ client: injectedClient }: AppProps) {
   }): Promise<ActionCardExecutionReceipt> => {
     const receipt = await client.executeActionCard({
       ...params,
-      openInBrowser: false,
+      openInBrowser:
+        typeof window !== "undefined" && "__TAURI_INTERNALS__" in window,
     });
     if (receipt.mode === "connector") {
       const detail = await client.getMeetingDetail(params.meetingId);
@@ -799,7 +863,7 @@ export function App({ client: injectedClient }: AppProps) {
 
   const currentStatus: MeetingStatus = activeDetail?.meeting.status ?? "IDLE";
   const viewFallback = (
-    <div className="rounded-2xl border border-stone-200 bg-white p-6 text-xs text-stone-500 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-zinc-400">
+    <div className="rounded-3xl border border-[#E8E6E1] bg-white p-6 text-xs text-stone-500 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-zinc-400">
       {t("app.loadingView", undefined, uiLanguage)}
     </div>
   );
@@ -808,7 +872,7 @@ export function App({ client: injectedClient }: AppProps) {
     <I18nProvider language={uiLanguage} onChangeLanguage={handleChangeLanguage}>
       {isHydrating ? (
         <div
-          className={`${isDarkTheme ? "dark" : ""} helpy-workspace-glow flex min-h-screen items-center justify-center bg-stone-50 text-stone-900 dark:bg-zinc-950 dark:text-zinc-100`}
+          className={`${isDarkTheme ? "dark" : ""} helpy-workspace-glow flex min-h-screen items-center justify-center bg-[#FAF9F6] text-[#181613] dark:bg-zinc-950 dark:text-zinc-100`}
         >
           <div role="status" className="flex flex-col items-center gap-3 text-center">
             <HelpyMascot mood="waving" size="lg" showGlow />
@@ -827,7 +891,7 @@ export function App({ client: injectedClient }: AppProps) {
         </div>
       ) : (
         <div
-          className={`${isDarkTheme ? "dark" : ""} helpy-workspace-glow min-h-screen bg-stone-50 text-stone-900 dark:bg-zinc-950 dark:text-zinc-100`}
+          className={`${isDarkTheme ? "dark" : ""} helpy-workspace-glow min-h-screen bg-[#FAF9F6] text-[#181613] dark:bg-zinc-950 dark:text-zinc-100`}
         >
           <div className="flex min-h-screen flex-col md:flex-row">
             <Sidebar
@@ -843,6 +907,7 @@ export function App({ client: injectedClient }: AppProps) {
               authSession={authSession}
               status={currentStatus}
               isRecording={isRecording}
+              isDictating={isDictating}
               isSimulating={isSimulating}
               isBusy={isBusy}
               executionMode={settings.execution_mode}
@@ -850,6 +915,7 @@ export function App({ client: injectedClient }: AppProps) {
               isHighlighted={tourTarget === "sidebar"}
               onStartMeeting={(title) => void handleStartMeeting(title)}
               onStopMeeting={() => void handleStopMeeting()}
+              onStopDictation={() => void handleStopDictation()}
               onCreateSoloNote={(title) => void handleCreateSoloNote(title)}
               onSimulateMeeting={() => void handleSimulateMeeting(selectedScenario, false)}
               onOpenOnboarding={() => setOnboardingOpen(true)}
@@ -874,14 +940,14 @@ export function App({ client: injectedClient }: AppProps) {
               />
 
               <main
-                className={`mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 ${
+                className={`mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-7 ${
                   tourTarget === "main" ? "helpy-tour-spotlight" : ""
                 }`}
               >
                 {errorBanner && (
                   <div
                     role="alert"
-                    className="mb-4 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-200"
+                    className="mb-5 flex items-center justify-between rounded-2xl border border-red-200 bg-red-50 px-5 py-3.5 text-xs text-red-800 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-200"
                   >
                     <span>{errorBanner}</span>
                     <button
@@ -901,6 +967,7 @@ export function App({ client: injectedClient }: AppProps) {
                     segments={activeDetail?.segments ?? []}
                     initialAudioLevels={initialAudioLevels}
                     isRecording={isRecording}
+                    isDictating={isDictating}
                     isSimulating={isSimulating}
                     isAiGenerating={isAiGenerating}
                     selectedScenario={selectedScenario}
@@ -913,6 +980,8 @@ export function App({ client: injectedClient }: AppProps) {
                     onUpdateManualNotes={handleUpdateManualNotes}
                     onStartMeeting={(title) => void handleStartMeeting(title)}
                     onCreateSoloNote={(title) => void handleCreateSoloNote(title)}
+                    onStartDictation={(id) => void handleStartDictation(id)}
+                    onStopDictation={(id) => void handleStopDictation(id)}
                     onGenerateNoteInsights={(id) => void handleGenerateNoteInsights(id)}
                     onSimulateMeeting={(scenario) => void handleSimulateMeeting(scenario, false)}
                   />

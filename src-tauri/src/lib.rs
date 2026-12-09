@@ -105,6 +105,8 @@ pub fn run() {
             commands::publish_shareable_summary,
             commands::ask_helpy_companion,
             commands::create_solo_note,
+            commands::start_note_dictation,
+            commands::stop_note_dictation,
             commands::generate_note_insights,
             commands::factory_reset_workspace,
             commands::get_meeting_memory,

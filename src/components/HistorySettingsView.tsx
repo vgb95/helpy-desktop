@@ -1,9 +1,13 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import {
   AudioLines,
+  Check,
   Compass,
   Cpu,
+  Hash,
   KeyRound,
+  Mail,
+  MessageSquare,
   Plug,
   Search,
   Sparkles,
@@ -64,6 +68,11 @@ type SectionFilter = "all" | "history" | "analytics" | "ai" | "connectors";
 
 const CONNECTOR_CONFIG_TEMPLATES: Record<string, string> = {
   markdown: JSON.stringify({ output_dir: "~/Documents/HelpyNotes" }, null, 2),
+  slack_webhook: JSON.stringify(
+    { webhook_secret_key: "slack_webhook_url" },
+    null,
+    2
+  ),
   telegram: JSON.stringify(
     { chat_id: "-1001234567890", secret_key: "telegram_bot_token" },
     null,
@@ -126,6 +135,13 @@ const QUICK_CONNECTOR_PRESETS = [
     name: "Local Markdown Vault",
     secretKey: "",
     labelKey: "history.presetMarkdown",
+  },
+  {
+    id: "conn-slack-team",
+    type: "slack_webhook",
+    name: "Slack",
+    secretKey: "slack_webhook_url",
+    labelKey: "history.presetSlack",
   },
   {
     id: "conn-email-draft",
@@ -221,6 +237,14 @@ export function HistorySettingsView({
   const [connSecretKey, setConnSecretKey] = useState("");
   const [connSecretValue, setConnSecretValue] = useState("");
   const [connectorFeedback, setConnectorFeedback] = useState<string | null>(null);
+
+  const [slackWebhookUrl, setSlackWebhookUrl] = useState("");
+  const [teamsWebhookUrl, setTeamsWebhookUrl] = useState("");
+  const [gmailEmail, setGmailEmail] = useState("");
+  const [gmailAppPassword, setGmailAppPassword] = useState("");
+  const [outlookEmail, setOutlookEmail] = useState("");
+  const [outlookAppPassword, setOutlookAppPassword] = useState("");
+  const [visualBusyId, setVisualBusyId] = useState<string | null>(null);
 
   useEffect(() => {
     setSettingsDraft(settings);
@@ -335,6 +359,104 @@ export function HistorySettingsView({
     }
   };
 
+  const handleVisualConnect = async (
+    cardId: "slack" | "teams" | "gmail" | "outlook"
+  ) => {
+    setConnectorFeedback(null);
+    setVisualBusyId(cardId);
+    try {
+      if (cardId === "slack") {
+        const url = slackWebhookUrl.trim();
+        if (!url) {
+          setConnectorFeedback(t("history.visualMissingField"));
+          return;
+        }
+        await onSaveSecret("slack_webhook_url", url);
+        await onSaveConnector({
+          id: "conn-slack-team",
+          connector_type: "slack_webhook",
+          name: "Slack",
+          config_json: JSON.stringify({ webhook_secret_key: "slack_webhook_url" }),
+          enabled: true,
+          auto_dispatch: false,
+        });
+        setSlackWebhookUrl("");
+        setConnectorFeedback("Slack connected and webhook saved in macOS Keychain.");
+      } else if (cardId === "teams") {
+        const url = teamsWebhookUrl.trim();
+        if (!url) {
+          setConnectorFeedback(t("history.visualMissingField"));
+          return;
+        }
+        await onSaveSecret("teams_webhook_url", url);
+        await onSaveConnector({
+          id: "conn-teams-channel",
+          connector_type: "teams_webhook",
+          name: "Microsoft Teams",
+          config_json: JSON.stringify({ webhook_secret_key: "teams_webhook_url" }),
+          enabled: true,
+          auto_dispatch: false,
+        });
+        setTeamsWebhookUrl("");
+        setConnectorFeedback("Microsoft Teams connected and webhook saved in macOS Keychain.");
+      } else if (cardId === "gmail") {
+        const email = gmailEmail.trim();
+        const password = gmailAppPassword.trim();
+        if (!email || !password) {
+          setConnectorFeedback(t("history.visualMissingField"));
+          return;
+        }
+        await onSaveSecret("gmail_app_password", password);
+        await onSaveConnector({
+          id: "conn-gmail-smtp",
+          connector_type: "smtp",
+          name: "Gmail",
+          config_json: JSON.stringify({
+            host: "smtp.gmail.com",
+            port: 587,
+            tls_mode: "start_tls",
+            username: email,
+            from: email,
+            to: [email],
+            password_secret_key: "gmail_app_password",
+          }),
+          enabled: true,
+          auto_dispatch: false,
+        });
+        setGmailAppPassword("");
+        setConnectorFeedback(`Gmail (${email}) connected and password saved in macOS Keychain.`);
+      } else {
+        const email = outlookEmail.trim();
+        const password = outlookAppPassword.trim();
+        if (!email || !password) {
+          setConnectorFeedback(t("history.visualMissingField"));
+          return;
+        }
+        await onSaveSecret("outlook_app_password", password);
+        await onSaveConnector({
+          id: "conn-outlook-smtp",
+          connector_type: "smtp",
+          name: "Outlook",
+          config_json: JSON.stringify({
+            host: "smtp.office365.com",
+            port: 587,
+            tls_mode: "start_tls",
+            username: email,
+            from: email,
+            to: [email],
+            password_secret_key: "outlook_app_password",
+          }),
+          enabled: true,
+          auto_dispatch: false,
+        });
+        setOutlookAppPassword("");
+        setConnectorFeedback(`Outlook (${email}) connected and password saved in macOS Keychain.`);
+      }
+    } finally {
+      setVisualBusyId(null);
+    }
+  };
+
   const handleTestAudio = async () => {
     const report = await onTestAudio();
     setAudioReport(report);
@@ -413,7 +535,7 @@ export function HistorySettingsView({
       </div>
 
       {showSection("history") && (
-        <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+        <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
               {t("history.meetingHistoryTitle")}
@@ -487,7 +609,7 @@ export function HistorySettingsView({
       )}
 
       {showSection("ai") && (
-        <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+        <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
@@ -1112,12 +1234,357 @@ export function HistorySettingsView({
       )}
 
       {showSection("connectors") && (
-        <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
-          <div className="flex items-center gap-2">
-            <Plug className="h-4 w-4 text-indigo-400" aria-hidden="true" />
-            <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
-              {t("history.connectorsTitle")}
-            </h2>
+        <section className="space-y-6 rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-[#0A66FF]/10 text-[#0A66FF]">
+              <Plug className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-[#181613] dark:text-zinc-100">
+                {t("history.connectorsTitle")}
+              </h2>
+              <p className="text-xs text-stone-500 dark:text-zinc-400">
+                {t("history.visualHubSubtitle")}
+              </p>
+            </div>
+          </div>
+
+          {/* Visual 1-Click Connector Hub */}
+          <div data-testid="visual-connector-hub" className="space-y-3">
+            <p className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
+              {t("history.visualHubTitle")}
+            </p>
+            <div className="grid gap-4 md:grid-cols-2">
+              {/* Slack Visual Card */}
+              {(() => {
+                const slackConnected = connectors.some(
+                  (c) =>
+                    c.enabled &&
+                    (c.connector_type === "slack_webhook" ||
+                      c.id === "conn-slack-team")
+                );
+                return (
+                  <div className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 transition hover:border-[#4A154B]/40 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#4A154B] text-white shadow-xs">
+                            <Hash className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <div>
+                            <h3 className="text-sm font-semibold text-[#181613] dark:text-zinc-100">
+                              Slack
+                            </h3>
+                            <p className="text-[11px] text-stone-500 dark:text-zinc-400">
+                              {t("history.slackDesc")}
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                            slackConnected
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-stone-200/80 text-stone-600 dark:bg-zinc-800 dark:text-zinc-400"
+                          }`}
+                        >
+                          {slackConnected && <Check className="h-3 w-3" aria-hidden="true" />}
+                          {slackConnected
+                            ? t("history.connectedBadge")
+                            : t("history.notConnectedBadge")}
+                        </span>
+                      </div>
+
+                      <div className="mt-4">
+                        <label
+                          htmlFor="visual-slack-webhook"
+                          className="block text-[11px] font-medium text-stone-600 dark:text-zinc-300"
+                        >
+                          Slack {t("history.webhookUrlLabel")}
+                        </label>
+                        <input
+                          id="visual-slack-webhook"
+                          type="url"
+                          value={slackWebhookUrl}
+                          onChange={(e) => setSlackWebhookUrl(e.target.value)}
+                          placeholder="https://hooks.slack.com/services/..."
+                          className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-2 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="visual-connect-slack"
+                      disabled={visualBusyId === "slack"}
+                      onClick={() => void handleVisualConnect("slack")}
+                      className="mt-4 inline-flex w-fit items-center gap-1.5 rounded-full bg-[#181613] px-4 py-2 text-xs font-semibold text-white transition hover:bg-stone-800 disabled:opacity-50 dark:bg-[#0A66FF] dark:hover:bg-blue-600"
+                    >
+                      {slackConnected
+                        ? t("history.updateConnectionButton")
+                        : t("history.connectButton")}{" "}
+                      Slack
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {/* Microsoft Teams Visual Card */}
+              {(() => {
+                const teamsConnected = connectors.some(
+                  (c) =>
+                    c.enabled &&
+                    (c.connector_type === "teams_webhook" ||
+                      c.id === "conn-teams-channel")
+                );
+                return (
+                  <div className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 transition hover:border-[#5B5FC7]/40 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#5B5FC7] text-white shadow-xs">
+                            <MessageSquare className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <div>
+                            <h3 className="text-sm font-semibold text-[#181613] dark:text-zinc-100">
+                              Microsoft Teams
+                            </h3>
+                            <p className="text-[11px] text-stone-500 dark:text-zinc-400">
+                              {t("history.teamsDesc")}
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                            teamsConnected
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-stone-200/80 text-stone-600 dark:bg-zinc-800 dark:text-zinc-400"
+                          }`}
+                        >
+                          {teamsConnected && <Check className="h-3 w-3" aria-hidden="true" />}
+                          {teamsConnected
+                            ? t("history.connectedBadge")
+                            : t("history.notConnectedBadge")}
+                        </span>
+                      </div>
+
+                      <div className="mt-4">
+                        <label
+                          htmlFor="visual-teams-webhook"
+                          className="block text-[11px] font-medium text-stone-600 dark:text-zinc-300"
+                        >
+                          Teams {t("history.webhookUrlLabel")}
+                        </label>
+                        <input
+                          id="visual-teams-webhook"
+                          type="url"
+                          value={teamsWebhookUrl}
+                          onChange={(e) => setTeamsWebhookUrl(e.target.value)}
+                          placeholder="https://outlook.office.com/webhook/..."
+                          className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-2 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="visual-connect-teams"
+                      disabled={visualBusyId === "teams"}
+                      onClick={() => void handleVisualConnect("teams")}
+                      className="mt-4 inline-flex w-fit items-center gap-1.5 rounded-full bg-[#181613] px-4 py-2 text-xs font-semibold text-white transition hover:bg-stone-800 disabled:opacity-50 dark:bg-[#0A66FF] dark:hover:bg-blue-600"
+                    >
+                      {teamsConnected
+                        ? t("history.updateConnectionButton")
+                        : t("history.connectButton")}{" "}
+                      Teams
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {/* Gmail Visual Card */}
+              {(() => {
+                const gmailConnected = connectors.some(
+                  (c) =>
+                    c.enabled &&
+                    (c.id === "conn-gmail-smtp" ||
+                      (c.connector_type === "smtp" &&
+                        c.name.toLowerCase().includes("gmail")))
+                );
+                return (
+                  <div className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 transition hover:border-[#EA4335]/40 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#EA4335] text-white shadow-xs">
+                            <Mail className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <div>
+                            <h3 className="text-sm font-semibold text-[#181613] dark:text-zinc-100">
+                              Gmail
+                            </h3>
+                            <p className="text-[11px] text-stone-500 dark:text-zinc-400">
+                              {t("history.gmailDesc")}
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                            gmailConnected
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-stone-200/80 text-stone-600 dark:bg-zinc-800 dark:text-zinc-400"
+                          }`}
+                        >
+                          {gmailConnected && <Check className="h-3 w-3" aria-hidden="true" />}
+                          {gmailConnected
+                            ? t("history.connectedBadge")
+                            : t("history.notConnectedBadge")}
+                        </span>
+                      </div>
+
+                      <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+                        <div>
+                          <label
+                            htmlFor="visual-gmail-email"
+                            className="block text-[11px] font-medium text-stone-600 dark:text-zinc-300"
+                          >
+                            Gmail {t("history.emailLabel")}
+                          </label>
+                          <input
+                            id="visual-gmail-email"
+                            type="email"
+                            value={gmailEmail}
+                            onChange={(e) => setGmailEmail(e.target.value)}
+                            placeholder="you@gmail.com"
+                            className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-2 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="visual-gmail-password"
+                            className="block text-[11px] font-medium text-stone-600 dark:text-zinc-300"
+                          >
+                            Gmail {t("history.appPasswordLabel")}
+                          </label>
+                          <input
+                            id="visual-gmail-password"
+                            type="password"
+                            value={gmailAppPassword}
+                            onChange={(e) => setGmailAppPassword(e.target.value)}
+                            placeholder="xxxx xxxx xxxx xxxx"
+                            className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-2 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="visual-connect-gmail"
+                      disabled={visualBusyId === "gmail"}
+                      onClick={() => void handleVisualConnect("gmail")}
+                      className="mt-4 inline-flex w-fit items-center gap-1.5 rounded-full bg-[#181613] px-4 py-2 text-xs font-semibold text-white transition hover:bg-stone-800 disabled:opacity-50 dark:bg-[#0A66FF] dark:hover:bg-blue-600"
+                    >
+                      {gmailConnected
+                        ? t("history.updateConnectionButton")
+                        : t("history.connectButton")}{" "}
+                      Gmail
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {/* Outlook Visual Card */}
+              {(() => {
+                const outlookConnected = connectors.some(
+                  (c) =>
+                    c.enabled &&
+                    (c.id === "conn-outlook-smtp" ||
+                      (c.connector_type === "smtp" &&
+                        c.name.toLowerCase().includes("outlook")))
+                );
+                return (
+                  <div className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 transition hover:border-[#0078D4]/40 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0078D4] text-white shadow-xs">
+                            <Mail className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <div>
+                            <h3 className="text-sm font-semibold text-[#181613] dark:text-zinc-100">
+                              Outlook
+                            </h3>
+                            <p className="text-[11px] text-stone-500 dark:text-zinc-400">
+                              {t("history.outlookDesc")}
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                            outlookConnected
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-stone-200/80 text-stone-600 dark:bg-zinc-800 dark:text-zinc-400"
+                          }`}
+                        >
+                          {outlookConnected && <Check className="h-3 w-3" aria-hidden="true" />}
+                          {outlookConnected
+                            ? t("history.connectedBadge")
+                            : t("history.notConnectedBadge")}
+                        </span>
+                      </div>
+
+                      <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+                        <div>
+                          <label
+                            htmlFor="visual-outlook-email"
+                            className="block text-[11px] font-medium text-stone-600 dark:text-zinc-300"
+                          >
+                            Outlook {t("history.emailLabel")}
+                          </label>
+                          <input
+                            id="visual-outlook-email"
+                            type="email"
+                            value={outlookEmail}
+                            onChange={(e) => setOutlookEmail(e.target.value)}
+                            placeholder="you@company.com"
+                            className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-2 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="visual-outlook-password"
+                            className="block text-[11px] font-medium text-stone-600 dark:text-zinc-300"
+                          >
+                            Outlook {t("history.appPasswordLabel")}
+                          </label>
+                          <input
+                            id="visual-outlook-password"
+                            type="password"
+                            value={outlookAppPassword}
+                            onChange={(e) => setOutlookAppPassword(e.target.value)}
+                            placeholder="App password"
+                            className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-2 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="visual-connect-outlook"
+                      disabled={visualBusyId === "outlook"}
+                      onClick={() => void handleVisualConnect("outlook")}
+                      className="mt-4 inline-flex w-fit items-center gap-1.5 rounded-full bg-[#181613] px-4 py-2 text-xs font-semibold text-white transition hover:bg-stone-800 disabled:opacity-50 dark:bg-[#0A66FF] dark:hover:bg-blue-600"
+                    >
+                      {outlookConnected
+                        ? t("history.updateConnectionButton")
+                        : t("history.connectButton")}{" "}
+                      Outlook
+                    </button>
+                  </div>
+                );
+              })()}
+            </div>
           </div>
 
           <ul className="mt-3 divide-y divide-stone-100 dark:divide-zinc-800">
@@ -1228,6 +1695,7 @@ export function HistorySettingsView({
                 className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
               >
                 <option value="markdown">markdown</option>
+                <option value="slack_webhook">slack_webhook</option>
                 <option value="telegram">telegram</option>
                 <option value="teams_webhook">teams_webhook</option>
                 <option value="smtp">smtp</option>

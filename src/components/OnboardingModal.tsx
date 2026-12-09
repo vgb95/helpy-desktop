@@ -228,9 +228,9 @@ export function OnboardingModal({
       role="dialog"
       aria-modal="true"
       aria-label={t("onboarding.dialogLabel")}
-      className="helpy-workspace-glow fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-stone-100/95 p-4 backdrop-blur-md sm:p-8 dark:bg-zinc-950/95"
+      className="helpy-workspace-glow fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#FAF9F6]/95 p-4 backdrop-blur-md sm:p-8 dark:bg-zinc-950/95"
     >
-      <div className="helpy-animate-fade-up w-full max-w-3xl rounded-3xl border border-stone-200 bg-white p-6 text-stone-900 shadow-2xl sm:p-8 dark:border-zinc-800 dark:bg-zinc-900/95 dark:text-zinc-100">
+      <div className="helpy-animate-fade-up w-full max-w-3xl rounded-3xl border border-[#E8E6E1] bg-white p-6 text-[#181613] shadow-2xl sm:p-8 dark:border-zinc-800 dark:bg-zinc-900/95 dark:text-zinc-100">
         <div className="mb-4">
           <OnboardingStepper currentStage={2} />
         </div>
