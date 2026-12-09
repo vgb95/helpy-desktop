@@ -17,8 +17,14 @@ pub struct MemoryMatch {
     pub project_name: String,
     pub started_at: i64,
     pub relevance_score: f64,
+    #[serde(default)]
+    pub similarity_score: f64,
     pub matched_concepts: Vec<String>,
+    #[serde(default)]
+    pub matched_terms: Vec<String>,
     pub past_decisions: Vec<String>,
+    #[serde(default)]
+    pub key_decisions: Vec<String>,
     pub open_action_items: Vec<String>,
     pub excerpt: String,
 }
@@ -29,6 +35,8 @@ pub struct MemoryRecallResponse {
     pub query_used: String,
     pub total_scanned: usize,
     pub matches: Vec<MemoryMatch>,
+    #[serde(default)]
+    pub open_commitments: Vec<String>,
 }
 
 /// Recalls related prior meetings, past decisions, and open action items using hybrid
@@ -174,15 +182,22 @@ pub fn recall_related_memories(
             ((combined + recency_bonus).min(1.0), matched)
         };
 
+        let rounded_score = (relevance_score * 1000.0).round() / 1000.0;
+        let decisions: Vec<String> = past_decisions.into_iter().take(4).collect();
+        let open_items: Vec<String> = open_action_items.into_iter().take(4).collect();
+
         scored_matches.push(MemoryMatch {
             meeting_id: m.id,
             title,
             project_name,
             started_at: m.started_at,
-            relevance_score: (relevance_score * 1000.0).round() / 1000.0,
-            matched_concepts,
-            past_decisions: past_decisions.into_iter().take(4).collect(),
-            open_action_items: open_action_items.into_iter().take(4).collect(),
+            relevance_score: rounded_score,
+            similarity_score: rounded_score,
+            matched_concepts: matched_concepts.clone(),
+            matched_terms: matched_concepts,
+            past_decisions: decisions.clone(),
+            key_decisions: decisions,
+            open_action_items: open_items,
             excerpt,
         });
     }
@@ -195,10 +210,27 @@ pub fn recall_related_memories(
     });
     scored_matches.truncate(max_results);
 
+    let mut open_commitments = Vec::new();
+    for m in &scored_matches {
+        for item in &m.open_action_items {
+            let formatted = format!("[{}] {}", m.title, item);
+            if !open_commitments.contains(&formatted) {
+                open_commitments.push(formatted);
+            }
+            if open_commitments.len() >= 6 {
+                break;
+            }
+        }
+        if open_commitments.len() >= 6 {
+            break;
+        }
+    }
+
     Ok(MemoryRecallResponse {
         query_used: query_text.trim().chars().take(120).collect(),
         total_scanned,
         matches: scored_matches,
+        open_commitments,
     })
 }
 
@@ -336,6 +368,79 @@ mod tests {
         assert_eq!(
             recall.matches[0].open_action_items,
             vec!["Deliver Okta SAML metadata checklist".to_string()]
+        );
+    }
+
+    #[test]
+    fn v12_memory_match_serializes_canonical_ts_fields() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+
+        repo.create_meeting("mtg-prior", Some("Q4 Security Architecture"), 1_700_000_000)
+            .unwrap();
+        let prior_ins = MeetingInsights {
+            title: "Q4 Security Architecture".to_string(),
+            language: MeetingLanguage::En,
+            executive_summary: "Aligned on OS keychain isolation and local capture.".to_string(),
+            key_decisions: vec!["Store all API tokens strictly in OS keychain".to_string()],
+            action_items: vec![ActionItem {
+                task: "Audit SQLite tables for zero plaintext tokens".to_string(),
+                owner: ActionOwner::Me,
+                due_hint: Some("Friday".to_string()),
+                priority: ActionPriority::High,
+            }],
+            follow_up_suggestions: vec![],
+            open_questions: vec![],
+        };
+        repo.set_insights_json("mtg-prior", &serde_json::to_string(&prior_ins).unwrap())
+            .unwrap();
+
+        repo.create_meeting("mtg-now", Some("Keychain Follow-Up"), 1_700_010_000)
+            .unwrap();
+        repo.update_manual_notes("mtg-now", "Review keychain isolation and SQLite audit")
+            .unwrap();
+
+        let recall = recall_related_memories(&repo, Some("mtg-now"), None, 3).unwrap();
+        assert!(!recall.matches.is_empty());
+
+        let json = serde_json::to_value(&recall).unwrap();
+        let open_commitments = json
+            .get("open_commitments")
+            .and_then(|v| v.as_array())
+            .expect("open_commitments array must be present");
+        assert!(!open_commitments.is_empty());
+        assert!(open_commitments[0]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Audit SQLite tables"));
+
+        let first_match = &json["matches"][0];
+        let sim = first_match["similarity_score"]
+            .as_f64()
+            .expect("similarity_score must be present");
+        let rel = first_match["relevance_score"]
+            .as_f64()
+            .expect("relevance_score must be present");
+        assert!((sim - rel).abs() < 1e-9);
+
+        let matched_terms = first_match["matched_terms"]
+            .as_array()
+            .expect("matched_terms array must be present");
+        let matched_concepts = first_match["matched_concepts"]
+            .as_array()
+            .expect("matched_concepts array must be present");
+        assert_eq!(matched_terms, matched_concepts);
+
+        let key_decisions = first_match["key_decisions"]
+            .as_array()
+            .expect("key_decisions array must be present");
+        let past_decisions = first_match["past_decisions"]
+            .as_array()
+            .expect("past_decisions array must be present");
+        assert_eq!(key_decisions, past_decisions);
+        assert_eq!(
+            key_decisions[0].as_str(),
+            Some("Store all API tokens strictly in OS keychain")
         );
     }
 }

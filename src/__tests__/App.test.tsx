@@ -20,7 +20,7 @@ describe("Helpy 4-View Desktop UI", () => {
     expect(screen.getByRole("button", { name: "History & Settings" })).toBeInTheDocument();
 
     // Start a meeting -> transitions to RECORDING
-    fireEvent.click(screen.getByRole("button", { name: /Start Meeting/i }));
+    fireEvent.click(screen.getByRole("button", { name: /New Meeting/i }));
 
     await waitFor(() => {
       expect(screen.getByTestId("status-pill")).toHaveTextContent("RECORDING");
@@ -72,7 +72,9 @@ describe("Helpy 4-View Desktop UI", () => {
     // Switch to View 3: Post-Meeting Insights & Dispatch
     fireEvent.click(screen.getByRole("button", { name: "Insights" }));
 
-    expect(screen.getByText("Q4 Local Privacy Architecture Sync")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Q4 Local Privacy Architecture Sync" })
+    ).toBeInTheDocument();
     expect(screen.getByText("Send architecture recap to engineering")).toBeInTheDocument();
 
     // Toggle first action item checkbox

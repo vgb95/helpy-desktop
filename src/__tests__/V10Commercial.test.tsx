@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { createInMemoryHelpyClient } from "../api";
@@ -19,7 +19,7 @@ describe("Helpy v1.0 Commercial Layers (Memory, Action Cards, Projects & Presets
 
     // Create a follow-up meeting covering the same local-first capture & Keychain topic
     const newNoteBtns = await waitFor(() =>
-      screen.getAllByRole("button", { name: /New Solo Note/i })
+      screen.getAllByRole("button", { name: /New Note|New Solo Note/i })
     );
     fireEvent.click(newNoteBtns[0]);
 
@@ -41,9 +41,10 @@ describe("Helpy v1.0 Commercial Layers (Memory, Action Cards, Projects & Presets
     // Capa 2: Cross-meeting hybrid memory recalls past seeded Q4 Architecture meeting
     await waitFor(() => {
       expect(memorySpy).toHaveBeenCalled();
-      expect(screen.getByTestId("post-meeting-memory-card")).toBeInTheDocument();
+      const memCard = screen.getByTestId("post-meeting-memory-card");
+      expect(memCard).toBeInTheDocument();
       expect(
-        screen.getByText(/Q4 Local Privacy Architecture Sync/i)
+        within(memCard).getByText(/Q4 Local Privacy Architecture Sync/i)
       ).toBeInTheDocument();
     });
 

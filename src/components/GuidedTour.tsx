@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   FileText,
   Mic,
-  Play,
   Settings2,
   Sparkles,
   X,
@@ -22,7 +21,6 @@ interface GuidedTourProps {
   onNavigateTab: (tab: ViewTab) => void;
   onHighlightTarget?: (targetId: string | null) => void;
   onComplete: () => Promise<void> | void;
-  onRunDemo?: () => Promise<void> | void;
 }
 
 interface TourControlItem {
@@ -170,7 +168,6 @@ export function GuidedTour({
   onNavigateTab,
   onHighlightTarget,
   onComplete,
-  onRunDemo,
 }: GuidedTourProps) {
   const { t } = useI18n();
   const [stepIndex, setStepIndex] = useState(0);
@@ -202,7 +199,7 @@ export function GuidedTour({
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        void handleFinish(false);
+        void handleFinish();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -217,7 +214,7 @@ export function GuidedTour({
   const isFirst = stepIndex === 0;
   const isLast = stepIndex === TOUR_STEPS.length - 1;
 
-  const handleFinish = async (runDemoAfter: boolean) => {
+  const handleFinish = async () => {
     if (isFinishing) {
       return;
     }
@@ -228,9 +225,6 @@ export function GuidedTour({
       }
       onNavigateTab("meeting");
       await onComplete();
-      if (runDemoAfter && onRunDemo) {
-        await onRunDemo();
-      }
     } finally {
       setIsFinishing(false);
     }
@@ -279,7 +273,7 @@ export function GuidedTour({
             <button
               type="button"
               aria-label={t("tour.closeLabel")}
-              onClick={() => void handleFinish(false)}
+              onClick={() => void handleFinish()}
               className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
             >
               <X className="h-4 w-4" aria-hidden="true" />
@@ -340,7 +334,7 @@ export function GuidedTour({
                 <button
                   type="button"
                   disabled={isFinishing}
-                  onClick={() => void handleFinish(false)}
+                  onClick={() => void handleFinish()}
                   className="rounded-xl px-3 py-2 text-xs font-medium text-stone-500 hover:bg-stone-100 hover:text-stone-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                 >
                   {t("tour.skip")}
@@ -359,28 +353,15 @@ export function GuidedTour({
               )}
 
               {isLast ? (
-                <>
-                  {onRunDemo && (
-                    <button
-                      type="button"
-                      disabled={isFinishing}
-                      onClick={() => void handleFinish(true)}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
-                    >
-                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                      {t("tour.finishAndDemo")}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={isFinishing}
-                    onClick={() => void handleFinish(false)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0A66FF] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-600 disabled:opacity-50"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    {t("tour.finish")}
-                  </button>
-                </>
+                <button
+                  type="button"
+                  disabled={isFinishing}
+                  onClick={() => void handleFinish()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0A66FF] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-600 disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  {t("tour.finish")}
+                </button>
               ) : (
                 <button
                   type="button"

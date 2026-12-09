@@ -89,7 +89,7 @@ describe("Helpy v0.4 Commercial Platform, Bilingual i18n, Bundled Local & Web Sy
     });
   });
 
-  it("renders paid-only AuthGate without Continue Free and signs in with Start 14-Day Pro Trial", async () => {
+  it("renders centered Notion-style AuthGate without demo/guest bypasses and signs in via email or license", async () => {
     const client = createInMemoryHelpyClient({
       initialAuthSession: null,
       onboardingCompleted: true,
@@ -105,18 +105,31 @@ describe("Helpy v0.4 Commercial Platform, Bilingual i18n, Bundled Local & Web Sy
       ).toBeInTheDocument();
     });
 
-    expect(screen.getByText(/v0.4 Commercial Platform/i)).toBeInTheDocument();
-    expect(
-      screen.getByText(/Pro \$24\/mo · Team \$49\/seat · Enterprise \$89\/seat/i)
-    ).toBeInTheDocument();
+    // Zero unpaid free/guest/demo bypass buttons
     expect(screen.queryByRole("button", { name: /Continue Free/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Try Pro/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /14-Day Pro Trial/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Enterprise Demo/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Local Guest/i })).not.toBeInTheDocument();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: /Start 14-Day Pro Trial/i })
-    );
+    expect(
+      screen.getByRole("link", { name: /Get started on Web Portal/i })
+    ).toHaveAttribute("href", "http://127.0.0.1:8787/signup");
+
+    fireEvent.change(screen.getByLabelText(/Email or Username/i), {
+      target: { value: "alex@company.com" },
+    });
+    fireEvent.change(screen.getByLabelText(/Password/i), {
+      target: { value: "workspace-pass-1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Sign In$/i }));
 
     await waitFor(() => {
-      expect(signInSpy).toHaveBeenCalledWith({ mode: "trial_pro" });
+      expect(signInSpy).toHaveBeenCalledWith({
+        mode: "email",
+        email: "alex@company.com",
+        password: "workspace-pass-1",
+      });
       expect(
         screen.getByRole("complementary", { name: /Workspace navigation/i })
       ).toBeInTheDocument();

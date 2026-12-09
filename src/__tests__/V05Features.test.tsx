@@ -4,7 +4,7 @@ import App from "../App";
 import { createInMemoryHelpyClient } from "../api";
 
 describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen Tour & Companion", () => {
-  it("renders official Helpy Companion mascot and 3-stage onboarding stepper on AuthGate and Sidebar", async () => {
+  it("renders Helpy Companion mascot on AuthGate, signs in cleanly, and displays Companion in Sidebar", async () => {
     const client = createInMemoryHelpyClient({
       initialAuthSession: null,
       onboardingCompleted: true,
@@ -20,14 +20,17 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
       ).toBeInTheDocument();
     });
 
-    expect(screen.getByTestId("onboarding-stepper")).toBeInTheDocument();
-    expect(screen.getByText(/Account & Sign-In/i)).toBeInTheDocument();
-
     const authMascots = screen.getAllByTestId("helpy-mascot");
     expect(authMascots.length).toBeGreaterThanOrEqual(1);
     expect(authMascots[0]).toHaveAttribute("alt", "Helpy Companion");
 
-    fireEvent.click(screen.getByRole("button", { name: /Try as Pro User/i }));
+    fireEvent.change(screen.getByLabelText(/Email or Username/i), {
+      target: { value: "pro@helpy.ai" },
+    });
+    fireEvent.change(screen.getByLabelText(/Password/i), {
+      target: { value: "pass123" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Sign In$/i }));
 
     await waitFor(() => {
       expect(
@@ -55,10 +58,16 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: /Try as Pro User/i })
+        screen.getByRole("heading", { name: /Sign in to Helpy/i })
       ).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole("button", { name: /Try as Pro User/i }));
+    fireEvent.change(screen.getByLabelText(/Email or Username/i), {
+      target: { value: "pro@helpy.ai" },
+    });
+    fireEvent.change(screen.getByLabelText(/Password/i), {
+      target: { value: "pass123" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Sign In$/i }));
 
     const wizard = await waitFor(() =>
       screen.getByRole("dialog", { name: /Helpy Setup Wizard/i })
@@ -82,7 +91,7 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
       screen.getByRole("dialog", { name: /Helpy Interactive Tour/i })
     );
     expect(
-      within(tour).getByText(/Command Center & Navigation/i)
+      within(tour).getByText(/Command Center & History/i)
     ).toBeInTheDocument();
     expect(
       within(tour).getByText(/Buttons & Controls on This Screen/i)
@@ -90,7 +99,7 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
 
     fireEvent.click(within(tour).getByRole("button", { name: /^Next$/i }));
     expect(
-      within(tour).getByText(/Live Recording, Calendar Brief & Audio Meters/i)
+      within(tour).getByText(/Live Recording, Calendar Brief & Dictation/i)
     ).toBeInTheDocument();
 
     fireEvent.click(within(tour).getByRole("button", { name: /^Next$/i }));

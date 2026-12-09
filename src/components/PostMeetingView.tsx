@@ -70,6 +70,9 @@ interface PostMeetingViewProps {
     priority?: string | null;
   }) => Promise<ActionCardExecutionReceipt>;
   onSetMeetingProject?: (meetingId: string, projectName: string) => Promise<string>;
+  onBackToNotes?: () => void;
+  onGenerateNoteInsights?: (meetingId: string) => void;
+  isAiGenerating?: boolean;
 }
 
 const SUGGESTION_STYLE: Record<SuggestionType, { labelKey: string; badge: string }> = {
@@ -114,6 +117,9 @@ export function PostMeetingView({
   onPublishShareLink,
   onExecuteActionCard,
   onSetMeetingProject,
+  onBackToNotes,
+  onGenerateNoteInsights,
+  isAiGenerating = false,
 }: PostMeetingViewProps) {
   const { t } = useI18n();
   const parsedInsights = useMemo<MeetingInsights | null>(() => {
@@ -176,22 +182,26 @@ export function PostMeetingView({
     );
   }
 
-  const enabledConnectors = connectors.filter((c) => c.enabled);
+  const safeConnectors = connectors ?? [];
+  const safeSegments = segments ?? [];
+  const safeDispatchLogs = dispatchLogs ?? [];
+  const safeChecks = checksDraft ?? [];
+  const enabledConnectors = safeConnectors.filter((c) => c.enabled);
 
   // Compute per-meeting telemetry summary strip
   const durationSec =
     meeting.ended_at != null
       ? Math.max(0, meeting.ended_at - meeting.started_at)
-      : Math.floor(segments.reduce((max, s) => Math.max(max, s.end_ms), 0) / 1000);
-  const meTalkMs = segments
+      : Math.floor(safeSegments.reduce((max, s) => Math.max(max, s.end_ms), 0) / 1000);
+  const meTalkMs = safeSegments
     .filter((s) => s.speaker === "me")
     .reduce((sum, s) => sum + Math.max(0, s.end_ms - s.start_ms), 0);
-  const othersTalkMs = segments
+  const othersTalkMs = safeSegments
     .filter((s) => s.speaker === "others")
     .reduce((sum, s) => sum + Math.max(0, s.end_ms - s.start_ms), 0);
   const totalTalkMs = meTalkMs + othersTalkMs;
   const meTalkPct = totalTalkMs > 0 ? Math.round((meTalkMs / totalTalkMs) * 100) : 50;
-  const firstSentAt = dispatchLogs
+  const firstSentAt = safeDispatchLogs
     .filter((l) => l.status === "SENT" && l.sent_at != null)
     .reduce<number | null>(
       (min, l) => (min == null ? l.sent_at! : Math.min(min, l.sent_at!)),
@@ -201,6 +211,7 @@ export function PostMeetingView({
     meeting.ended_at != null && firstSentAt != null
       ? `${Math.max(0, firstSentAt - meeting.ended_at)}s`
       : t("insights.pending");
+  const memoryMatches = memoryRecall?.matches ?? [];
 
   const handleCreateShareLink = async () => {
     if (!onPublishShareLink) {
@@ -381,8 +392,12 @@ export function PostMeetingView({
     }
   };
 
-  const totalActionCount = insightsDraft?.action_items.length ?? 0;
-  const completedActionCount = checksDraft
+  const keyDecisionsList = insightsDraft?.key_decisions ?? [];
+  const actionItemsList = insightsDraft?.action_items ?? [];
+  const suggestionsList = insightsDraft?.follow_up_suggestions ?? [];
+  const openQuestionsList = insightsDraft?.open_questions ?? [];
+  const totalActionCount = actionItemsList.length;
+  const completedActionCount = safeChecks
     .slice(0, totalActionCount)
     .filter(Boolean).length;
   const completionPct =
@@ -390,6 +405,30 @@ export function PostMeetingView({
 
   return (
     <div className="space-y-4">
+      {onBackToNotes && (
+        <div className="flex items-center justify-between gap-3">
+          <div
+            data-testid="session-view-switcher"
+            className="inline-flex items-center gap-0.5 rounded-full border border-[#E8E6E1] bg-white p-0.5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900"
+          >
+            <button
+              type="button"
+              aria-pressed="false"
+              onClick={onBackToNotes}
+              className="rounded-full px-3 py-1 text-xs font-medium text-[#6f6c66] hover:text-[#181613] dark:text-zinc-400 dark:hover:text-zinc-100"
+            >
+              {t("meeting.viewNotes")}
+            </button>
+            <button
+              type="button"
+              aria-pressed="true"
+              className="rounded-full bg-[#181613] px-3 py-1 text-xs font-semibold text-white dark:bg-indigo-600"
+            >
+              {t("meeting.viewSummary")}
+            </button>
+          </div>
+        </div>
+      )}
       {meeting.status === "FAILED" && (
         <section
           role="alert"
@@ -455,14 +494,42 @@ export function PostMeetingView({
       </section>
 
       {!insightsDraft ? (
-        <section className="rounded-2xl border border-stone-200 bg-white p-8 text-center shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
-          <Sparkles className="mx-auto mb-2 h-6 w-6 text-indigo-400" aria-hidden="true" />
-          <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
+        <section className="rounded-3xl border border-[#E8E6E1] bg-white p-8 text-center shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/80">
+          <Sparkles className="mx-auto mb-2 h-6 w-6 text-[#0A66FF]" aria-hidden="true" />
+          <h2 className="text-base font-semibold text-[#181613] dark:text-zinc-100">
             {t("insights.noInsightsTitle")}
           </h2>
-          <p className="mt-1 text-sm text-stone-500 dark:text-zinc-400">
+          <p className="mx-auto mt-1 max-w-md text-sm text-[#6f6c66] dark:text-zinc-400">
             {t("insights.noInsightsBody")}
           </p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            {onGenerateNoteInsights && (
+              <button
+                type="button"
+                data-testid="generate-summary-button"
+                disabled={
+                  isAiGenerating ||
+                  (!meeting.manual_notes.trim() && safeSegments.length === 0)
+                }
+                onClick={() => onGenerateNoteInsights(meeting.id)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#0A66FF] px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-blue-600 disabled:opacity-45"
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                {isAiGenerating
+                  ? t("meeting.enhancingWithAi")
+                  : t("meeting.generateSummaryCta")}
+              </button>
+            )}
+            {onBackToNotes && (
+              <button
+                type="button"
+                onClick={onBackToNotes}
+                className="rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-4 py-2 text-xs font-semibold text-[#181613] transition hover:bg-[#EFECE6] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+              >
+                {t("insights.backToNotes")}
+              </button>
+            )}
+          </div>
         </section>
       ) : (
         <>
@@ -587,13 +654,13 @@ export function PostMeetingView({
               )}
             </div>
 
-            {insightsDraft.key_decisions.length > 0 && (
+            {keyDecisionsList.length > 0 && (
               <div className="mt-5">
                 <h3 className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
                   {t("insights.keyDecisions")}
                 </h3>
                 <ul className="mt-2 space-y-1.5">
-                  {insightsDraft.key_decisions.map((decision, idx) => (
+                  {keyDecisionsList.map((decision, idx) => (
                     <li
                       key={`${decision}-${idx}`}
                       className="flex items-start gap-2 text-sm text-stone-800 dark:text-zinc-200"
@@ -610,7 +677,7 @@ export function PostMeetingView({
             )}
           </section>
 
-          {memoryRecall && memoryRecall.matches.length > 0 && (
+          {memoryMatches.length > 0 && (
             <section
               data-testid="post-meeting-memory-card"
               className="rounded-2xl border border-indigo-500/25 bg-indigo-500/5 p-5 shadow-xs dark:bg-zinc-900/80"
@@ -627,37 +694,42 @@ export function PostMeetingView({
                 </div>
               </div>
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                {memoryRecall.matches.map((match) => (
-                  <article
-                    key={match.meeting_id}
-                    className="rounded-xl border border-stone-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-xs font-semibold text-stone-900 dark:text-zinc-100">
-                        {match.title}
-                      </h4>
-                      <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
-                        {t("insights.memoryMatchScore", {
-                          pct: Math.round(match.similarity_score * 100),
-                        })}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-stone-600 dark:text-zinc-400">
-                      {match.excerpt}
-                    </p>
-                    {match.key_decisions.length > 0 && (
-                      <p className="mt-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                        {t("insights.memoryDecisions")}: {match.key_decisions.join(" · ")}
+                {memoryMatches.map((match) => {
+                  const decisions = match.key_decisions ?? match.past_decisions ?? [];
+                  const score = match.similarity_score ?? match.relevance_score ?? 0;
+                  const openItems = match.open_action_items ?? [];
+                  return (
+                    <article
+                      key={match.meeting_id}
+                      className="rounded-xl border border-stone-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-xs font-semibold text-stone-900 dark:text-zinc-100">
+                          {match.title}
+                        </h4>
+                        <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                          {t("insights.memoryMatchScore", {
+                            pct: Math.round(score * 100),
+                          })}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-stone-600 dark:text-zinc-400">
+                        {match.excerpt}
                       </p>
-                    )}
-                    {match.open_action_items.length > 0 && (
-                      <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-                        {t("insights.memoryOpenCommitments")}:{" "}
-                        {match.open_action_items.join(" · ")}
-                      </p>
-                    )}
-                  </article>
-                ))}
+                      {decisions.length > 0 && (
+                        <p className="mt-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                          {t("insights.memoryDecisions")}: {decisions.join(" · ")}
+                        </p>
+                      )}
+                      {openItems.length > 0 && (
+                        <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                          {t("insights.memoryOpenCommitments")}:{" "}
+                          {openItems.join(" · ")}
+                        </p>
+                      )}
+                    </article>
+                  );
+                })}
               </div>
             </section>
           )}
@@ -682,14 +754,14 @@ export function PostMeetingView({
               />
             </div>
 
-            {insightsDraft.action_items.length === 0 ? (
+            {actionItemsList.length === 0 ? (
               <p className="mt-3 text-sm text-stone-500 dark:text-zinc-400">
                 {t("insights.noActionItems")}
               </p>
             ) : (
               <ul className="mt-3 divide-y divide-stone-100 dark:divide-zinc-800">
-                {insightsDraft.action_items.map((item, idx) => {
-                  const checked = Boolean(checksDraft[idx]);
+                {actionItemsList.map((item, idx) => {
+                  const checked = Boolean(safeChecks[idx]);
                   return (
                     <li
                       key={`${item.task}-${idx}`}
@@ -812,13 +884,13 @@ export function PostMeetingView({
                 {actionError}
               </p>
             )}
-            {insightsDraft.follow_up_suggestions.length === 0 ? (
+            {suggestionsList.length === 0 ? (
               <p className="mt-2 text-sm text-stone-500 dark:text-zinc-400">
                 {t("insights.noSuggestions")}
               </p>
             ) : (
               <div className="mt-3 grid gap-4 sm:grid-cols-2">
-                {insightsDraft.follow_up_suggestions.map((suggestion, idx) => {
+                {suggestionsList.map((suggestion, idx) => {
                   const meta = SUGGESTION_STYLE[suggestion.type];
                   const isCopied = copiedDraftIdx === idx;
                   return (
@@ -907,13 +979,13 @@ export function PostMeetingView({
               </div>
             )}
 
-            {insightsDraft.open_questions.length > 0 && (
+            {openQuestionsList.length > 0 && (
               <div className="mt-5 border-t border-stone-100 pt-4 dark:border-zinc-800">
                 <h4 className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
                   {t("insights.openQuestions")}
                 </h4>
                 <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-stone-700 dark:text-zinc-300">
-                  {insightsDraft.open_questions.map((q, idx) => (
+                  {openQuestionsList.map((q, idx) => (
                     <li key={`${q}-${idx}`}>{q}</li>
                   ))}
                 </ul>

@@ -17,7 +17,11 @@ use crate::analytics::{
 };
 use crate::audio::wav::{read_wav_as_16khz_mono, WavFileAudioCapturer};
 use crate::audio::{compute_rms, AudioCapturer, AudioLevels, PlatformAudioCapturer};
-use crate::auth::{AuthProvider, AuthSession, LocalAuthProvider, SignInRequest};
+use crate::auth::{
+    derive_display_name_from_email, derive_organization_from_email, validate_email_input,
+    AccountPlan, AccountRole, AuthProvider, AuthSession, LocalAuthProvider, SignInRequest,
+    SubscriptionStatus, AUTH_TOKEN_SECRET_KEY, LICENSE_KEY_SECRET_KEY,
+};
 use crate::calendar::{
     build_pre_meeting_brief, CalendarEvent, CalendarProvider, CalendarQueryResponse,
     MacOsEventKitProvider, PreMeetingBrief,
@@ -578,6 +582,25 @@ pub async fn update_manual_notes(
     repo.update_manual_notes(&meeting_id, &manual_notes)
 }
 
+/// Updates a meeting's title, refreshes FTS5, and emits `meeting:state_changed`.
+#[tauri::command]
+pub async fn update_meeting_title(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    title: String,
+) -> HelpyResult<Meeting> {
+    let repo = state.repo()?;
+    update_meeting_title_sync(&repo, Some(&state.app_handle), &meeting_id, &title)
+}
+
+/// Deletes a meeting and its related records, refusing if the meeting is actively recording.
+#[tauri::command]
+pub async fn delete_meeting(state: State<'_, AppState>, meeting_id: String) -> HelpyResult<()> {
+    let repo = state.repo()?;
+    let active_arc = Arc::clone(&state.active_recording);
+    delete_meeting_sync(&repo, &active_arc, &meeting_id)
+}
+
 /// Saves edited structured insights and optional action-item checkbox states.
 #[tauri::command]
 pub async fn update_insights(
@@ -843,16 +866,42 @@ pub async fn get_auth_session(state: State<'_, AppState>) -> HelpyResult<Option<
     get_auth_session_sync(&repo)
 }
 
-/// Signs in using local demo, guest, email, SSO, or license key mode.
+/// Signs in using remote server validation (email/license) or local demo/SSO modes.
 #[tauri::command]
 pub async fn sign_in(
     state: State<'_, AppState>,
     request: SignInRequest,
 ) -> HelpyResult<AuthSession> {
     let repo = state.repo()?;
-    let session = sign_in_sync(&repo, &state.secrets, &request)?;
-    let _ = ensure_default_starter_connectors(&repo);
+    let secrets = Arc::clone(&state.secrets);
+    let mode = request.mode.trim().to_ascii_lowercase();
+    let session = match mode.as_str() {
+        "email" | "license" => {
+            tauri::async_runtime::spawn_blocking(move || {
+                let s = verify_and_sign_in_remote(&repo, &secrets, &request)?;
+                let _ = ensure_default_starter_connectors(&repo);
+                Ok::<AuthSession, HelpyError>(s)
+            })
+            .await
+            .map_err(|e| HelpyError::Validation(format!("sign_in worker failed: {e}")))??
+        }
+        _ => {
+            let s = sign_in_sync(&repo, &secrets, &request)?;
+            let _ = ensure_default_starter_connectors(&repo);
+            s
+        }
+    };
     Ok(session)
+}
+
+/// Refreshes the active authentication session and subscription status from the account server.
+#[tauri::command]
+pub async fn refresh_auth_session(state: State<'_, AppState>) -> HelpyResult<Option<AuthSession>> {
+    let repo = state.repo()?;
+    let secrets = Arc::clone(&state.secrets);
+    tauri::async_runtime::spawn_blocking(move || refresh_auth_session_sync(&repo, &secrets))
+        .await
+        .map_err(|e| HelpyError::Validation(format!("refresh_auth_session worker failed: {e}")))?
 }
 
 /// Signs out by clearing session metadata from SQLite and secrets from `SecretStore`.
@@ -2081,6 +2130,45 @@ pub fn export_telemetry_summary_sync(
     export_privacy_safe_telemetry_json(&analytics)
 }
 
+pub fn update_meeting_title_sync(
+    repo: &MeetingRepository,
+    app_handle: Option<&AppHandle>,
+    meeting_id: &str,
+    title: &str,
+) -> HelpyResult<Meeting> {
+    let trimmed = title.trim();
+    let title_opt = if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    };
+    let updated = repo.update_meeting_title(meeting_id, title_opt)?;
+    emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &updated);
+    Ok(updated)
+}
+
+pub fn delete_meeting_sync(
+    repo: &MeetingRepository,
+    active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
+    meeting_id: &str,
+) -> HelpyResult<()> {
+    let guard = active_recording
+        .lock()
+        .map_err(|_| HelpyError::Inference("active recording lock poisoned".to_string()))?;
+    if let Some(handle) = guard.as_ref() {
+        if handle.meeting_id == meeting_id {
+            return Err(HelpyError::Validation(
+                "cannot delete a meeting while it is actively recording".to_string(),
+            ));
+        }
+    }
+    drop(guard);
+
+    repo.delete_meeting(meeting_id)?;
+    let _ = repo.delete_setting(&format!("{ACTION_CHECKS_KEY_PREFIX}{meeting_id}"));
+    Ok(())
+}
+
 pub fn get_auth_session_sync(repo: &MeetingRepository) -> HelpyResult<Option<AuthSession>> {
     LocalAuthProvider::new().current_session(repo)
 }
@@ -2091,6 +2179,356 @@ pub fn sign_in_sync(
     request: &SignInRequest,
 ) -> HelpyResult<AuthSession> {
     LocalAuthProvider::new().sign_in(request, repo, secrets.as_ref())
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoteAuthSessionFields {
+    #[serde(default, alias = "id")]
+    user_id: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default, alias = "name")]
+    display_name: Option<String>,
+    #[serde(default, alias = "org_name")]
+    organization: Option<String>,
+    #[serde(default)]
+    plan: Option<AccountPlan>,
+    #[serde(default)]
+    role: Option<AccountRole>,
+    #[serde(default)]
+    auth_method: Option<String>,
+    #[serde(default)]
+    signed_in_at: Option<i64>,
+    #[serde(default)]
+    subscription_status: Option<SubscriptionStatus>,
+    #[serde(default)]
+    trial_days_remaining: Option<u32>,
+    #[serde(default)]
+    seats_licensed: Option<u32>,
+}
+
+fn resolve_sync_api_base(repo: &MeetingRepository) -> HelpyResult<String> {
+    let settings = load_settings_from_repo(repo)?;
+    let base = settings
+        .sync_api_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("http://127.0.0.1:8787")
+        .trim_end_matches('/')
+        .to_string();
+    Ok(base)
+}
+
+fn extract_remote_error_message(body: &str, status_code: u16, secret_refs: &[&str]) -> String {
+    let extracted = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|val| {
+            val.get("error")
+                .or_else(|| val.get("message"))
+                .or_else(|| val.get("detail"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        })
+        .unwrap_or_else(|| {
+            let trimmed = body.trim();
+            if trimmed.is_empty() {
+                format!("Account server returned HTTP {status_code}.")
+            } else {
+                trimmed.to_string()
+            }
+        });
+    redact_known_secrets(&extracted, secret_refs)
+}
+
+fn parse_remote_session_fields(
+    value: &serde_json::Value,
+    secret_refs: &[&str],
+) -> HelpyResult<RemoteAuthSessionFields> {
+    let session_val = value.get("session").unwrap_or(value);
+    serde_json::from_value::<RemoteSessionPayloadProxy>(session_val.clone())
+        .map(|proxy| proxy.0)
+        .map_err(|e| {
+            HelpyError::Validation(format!(
+                "invalid session payload from account server: {}",
+                redact_known_secrets(&e.to_string(), secret_refs)
+            ))
+        })
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoteSessionPayloadProxy(RemoteAuthSessionFields);
+
+fn build_verified_auth_session(
+    fields: RemoteAuthSessionFields,
+    fallback_email: &str,
+    default_auth_method: &str,
+) -> AuthSession {
+    let email = fields
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_email)
+        .to_ascii_lowercase();
+    let display_name = fields
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| derive_display_name_from_email(&email));
+    let organization = fields
+        .organization
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| derive_organization_from_email(&email));
+    let user_id = fields
+        .user_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("usr-{}", Uuid::new_v4()));
+    let auth_method = fields
+        .auth_method
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_auth_method)
+        .to_string();
+
+    AuthSession {
+        user_id,
+        email,
+        display_name,
+        organization,
+        plan: fields.plan.unwrap_or(AccountPlan::Starter),
+        role: fields.role.unwrap_or(AccountRole::Member),
+        auth_method,
+        signed_in_at: fields
+            .signed_in_at
+            .unwrap_or_else(|| Utc::now().timestamp()),
+        session_secret_key: AUTH_TOKEN_SECRET_KEY.to_string(),
+        subscription_status: fields
+            .subscription_status
+            .unwrap_or(SubscriptionStatus::Active),
+        trial_days_remaining: fields.trial_days_remaining,
+        seats_licensed: fields.seats_licensed.unwrap_or(1),
+    }
+}
+
+/// Authenticates email or license sign-in against the Helpy account server, storing JWT/keys
+/// exclusively in `SecretStore` and persisting verified `AuthSession` metadata in SQLite.
+pub fn verify_and_sign_in_remote(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    request: &SignInRequest,
+) -> HelpyResult<AuthSession> {
+    let mode = request.mode.trim().to_ascii_lowercase();
+    if mode != "email" && mode != "license" {
+        return sign_in_sync(repo, secrets, request);
+    }
+
+    let base = resolve_sync_api_base(repo)?;
+    let client = Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|e| HelpyError::Connector(format!("failed to build HTTP client: {e}")))?;
+
+    let (endpoint, payload, fallback_email, license_to_store, secret_refs_owned): (
+        String,
+        serde_json::Value,
+        String,
+        Option<String>,
+        Vec<String>,
+    ) = if mode == "email" {
+        let valid_email = validate_email_input(request.email.as_deref())?;
+        let password = request
+            .password
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| HelpyError::Validation("password cannot be empty".to_string()))?;
+        (
+            format!("{base}/api/v1/auth/login"),
+            serde_json::json!({
+                "email": valid_email,
+                "password": password,
+            }),
+            valid_email,
+            None,
+            vec![password.to_string()],
+        )
+    } else {
+        let raw_key = request
+            .license_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| HelpyError::Validation("license key cannot be empty".to_string()))?;
+        let clean_email = request
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| validate_email_input(Some(s)))
+            .transpose()?;
+        let fallback = clean_email
+            .clone()
+            .unwrap_or_else(|| "licensed@helpy.ai".to_string());
+        (
+            format!("{base}/api/v1/licenses/validate"),
+            serde_json::json!({
+                "license_key": raw_key,
+                "email": clean_email,
+            }),
+            fallback,
+            Some(raw_key.to_string()),
+            vec![raw_key.to_string()],
+        )
+    };
+
+    let secret_refs: Vec<&str> = secret_refs_owned.iter().map(String::as_str).collect();
+    let resp = client.post(&endpoint).json(&payload).send().map_err(|_| {
+        HelpyError::Connector(format!(
+            "Could not reach the Helpy account server at {base}. Make sure your connection or local portal is running."
+        ))
+    })?;
+
+    let status = resp.status();
+    let body_text = resp.text().unwrap_or_default();
+
+    if !status.is_success() {
+        let err_msg = extract_remote_error_message(&body_text, status.as_u16(), &secret_refs);
+        return Err(HelpyError::Validation(err_msg));
+    }
+
+    let json_val: serde_json::Value = serde_json::from_str(&body_text).map_err(|e| {
+        HelpyError::Validation(format!(
+            "invalid JSON response from account server: {}",
+            redact_known_secrets(&e.to_string(), &secret_refs)
+        ))
+    })?;
+
+    if json_val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+        let err_msg = extract_remote_error_message(&body_text, status.as_u16(), &secret_refs);
+        return Err(HelpyError::Validation(err_msg));
+    }
+
+    let token = json_val
+        .get("token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            HelpyError::Validation(
+                "account server response did not include an auth token".to_string(),
+            )
+        })?
+        .to_string();
+
+    let mut all_secret_refs = secret_refs;
+    all_secret_refs.push(token.as_str());
+
+    if json_val.get("session").is_none() {
+        return Err(HelpyError::Validation(
+            "account server response did not include session metadata".to_string(),
+        ));
+    }
+
+    let fields = parse_remote_session_fields(&json_val, &all_secret_refs)?;
+    let session = build_verified_auth_session(fields, &fallback_email, &mode);
+
+    secrets.set_secret(AUTH_TOKEN_SECRET_KEY, &token)?;
+    if let Some(ref license_key) = license_to_store {
+        secrets.set_secret(LICENSE_KEY_SECRET_KEY, license_key)?;
+    }
+
+    repo.save_auth_session(&session)?;
+    Ok(session)
+}
+
+/// Refreshes the persisted `AuthSession` from `{base}/api/v1/auth/me` using the stored JWT.
+/// Signs out on HTTP 401; preserves the persisted session cleanly if offline or local-only.
+pub fn refresh_auth_session_sync(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+) -> HelpyResult<Option<AuthSession>> {
+    let Some(mut persisted) = LocalAuthProvider::new().current_session(repo)? else {
+        return Ok(None);
+    };
+
+    let Some(token) = secrets.get_secret(AUTH_TOKEN_SECRET_KEY)? else {
+        return Ok(Some(persisted));
+    };
+
+    let base = resolve_sync_api_base(repo)?;
+    let endpoint = format!("{base}/api/v1/auth/me");
+    let client = Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|e| HelpyError::Connector(format!("failed to build HTTP client: {e}")))?;
+
+    let Ok(resp) = client.get(&endpoint).bearer_auth(&token).send() else {
+        return Ok(Some(persisted));
+    };
+
+    let status = resp.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        sign_out_sync(repo, secrets)?;
+        return Ok(None);
+    }
+
+    if !status.is_success() {
+        return Ok(Some(persisted));
+    }
+
+    let body_text = resp.text().unwrap_or_default();
+    let Ok(json_val) = serde_json::from_str::<serde_json::Value>(&body_text) else {
+        return Ok(Some(persisted));
+    };
+
+    if json_val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+        return Ok(Some(persisted));
+    }
+
+    let Ok(fields) = parse_remote_session_fields(&json_val, &[&token]) else {
+        return Ok(Some(persisted));
+    };
+
+    if let Some(uid) = fields.user_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        persisted.user_id = uid.to_string();
+    }
+    if let Some(em) = fields.email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        persisted.email = em.to_ascii_lowercase();
+    }
+    if let Some(dn) = fields.display_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        persisted.display_name = dn.to_string();
+    }
+    if let Some(org) = fields.organization.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        persisted.organization = org.to_string();
+    }
+    if let Some(plan) = fields.plan {
+        persisted.plan = plan;
+    }
+    if let Some(role) = fields.role {
+        persisted.role = role;
+    }
+    if let Some(sub_status) = fields.subscription_status {
+        persisted.subscription_status = sub_status;
+    }
+    persisted.trial_days_remaining = fields.trial_days_remaining;
+    if let Some(seats) = fields.seats_licensed {
+        persisted.seats_licensed = seats;
+    }
+
+    repo.save_auth_session(&persisted)?;
+    Ok(Some(persisted))
 }
 
 /// Ensures every freshly signed-in workspace starts with 2 zero-key delivery connectors
@@ -3796,6 +4234,9 @@ pub fn factory_reset_workspace_sync(
         "smtp_app_password",
         "webhook_signing_secret",
         "helpy_sync_token",
+        "helpy_auth_token",
+        "helpy_auth_session_token",
+        "helpy_license_key",
     ];
     for key in known_secret_keys {
         let _ = secrets.delete_secret(key);
@@ -5534,5 +5975,215 @@ mod tests {
                 .unwrap();
         assert_eq!(stopped.meeting.status, MeetingStatus::Idle);
         assert!(stopped.meeting.manual_notes.contains("Initial heading"));
+    }
+
+    #[test]
+    fn v12_update_meeting_title_and_delete_meeting_work() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+        let active_recording: Arc<Mutex<Option<ActiveRecordingHandle>>> =
+            Arc::new(Mutex::new(None));
+
+        repo.create_meeting("mtg-v12-edit", Some("Original Title"), 1_700_000_000)
+            .unwrap();
+
+        let updated =
+            update_meeting_title_sync(&repo, None, "mtg-v12-edit", "  Updated Q1 Roadmap  ")
+                .unwrap();
+        assert_eq!(updated.title.as_deref(), Some("Updated Q1 Roadmap"));
+        assert_eq!(
+            repo.get_meeting("mtg-v12-edit").unwrap().title.as_deref(),
+            Some("Updated Q1 Roadmap")
+        );
+
+        // Refuse deleting while actively recording
+        {
+            let mut guard = active_recording.lock().unwrap();
+            *guard = Some(ActiveRecordingHandle {
+                meeting_id: "mtg-v12-edit".to_string(),
+                pipeline: Arc::new(Mutex::new(None)),
+                monitor_stop: Arc::new(AtomicBool::new(true)),
+                monitor_thread: None,
+                baseline_segment_id: None,
+            });
+        }
+        let blocked = delete_meeting_sync(&repo, &active_recording, "mtg-v12-edit");
+        assert!(matches!(blocked, Err(HelpyError::Validation(_))));
+
+        // Allow deleting once recording is cleared
+        {
+            let mut guard = active_recording.lock().unwrap();
+            *guard = None;
+        }
+        delete_meeting_sync(&repo, &active_recording, "mtg-v12-edit").unwrap();
+        assert!(matches!(
+            repo.get_meeting("mtg-v12-edit"),
+            Err(HelpyError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn v12_verify_and_sign_in_remote_http_lifecycle() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_handle = std::thread::spawn(move || {
+            for idx in 0..5 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+
+                let (status_line, body) = match idx {
+                    0 => {
+                        assert!(req_text.starts_with("POST /api/v1/auth/login "));
+                        (
+                            "HTTP/1.1 401 Unauthorized",
+                            r#"{"ok":false,"error":"Invalid email or password"}"#,
+                        )
+                    }
+                    1 => {
+                        assert!(req_text.starts_with("POST /api/v1/auth/login "));
+                        (
+                            "HTTP/1.1 200 OK",
+                            r#"{"ok":true,"token":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.email-jwt-secret","session":{"user_id":"usr-remote-1","email":"founder@acme.io","display_name":"Valentin","organization":"Acme","plan":"pro","role":"admin","subscription_status":"unpaid","trial_days_remaining":null,"seats_licensed":3}}"#,
+                        )
+                    }
+                    2 => {
+                        assert!(req_text.starts_with("GET /api/v1/auth/me "));
+                        assert!(req_text
+                            .to_ascii_lowercase()
+                            .contains("authorization: bearer "));
+                        assert!(req_text.contains(
+                            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.email-jwt-secret"
+                        ));
+                        (
+                            "HTTP/1.1 200 OK",
+                            r#"{"ok":true,"session":{"user_id":"usr-remote-1","email":"founder@acme.io","display_name":"Valentin","organization":"Acme","plan":"pro","role":"admin","subscription_status":"active","trial_days_remaining":null,"seats_licensed":3}}"#,
+                        )
+                    }
+                    3 => {
+                        assert!(req_text.starts_with("POST /api/v1/licenses/validate "));
+                        (
+                            "HTTP/1.1 200 OK",
+                            r#"{"ok":true,"token":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.license-jwt-secret","session":{"user_id":"usr-lic-1","email":"cto@acme.io","display_name":"Acme CTO","organization":"Acme","plan":"enterprise","role":"admin","subscription_status":"active","seats_licensed":50}}"#,
+                        )
+                    }
+                    _ => {
+                        assert!(req_text.starts_with("GET /api/v1/auth/me "));
+                        (
+                            "HTTP/1.1 401 Unauthorized",
+                            r#"{"ok":false,"error":"Session expired"}"#,
+                        )
+                    }
+                };
+
+                let resp = format!(
+                    "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v12_remote_auth.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+
+        let mut settings = AppSettings::default();
+        settings.sync_api_url = Some(format!("http://{addr}"));
+        save_settings_to_repo(&repo, &settings).unwrap();
+
+        let bad_password = "wrong-secret-password";
+        let err = verify_and_sign_in_remote(
+            &repo,
+            &secrets,
+            &SignInRequest {
+                mode: "email".to_string(),
+                email: Some("founder@acme.io".to_string()),
+                password: Some(bad_password.to_string()),
+                license_key: None,
+                sso_domain: None,
+                display_name: None,
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("Invalid email or password"));
+        assert!(!err.to_string().contains(bad_password));
+        assert_eq!(get_auth_session_sync(&repo).unwrap(), None);
+        assert_eq!(secrets.get_secret(AUTH_TOKEN_SECRET_KEY).unwrap(), None);
+
+        let good_password = "correct-horse-battery-staple";
+        let session = verify_and_sign_in_remote(
+            &repo,
+            &secrets,
+            &SignInRequest {
+                mode: "email".to_string(),
+                email: Some("founder@acme.io".to_string()),
+                password: Some(good_password.to_string()),
+                license_key: None,
+                sso_domain: None,
+                display_name: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(session.subscription_status, SubscriptionStatus::Unpaid);
+        assert_eq!(session.plan, AccountPlan::Pro);
+        assert_eq!(session.auth_method, "email");
+        assert_eq!(session.session_secret_key, AUTH_TOKEN_SECRET_KEY);
+        assert_eq!(
+            secrets.get_secret(AUTH_TOKEN_SECRET_KEY).unwrap().as_deref(),
+            Some("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.email-jwt-secret")
+        );
+
+        let refreshed = refresh_auth_session_sync(&repo, &secrets)
+            .unwrap()
+            .expect("refreshed session must be present");
+        assert_eq!(refreshed.subscription_status, SubscriptionStatus::Active);
+
+        let secret_license = "HLP-ENT-9988-ACME";
+        let lic_session = verify_and_sign_in_remote(
+            &repo,
+            &secrets,
+            &SignInRequest {
+                mode: "license".to_string(),
+                email: Some("cto@acme.io".to_string()),
+                password: None,
+                license_key: Some(secret_license.to_string()),
+                sso_domain: None,
+                display_name: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(lic_session.plan, AccountPlan::Enterprise);
+        assert_eq!(lic_session.seats_licensed, 50);
+        assert_eq!(
+            secrets.get_secret(AUTH_TOKEN_SECRET_KEY).unwrap().as_deref(),
+            Some("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.license-jwt-secret")
+        );
+        assert_eq!(
+            secrets.get_secret(LICENSE_KEY_SECRET_KEY).unwrap().as_deref(),
+            Some(secret_license)
+        );
+
+        let db_bytes = std::fs::read(&db_path).unwrap();
+        let db_text = String::from_utf8_lossy(&db_bytes);
+        assert!(!db_text.contains(good_password));
+        assert!(!db_text.contains(secret_license));
+        assert!(!db_text.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"));
+
+        // 401 from /api/v1/auth/me clears session & secrets
+        let expired = refresh_auth_session_sync(&repo, &secrets).unwrap();
+        assert_eq!(expired, None);
+        assert_eq!(get_auth_session_sync(&repo).unwrap(), None);
+        assert_eq!(secrets.get_secret(AUTH_TOKEN_SECRET_KEY).unwrap(), None);
+        assert_eq!(secrets.get_secret(LICENSE_KEY_SECRET_KEY).unwrap(), None);
+
+        server_handle.join().unwrap();
     }
 }

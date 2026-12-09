@@ -7,7 +7,6 @@ import {
   History,
   LogOut,
   Mic,
-  Play,
   Search,
   Sparkles,
   Square,
@@ -25,7 +24,6 @@ interface CommandPaletteProps {
   onSelectMeeting: (meetingId: string) => void;
   onNavigateTab: (tab: ViewTab) => void;
   onToggleRecording: () => void;
-  onSimulateMeeting: () => void;
   onOpenOnboarding: () => void;
   onRunAudioTest: () => void;
   onSignOut: () => void;
@@ -39,7 +37,6 @@ export function CommandPalette({
   onSelectMeeting,
   onNavigateTab,
   onToggleRecording,
-  onSimulateMeeting,
   onOpenOnboarding,
   onRunAudioTest,
   onSignOut,
@@ -104,15 +101,6 @@ export function CommandPalette({
       icon: isRecording ? Square : Mic,
       onRun: () => {
         onToggleRecording();
-        onClose();
-      },
-    },
-    {
-      id: "simulate-meeting",
-      label: t("commandPalette.simulateMeeting"),
-      icon: Play,
-      onRun: () => {
-        onSimulateMeeting();
         onClose();
       },
     },

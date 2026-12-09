@@ -12,6 +12,9 @@ pub const AUTH_SESSION_SETTINGS_KEY: &str = "auth_session";
 /// `SecretStore` key holding the generated session token (never stored in SQLite).
 pub const AUTH_SESSION_SECRET_KEY: &str = "helpy_auth_session_token";
 
+/// `SecretStore` key holding the verified server-issued auth token (never stored in SQLite).
+pub const AUTH_TOKEN_SECRET_KEY: &str = "helpy_auth_token";
+
 /// `SecretStore` key holding an optional commercial license key (never stored in SQLite).
 pub const LICENSE_KEY_SECRET_KEY: &str = "helpy_license_key";
 
@@ -42,6 +45,8 @@ pub enum SubscriptionStatus {
     Active,
     Trialing,
     PastDue,
+    Unpaid,
+    Canceled,
 }
 
 fn default_subscription_status() -> SubscriptionStatus {
@@ -328,10 +333,7 @@ impl AuthProvider for LocalAuthProvider {
             seats_licensed,
         };
 
-        let session_json = serde_json::to_string(&session).map_err(|e| {
-            HelpyError::Validation(format!("failed to serialize auth session: {e}"))
-        })?;
-        repo.set_setting(AUTH_SESSION_SETTINGS_KEY, &session_json)?;
+        repo.save_auth_session(&session)?;
 
         Ok(session)
     }
@@ -350,10 +352,26 @@ impl AuthProvider for LocalAuthProvider {
 
     fn sign_out(&self, repo: &MeetingRepository, secrets: &dyn SecretStore) -> HelpyResult<()> {
         repo.delete_setting(AUTH_SESSION_SETTINGS_KEY)?;
+        secrets.delete_secret(AUTH_TOKEN_SECRET_KEY)?;
         secrets.delete_secret(AUTH_SESSION_SECRET_KEY)?;
         secrets.delete_secret(LICENSE_KEY_SECRET_KEY)?;
         Ok(())
     }
+}
+
+/// Validates and normalizes an email address for account authentication.
+pub fn validate_email_input(raw: Option<&str>) -> HelpyResult<String> {
+    validate_email(raw)
+}
+
+/// Derives a display name fallback from an email address.
+pub fn derive_display_name_from_email(email: &str) -> String {
+    derive_name_from_email(email)
+}
+
+/// Derives an organization name fallback from an email address.
+pub fn derive_organization_from_email(email: &str) -> String {
+    derive_org_from_email(email)
 }
 
 fn non_empty_trimmed(raw: Option<&str>) -> Option<String> {

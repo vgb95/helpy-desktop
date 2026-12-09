@@ -1,6 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpRight, CreditCard, LogOut, RefreshCw } from "lucide-react";
 import { getHelpyClient, type HelpyClient } from "./api";
 import { ActiveMeetingView } from "./components/ActiveMeetingView";
+import { CommandPalette } from "./components/CommandPalette";
 import { AuthGate } from "./components/AuthGate";
 import { GuidedTour } from "./components/GuidedTour";
 import { HelpyCompanion } from "./components/HelpyCompanion";
@@ -30,7 +32,6 @@ import type {
   PreMeetingBrief,
   RuntimeProgressEvent,
   SignInRequest,
-  SimulationScenario,
   TeamAdminOverview,
   UiLanguage,
   ViewTab,
@@ -45,11 +46,6 @@ const AdminConsoleView = lazy(() =>
 const AnalyticsPanel = lazy(() =>
   import("./components/AnalyticsPanel").then((m) => ({
     default: m.AnalyticsPanel,
-  }))
-);
-const CommandPalette = lazy(() =>
-  import("./components/CommandPalette").then((m) => ({
-    default: m.CommandPalette,
   }))
 );
 
@@ -101,6 +97,8 @@ export function App({ client: injectedClient }: AppProps) {
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [subscriptionRefreshBusy, setSubscriptionRefreshBusy] = useState(false);
+  const [subscriptionNotice, setSubscriptionNotice] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<ViewTab>("meeting");
   const [meetings, setMeetings] = useState<Meeting[]>([]);
@@ -113,9 +111,6 @@ export function App({ client: injectedClient }: AppProps) {
   });
   const [isRecording, setIsRecording] = useState(false);
   const [isDictating, setIsDictating] = useState(false);
-  const [isSimulating, setIsSimulating] = useState(false);
-  const [selectedScenario, setSelectedScenario] =
-    useState<SimulationScenario>("enterprise_sales");
   const [isBusy, setIsBusy] = useState(false);
   const [isAiGenerating, setIsAiGenerating] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -145,7 +140,6 @@ export function App({ client: injectedClient }: AppProps) {
   activeMeetingIdRef.current = activeDetail?.meeting.id ?? null;
 
   const activeDictationIdRef = useRef<string | null>(null);
-  const simulatingMeetingIdRef = useRef<string | null>(null);
 
   const trackerKeywordsRef = useRef<string[]>(parseTrackerKeywords(trackerInput));
   trackerKeywordsRef.current = parseTrackerKeywords(trackerInput);
@@ -279,31 +273,10 @@ export function App({ client: injectedClient }: AppProps) {
                 ? prev.map((m) => (m.id === meeting.id ? meeting : m))
                 : [meeting, ...prev];
             });
-            if (simulatingMeetingIdRef.current !== meeting.id) {
-              setIsRecording(meeting.status === "RECORDING");
-              if (meeting.status !== "RECORDING" && activeDictationIdRef.current === meeting.id) {
-                activeDictationIdRef.current = null;
-                setIsDictating(false);
-              }
-            }
-
-            if (
-              simulatingMeetingIdRef.current === meeting.id &&
-              (meeting.status === "READY_FOR_REVIEW" || meeting.status === "FAILED")
-            ) {
-              simulatingMeetingIdRef.current = null;
-              setIsSimulating(false);
-              void refreshSnapshot().then(() => {
-                void client.getMeetingDetail(meeting.id).then((detail) => {
-                  setActiveDetail(detail);
-                });
-                void refreshAnalytics();
-                void refreshTeamOverview();
-              });
-              if (meeting.status === "READY_FOR_REVIEW") {
-                setActiveTab("insights");
-              }
-              return;
+            setIsRecording(meeting.status === "RECORDING");
+            if (meeting.status !== "RECORDING" && activeDictationIdRef.current === meeting.id) {
+              activeDictationIdRef.current = null;
+              setIsDictating(false);
             }
 
             if (activeMeetingIdRef.current === meeting.id || !activeMeetingIdRef.current) {
@@ -487,6 +460,7 @@ export function App({ client: injectedClient }: AppProps) {
 
   const handleSignOut = async () => {
     setErrorBanner(null);
+    setSubscriptionNotice(null);
     await client.signOut();
     setAuthSession(null);
     setOnboardingOpen(false);
@@ -496,6 +470,40 @@ export function App({ client: injectedClient }: AppProps) {
     setIsDictating(false);
     setIsRecording(false);
     setActiveTab("meeting");
+  };
+
+  const handleRefreshAuthSession = async () => {
+    setSubscriptionRefreshBusy(true);
+    setSubscriptionNotice(null);
+    try {
+      const updated = await client.refreshAuthSession();
+      if (!updated) {
+        setAuthSession(null);
+        return;
+      }
+      setAuthSession(updated);
+      if (
+        updated.subscription_status === "unpaid" ||
+        updated.subscription_status === "canceled"
+      ) {
+        setSubscriptionNotice(t("auth.subscriptionStillInactive", undefined, uiLanguage));
+      } else {
+        await refreshSnapshot();
+        setAuthSession(updated);
+        const presetList = await client.getModelPresets();
+        setPresets(presetList);
+        await Promise.all([
+          refreshRuntimeStatus(),
+          refreshCalendarBrief(),
+          refreshAnalytics(),
+          refreshTeamOverview(),
+        ]);
+      }
+    } catch (err) {
+      setSubscriptionNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubscriptionRefreshBusy(false);
+    }
   };
 
   const handleStartMeeting = async (title?: string | null) => {
@@ -649,54 +657,6 @@ export function App({ client: injectedClient }: AppProps) {
     }
   };
 
-  const handleSimulateMeeting = async (
-    scenario: SimulationScenario = selectedScenario,
-    instant = false
-  ) => {
-    setErrorBanner(null);
-    setIsSimulating(true);
-    try {
-      const detail = await client.runSimulatedMeeting(scenario, instant);
-      setActiveDetail(detail);
-      setDetectedCall(null);
-
-      if (detail.meeting.status === "READY_FOR_REVIEW") {
-        simulatingMeetingIdRef.current = null;
-        setIsSimulating(false);
-        await refreshSnapshot();
-        setActiveDetail(detail);
-        setActiveTab("insights");
-        void refreshAnalytics();
-        void refreshTeamOverview();
-      } else {
-        simulatingMeetingIdRef.current = detail.meeting.id;
-        setActiveTab("meeting");
-        const list = await client.listMeetings();
-        setMeetings(list);
-      }
-    } catch (err) {
-      simulatingMeetingIdRef.current = null;
-      setIsSimulating(false);
-      setErrorBanner(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleRetryMeeting = async (meetingId: string) => {
-    setErrorBanner(null);
-    setIsBusy(true);
-    try {
-      const detail = await client.retryMeeting(meetingId);
-      setActiveDetail(detail);
-      setMeetings(await client.listMeetings());
-      void refreshAnalytics();
-      void refreshTeamOverview();
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
-    } finally {
-      setIsBusy(false);
-    }
-  };
-
   const handleUpdateManualNotes = (meetingId: string, notes: string) => {
     void client
       .updateManualNotes(meetingId, notes)
@@ -713,6 +673,45 @@ export function App({ client: injectedClient }: AppProps) {
       .catch((err) => {
         setErrorBanner(err instanceof Error ? err.message : String(err));
       });
+  };
+
+  const handleSaveNoteSession = async (
+    meetingId: string,
+    title: string,
+    notes: string
+  ) => {
+    setErrorBanner(null);
+    try {
+      await client.updateMeetingTitle(meetingId, title);
+      const updated = await client.updateManualNotes(meetingId, notes);
+      setActiveDetail((prev) =>
+        prev && prev.meeting.id === updated.id
+          ? { ...prev, meeting: updated }
+          : prev
+      );
+      const list = await client.listMeetings();
+      setMeetings(list);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDeleteMeeting = async (meetingId: string) => {
+    setErrorBanner(null);
+    try {
+      await client.deleteMeeting(meetingId);
+      const list = await client.listMeetings();
+      setMeetings(list);
+      if (activeDetail?.meeting.id === meetingId) {
+        setActiveDetail(null);
+        setMemoryRecall(null);
+        setActiveTab("meeting");
+      }
+      void refreshAnalytics();
+      void refreshTeamOverview();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleUpdateInsights = async (
@@ -775,10 +774,32 @@ export function App({ client: injectedClient }: AppProps) {
     return saved;
   };
 
-  const handleSelectMeeting = async (meetingId: string) => {
+  const handleRetryMeeting = async (meetingId: string) => {
+    setErrorBanner(null);
+    setIsBusy(true);
+    try {
+      const detail = await client.retryMeeting(meetingId);
+      setActiveDetail(detail);
+      setMeetings(await client.listMeetings());
+      void refreshAnalytics();
+      void refreshTeamOverview();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleSelectMeeting = async (meetingId: string, preferredTab?: ViewTab) => {
     const detail = await client.getMeetingDetail(meetingId);
     setActiveDetail(detail);
-    setActiveTab("insights");
+    if (preferredTab) {
+      setActiveTab(preferredTab);
+      return;
+    }
+    const openOnNotes =
+      !detail.meeting.insights_json || detail.meeting.id.startsWith("note-");
+    setActiveTab(openOnNotes ? "meeting" : "insights");
   };
 
   const handleSaveSettings = async (next: AppSettings) => {
@@ -811,9 +832,6 @@ export function App({ client: injectedClient }: AppProps) {
       setCompanionOpen(false);
       setActiveTab("meeting");
       void handleStartMeeting(null);
-    } else if (actionType === "run_demo") {
-      setCompanionOpen(false);
-      void handleSimulateMeeting(selectedScenario, false);
     } else if (actionType === "open_insights") {
       setCompanionOpen(false);
       setActiveTab("insights");
@@ -855,11 +873,18 @@ export function App({ client: injectedClient }: AppProps) {
     }
     try {
       const parsed = JSON.parse(activeDetail.meeting.insights_json) as MeetingInsights;
-      return parsed.action_items.filter((_, idx) => !activeDetail.action_checks[idx]).length;
+      return (parsed.action_items ?? []).filter(
+        (_, idx) => !activeDetail.action_checks?.[idx]
+      ).length;
     } catch {
       return 0;
     }
   }, [activeDetail?.meeting.insights_json, activeDetail?.action_checks]);
+
+  const isSubscriptionBlocked =
+    Boolean(authSession) &&
+    (authSession?.subscription_status === "unpaid" ||
+      authSession?.subscription_status === "canceled");
 
   const currentStatus: MeetingStatus = activeDetail?.meeting.status ?? "IDLE";
   const viewFallback = (
@@ -889,6 +914,79 @@ export function App({ client: injectedClient }: AppProps) {
             onSignIn={handleSignIn}
           />
         </div>
+      ) : isSubscriptionBlocked ? (
+        <div
+          className={`${isDarkTheme ? "dark" : ""} helpy-workspace-glow flex min-h-screen items-center justify-center bg-[#FAF9F6] px-4 pt-10 pb-8 text-[#181613] dark:bg-zinc-950 dark:text-zinc-100`}
+        >
+          <div
+            data-tauri-drag-region
+            className="fixed inset-x-0 top-0 h-10"
+            aria-hidden="true"
+          />
+          <section
+            data-testid="subscription-gate"
+            className="helpy-animate-fade-up w-full max-w-[420px] rounded-3xl border border-[#E8E6E1] bg-white p-8 text-center shadow-sm dark:border-zinc-800 dark:bg-zinc-900"
+          >
+            <div className="flex justify-center">
+              <HelpyMascot mood="waving" size="lg" showGlow />
+            </div>
+            <h1 className="mt-4 text-lg font-bold tracking-tight text-[#181613] dark:text-zinc-100">
+              {t("auth.subscriptionRequiredTitle", undefined, uiLanguage)}
+            </h1>
+            <p className="mt-2 text-xs leading-relaxed text-[#6f6c66] dark:text-zinc-400">
+              {t("auth.subscriptionRequiredBody", undefined, uiLanguage)}
+            </p>
+
+            {subscriptionNotice && (
+              <p
+                role="alert"
+                className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200"
+              >
+                {subscriptionNotice}
+              </p>
+            )}
+
+            <div className="mt-6 space-y-2.5">
+              <a
+                href="http://127.0.0.1:8787/app/billing"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#0A66FF] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-600"
+              >
+                <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("auth.completeCheckout", undefined, uiLanguage)}</span>
+                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </a>
+
+              <button
+                type="button"
+                data-testid="refresh-subscription-button"
+                disabled={subscriptionRefreshBusy}
+                onClick={() => void handleRefreshAuthSession()}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[#E8E6E1] bg-[#FAF9F6] px-4 py-2.5 text-xs font-semibold text-[#181613] transition hover:bg-[#EFECE6] disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${subscriptionRefreshBusy ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {subscriptionRefreshBusy
+                    ? t("auth.refreshingStatus", undefined, uiLanguage)
+                    : t("auth.refreshStatus", undefined, uiLanguage)}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium text-[#6f6c66] transition hover:bg-[#F2F0EB] hover:text-[#181613] dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+              >
+                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t("auth.signOut", undefined, uiLanguage)}</span>
+              </button>
+            </div>
+          </section>
+        </div>
       ) : (
         <div
           className={`${isDarkTheme ? "dark" : ""} helpy-workspace-glow min-h-screen bg-[#FAF9F6] text-[#181613] dark:bg-zinc-950 dark:text-zinc-100`}
@@ -905,10 +1003,11 @@ export function App({ client: injectedClient }: AppProps) {
                 }
               }}
               authSession={authSession}
+              meetings={meetings}
+              activeMeetingId={activeDetail?.meeting.id ?? null}
               status={currentStatus}
               isRecording={isRecording}
               isDictating={isDictating}
-              isSimulating={isSimulating}
               isBusy={isBusy}
               executionMode={settings.execution_mode}
               openActionItemsCount={openActionItemsCount}
@@ -917,23 +1016,21 @@ export function App({ client: injectedClient }: AppProps) {
               onStopMeeting={() => void handleStopMeeting()}
               onStopDictation={() => void handleStopDictation()}
               onCreateSoloNote={(title) => void handleCreateSoloNote(title)}
-              onSimulateMeeting={() => void handleSimulateMeeting(selectedScenario, false)}
+              onSelectMeeting={(id) => void handleSelectMeeting(id)}
+              onDeleteMeeting={(id) => void handleDeleteMeeting(id)}
               onOpenOnboarding={() => setOnboardingOpen(true)}
               onOpenCompanion={() => setCompanionOpen(true)}
               onSignOut={() => void handleSignOut()}
             />
 
-            <div className="flex min-w-0 flex-1 flex-col">
+            <div className="flex min-w-0 flex-1 flex-col bg-[#FAF9F6] dark:bg-zinc-950">
               <MenuHeader
                 activeTab={activeTab}
                 status={currentStatus}
                 isRecording={isRecording}
-                isSimulating={isSimulating}
-                isBusy={isBusy}
                 theme={settings.theme}
                 detectedCall={detectedCall}
                 onStartMeeting={(title) => void handleStartMeeting(title)}
-                onSimulateMeeting={() => void handleSimulateMeeting(selectedScenario, false)}
                 onOpenCommandPalette={() => setCommandPaletteOpen(true)}
                 onToggleTheme={handleToggleTheme}
                 onDismissDetectedCall={(appName) => void handleDismissDetectedCall(appName)}
@@ -968,22 +1065,20 @@ export function App({ client: injectedClient }: AppProps) {
                     initialAudioLevels={initialAudioLevels}
                     isRecording={isRecording}
                     isDictating={isDictating}
-                    isSimulating={isSimulating}
                     isAiGenerating={isAiGenerating}
-                    selectedScenario={selectedScenario}
                     settings={settings}
                     runtimeStatus={runtimeStatus}
                     upcomingEvent={upcomingEvent}
                     preMeetingBrief={preMeetingBrief}
                     memoryRecall={memoryRecall}
-                    onChangeScenario={setSelectedScenario}
                     onUpdateManualNotes={handleUpdateManualNotes}
+                    onSaveNoteSession={handleSaveNoteSession}
                     onStartMeeting={(title) => void handleStartMeeting(title)}
                     onCreateSoloNote={(title) => void handleCreateSoloNote(title)}
                     onStartDictation={(id) => void handleStartDictation(id)}
                     onStopDictation={(id) => void handleStopDictation(id)}
                     onGenerateNoteInsights={(id) => void handleGenerateNoteInsights(id)}
-                    onSimulateMeeting={(scenario) => void handleSimulateMeeting(scenario, false)}
+                    onOpenInsights={() => setActiveTab("insights")}
                   />
                 )}
 
@@ -1003,6 +1098,9 @@ export function App({ client: injectedClient }: AppProps) {
                     }
                     onExecuteActionCard={handleExecuteActionCard}
                     onSetMeetingProject={handleSetMeetingProject}
+                    onBackToNotes={() => setActiveTab("meeting")}
+                    onGenerateNoteInsights={(id) => void handleGenerateNoteInsights(id)}
+                    isAiGenerating={isAiGenerating}
                   />
                 )}
 
@@ -1034,7 +1132,6 @@ export function App({ client: injectedClient }: AppProps) {
                       onRefreshOverview={() =>
                         void refreshTeamOverview(parseTrackerKeywords(adminTrackerInput))
                       }
-                      onSwitchToAdmin={() => handleSignIn({ mode: "demo_admin" })}
                       onSyncTelemetry={() =>
                         client.syncTelemetryToWebapp(
                           parseTrackerKeywords(adminTrackerInput)
@@ -1061,7 +1158,7 @@ export function App({ client: injectedClient }: AppProps) {
                     onExportTelemetry={() =>
                       client.exportTelemetrySummary(parseTrackerKeywords(trackerInput))
                     }
-                    onSelectMeeting={(id) => void handleSelectMeeting(id)}
+                    onSelectMeeting={(id) => void handleSelectMeeting(id, "insights")}
                     onSearchMeetings={(q) => client.searchMeetings(q)}
                     onSaveSettings={handleSaveSettings}
                     onSaveSecret={(k, v) => client.saveSecret(k, v)}
@@ -1108,7 +1205,6 @@ export function App({ client: injectedClient }: AppProps) {
             onSaveSecret={(k, v) => client.saveSecret(k, v)}
             onProvisionLocalRuntime={handleProvisionLocalRuntime}
             onTestAudio={() => client.testAudioCapture()}
-            onRunDemoCall={() => handleSimulateMeeting(selectedScenario, true)}
           />
 
           <GuidedTour
@@ -1123,7 +1219,6 @@ export function App({ client: injectedClient }: AppProps) {
             }}
             onHighlightTarget={setTourTarget}
             onComplete={handleCompleteTour}
-            onRunDemo={() => handleSimulateMeeting(selectedScenario, false)}
           />
 
           <HelpyCompanion
@@ -1140,34 +1235,31 @@ export function App({ client: injectedClient }: AppProps) {
             onTriggerAction={handleCompanionAction}
           />
 
-          <Suspense fallback={null}>
-            <CommandPalette
-              isOpen={commandPaletteOpen}
-              isRecording={isRecording}
-              onClose={() => setCommandPaletteOpen(false)}
-              onSearchMeetings={(q) => client.searchMeetings(q)}
-              onSelectMeeting={(id) => void handleSelectMeeting(id)}
-              onNavigateTab={(tab) => {
-                setActiveTab(tab);
-                if (tab === "admin") {
-                  void refreshTeamOverview();
-                } else if (tab === "analytics") {
-                  void refreshAnalytics();
-                }
-              }}
-              onToggleRecording={() => {
-                if (isRecording) {
-                  void handleStopMeeting();
-                } else {
-                  void handleStartMeeting(null);
-                }
-              }}
-              onSimulateMeeting={() => void handleSimulateMeeting(selectedScenario, false)}
-              onOpenOnboarding={() => setOnboardingOpen(true)}
-              onRunAudioTest={() => void client.testAudioCapture()}
-              onSignOut={() => void handleSignOut()}
-            />
-          </Suspense>
+          <CommandPalette
+            isOpen={commandPaletteOpen}
+            isRecording={isRecording}
+            onClose={() => setCommandPaletteOpen(false)}
+            onSearchMeetings={(q) => client.searchMeetings(q)}
+            onSelectMeeting={(id) => void handleSelectMeeting(id, "insights")}
+            onNavigateTab={(tab) => {
+              setActiveTab(tab);
+              if (tab === "admin") {
+                void refreshTeamOverview();
+              } else if (tab === "analytics") {
+                void refreshAnalytics();
+              }
+            }}
+            onToggleRecording={() => {
+              if (isRecording) {
+                void handleStopMeeting();
+              } else {
+                void handleStartMeeting(null);
+              }
+            }}
+            onOpenOnboarding={() => setOnboardingOpen(true)}
+            onRunAudioTest={() => void client.testAudioCapture()}
+            onSignOut={() => void handleSignOut()}
+          />
         </div>
       )}
     </I18nProvider>
