@@ -215,7 +215,9 @@ export function HelpyCompanion({
                           {t("companion.citedPrefix")}: {mtgId}
                         </button>
                       ))}
-                      {msg.reply.suggested_actions.map((action) => (
+                      {(msg.reply.suggested_actions ?? [])
+                        .filter((action) => action.action_type !== "run_demo")
+                        .map((action) => (
                         <button
                           key={action.id}
                           type="button"

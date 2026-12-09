@@ -115,7 +115,7 @@ export type LlmBackendOption = "ollama" | "llama_server" | "remote" | "openroute
 export type ExecutionMode = "local" | "cloud" | "hybrid";
 export type ThemeOption = "dark" | "light" | "system";
 export type UiLanguage = "en" | "es";
-export type SubscriptionStatus = "active" | "trialing" | "past_due";
+export type SubscriptionStatus = "active" | "trialing" | "past_due" | "unpaid" | "canceled";
 
 export interface HardwareProfile {
   os: string;
@@ -273,16 +273,21 @@ export interface ProjectTelemetryRollup {
 export interface MemoryMatch {
   meeting_id: string;
   title: string;
+  project_name?: string;
   started_at: number;
   similarity_score: number;
+  relevance_score?: number;
   matched_terms: string[];
+  matched_concepts?: string[];
   excerpt: string;
   key_decisions: string[];
+  past_decisions?: string[];
   open_action_items: string[];
 }
 
 export interface MemoryRecallResponse {
   query_used: string;
+  total_scanned?: number;
   matches: MemoryMatch[];
   open_commitments: string[];
 }

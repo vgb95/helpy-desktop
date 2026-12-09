@@ -676,6 +676,14 @@ impl MeetingRepository {
         Ok(())
     }
 
+    /// Persists non-sensitive `AuthSession` metadata JSON under `app_settings`.
+    pub fn save_auth_session(&self, session: &crate::auth::AuthSession) -> HelpyResult<()> {
+        let session_json = serde_json::to_string(session).map_err(|e| {
+            HelpyError::Validation(format!("failed to serialize auth session: {e}"))
+        })?;
+        self.set_setting(crate::auth::AUTH_SESSION_SETTINGS_KEY, &session_json)
+    }
+
     /// Updates `started_at` and `ended_at` timestamps for an existing meeting.
     pub fn update_meeting_timestamps(
         &self,

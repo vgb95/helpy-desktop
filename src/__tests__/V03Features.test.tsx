@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { createInMemoryHelpyClient } from "../api";
 
-describe("Helpy v0.3 Commercial UX, AuthGate, Simulator & Team Admin Console", () => {
-  it("shows AuthGate when unauthenticated, launches Onboarding Studio after sign-in even with existing meetings, and enters Sidebar workspace", async () => {
+describe("Helpy Commercial UX, AuthGate, Sidebar History & Team Admin Console", () => {
+  it("shows AuthGate when unauthenticated, launches Onboarding Studio after sign-in, and enters Sidebar workspace", async () => {
     const client = createInMemoryHelpyClient({
       initialAuthSession: null,
       onboardingCompleted: false,
@@ -22,27 +22,34 @@ describe("Helpy v0.3 Commercial UX, AuthGate, Simulator & Team Admin Console", (
       ).toBeInTheDocument();
     });
 
-    // 2. 1-click sign-in as Team Admin
-    fireEvent.click(screen.getByRole("button", { name: /Try as Team Admin/i }));
+    // 2. Sign in with admin username + password
+    fireEvent.change(screen.getByLabelText(/Email or Username/i), {
+      target: { value: "admin" },
+    });
+    fireEvent.change(screen.getByLabelText(/Password/i), {
+      target: { value: "secret-pass" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Sign In$/i }));
 
     await waitFor(() => {
-      expect(signInSpy).toHaveBeenCalledWith({ mode: "demo_admin" });
+      expect(signInSpy).toHaveBeenCalledWith({
+        mode: "email",
+        email: "admin",
+        password: "secret-pass",
+      });
       expect(
         screen.getByRole("dialog", { name: /Helpy Setup Wizard/i })
       ).toBeInTheDocument();
     });
 
-    // 3. Complete Interactive Demo Sandbox path from Step 1 -> Step 2
+    // 3. Complete Bundled Local path from Step 1 -> Step 2
     fireEvent.click(
       screen.getByRole("button", {
-        name: /Interactive Demo Sandbox \(No Keys Needed\)/i,
+        name: /Bundled Private Local Engine \(EU \/ ZDR\)/i,
       })
     );
     fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
-
-    fireEvent.click(
-      screen.getByRole("button", { name: /Complete & Run 2-Min Demo Call/i })
-    );
+    fireEvent.click(screen.getByRole("button", { name: /Complete Setup/i }));
 
     await waitFor(() => {
       expect(saveSettingsSpy).toHaveBeenCalledWith(
@@ -55,55 +62,79 @@ describe("Helpy v0.3 Commercial UX, AuthGate, Simulator & Team Admin Console", (
       ).not.toBeInTheDocument();
     });
 
-    // 4. Main workspace with Sidebar & authenticated Enterprise Admin badge is visible
+    // 4. Main workspace with Sidebar & authenticated Admin badge is visible
     expect(
       screen.getByRole("complementary", { name: /Workspace navigation/i })
     ).toBeInTheDocument();
-    expect(screen.getByText("Morgan Vance")).toBeInTheDocument();
-    expect(screen.getByText("Acme Corp")).toBeInTheDocument();
+    expect(screen.getByText("Admin")).toBeInTheDocument();
+    expect(screen.getByText("Helpy Workspace")).toBeInTheDocument();
   });
 
-  it("runs 2-Minute Zero-Key Simulator from Sidebar and auto-seeds Local Demo Markdown Vault", async () => {
+  it("supports explicit Save (title + notes), Sidebar History filtering, selection, and delete", async () => {
     const client = createInMemoryHelpyClient({
       onboardingCompleted: true,
-      seedDemoData: false,
+      seedDemoData: true,
     });
-    const simSpy = vi.spyOn(client, "runSimulatedMeeting");
+    const createNoteSpy = vi.spyOn(client, "createSoloNote");
+    const updateTitleSpy = vi.spyOn(client, "updateMeetingTitle");
+    const updateNotesSpy = vi.spyOn(client, "updateManualNotes");
+    const deleteSpy = vi.spyOn(client, "deleteMeeting");
 
     render(<App client={client} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("status-pill")).toHaveTextContent("IDLE");
+      expect(screen.getByTestId("sidebar-history-list")).toBeInTheDocument();
     });
 
-    // Click Simulate 2-Min Call in Sidebar
-    fireEvent.click(screen.getByRole("button", { name: /Simulate 2-Min Call/i }));
+    // Create a new Solo Note and wait for it to become active
+    fireEvent.click(screen.getByTestId("sidebar-new-note"));
 
-    await waitFor(
-      () => {
-        expect(simSpy).toHaveBeenCalledWith("enterprise_sales", false);
-        expect(screen.getByTestId("status-pill")).toHaveTextContent(
-          "READY_FOR_REVIEW"
-        );
-        expect(
-          screen.getByText("Acme Corp Enterprise Pilot & Security Review")
-        ).toBeInTheDocument();
-      },
-      { timeout: 2500 }
-    );
+    const titleInput = await waitFor(() => {
+      expect(createNoteSpy).toHaveBeenCalledTimes(1);
+      const el = screen.getByTestId("note-title-input") as HTMLInputElement;
+      expect(el.value).toBe("Solo Note");
+      return el;
+    });
+    fireEvent.change(titleInput, { target: { value: "Q1 Product Planning Note" } });
 
-    // Duration >= 2m, validated insights, and auto-seeded Local Demo Markdown Vault
-    expect(screen.getByText(/2m 4s/i)).toBeInTheDocument();
-    expect(screen.getByText(/Executive Summary/i)).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /Dispatch to Local Demo Markdown Vault/i })
-    ).toBeInTheDocument();
+    const notesEditor = screen.getByLabelText("Manual Notes");
+    fireEvent.change(notesEditor, {
+      target: { value: "Action: Finalize Wave 2 Notion polish" },
+    });
 
-    // Verify dual-speaker transcript segments (Me & Others) on Meeting tab
-    fireEvent.click(screen.getByRole("button", { name: "Meeting" }));
+    // Explicit Save button persists title & notes and shows Saved status
+    fireEvent.click(screen.getByTestId("save-note-button"));
+
     await waitFor(() => {
-      expect(screen.getAllByText("Me").length).toBeGreaterThanOrEqual(4);
-      expect(screen.getAllByText("Others").length).toBeGreaterThanOrEqual(4);
+      expect(updateTitleSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/^note-/),
+        "Q1 Product Planning Note"
+      );
+      expect(updateNotesSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/^note-/),
+        "Action: Finalize Wave 2 Notion polish"
+      );
+      expect(screen.getByTestId("save-status-label")).toHaveTextContent("Saved");
+    });
+
+    // Select seeded meeting from Sidebar History
+    const historyItem = screen.getByTestId("history-item-mtg-demo-1");
+    fireEvent.click(historyItem);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Q4 Local Privacy Architecture Sync" })
+      ).toBeInTheDocument();
+    });
+
+    // Delete the meeting from Sidebar History
+    fireEvent.click(screen.getByTestId("delete-meeting-mtg-demo-1"));
+
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith("mtg-demo-1");
+      expect(
+        screen.queryByTestId("history-item-mtg-demo-1")
+      ).not.toBeInTheDocument();
     });
   });
 
@@ -141,14 +172,6 @@ describe("Helpy v0.3 Commercial UX, AuthGate, Simulator & Team Admin Console", (
         screen.getByText("Per-Rep Conversation Dynamics & Execution Leaderboard")
       ).toBeInTheDocument();
       expect(screen.getByText("You (Live Local)")).toBeInTheDocument();
-    });
-
-    // Switch to Team Admin persona from Pro preview banner
-    fireEvent.click(screen.getByRole("button", { name: /Switch to Team Admin/i }));
-    await waitFor(() => {
-      expect(
-        screen.getByRole("heading", { name: /Acme Corp · Team Admin Console/i })
-      ).toBeInTheDocument();
     });
 
     // Sign Out returns cleanly to AuthGate

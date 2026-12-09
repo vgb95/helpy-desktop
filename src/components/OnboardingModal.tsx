@@ -1,11 +1,9 @@
 import { useEffect, useState } from "react";
 import {
-  CheckCircle2,
   Cloud,
   Cpu,
   KeyRound,
   Mic,
-  Play,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -31,10 +29,9 @@ interface OnboardingModalProps {
   onSaveSecret: (key: string, value: string) => Promise<void>;
   onProvisionLocalRuntime: (packId?: string | null) => Promise<LocalRuntimeStatus>;
   onTestAudio?: () => Promise<AudioDiagnosticReport>;
-  onRunDemoCall?: () => Promise<void>;
 }
 
-type SetupChoice = "bundled" | "sandbox" | "cloud" | "local";
+type SetupChoice = "bundled" | "cloud" | "local";
 
 export function OnboardingModal({
   isOpen,
@@ -47,7 +44,6 @@ export function OnboardingModal({
   onSaveSecret,
   onProvisionLocalRuntime,
   onTestAudio,
-  onRunDemoCall,
 }: OnboardingModalProps) {
   const { language, setLanguage, t } = useI18n();
   const [step, setStep] = useState<1 | 2>(1);
@@ -196,7 +192,7 @@ export function OnboardingModal({
     }
   };
 
-  const handleComplete = async (triggerDemo = false) => {
+  const handleComplete = async () => {
     setErrorMsg(null);
     setIsSaving(true);
     try {
@@ -204,9 +200,6 @@ export function OnboardingModal({
       setOpenRouterKey("");
       setGroqKey("");
       onClose();
-      if ((selectedChoice === "sandbox" || triggerDemo) && onRunDemoCall) {
-        await onRunDemoCall();
-      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -217,11 +210,9 @@ export function OnboardingModal({
   const step2Heading =
     selectedChoice === "bundled"
       ? t("onboarding.step2Bundled")
-      : selectedChoice === "sandbox"
-        ? t("onboarding.step2Sandbox")
-        : selectedChoice === "cloud"
-          ? t("onboarding.step2Cloud")
-          : t("onboarding.step2Local");
+      : selectedChoice === "cloud"
+        ? t("onboarding.step2Cloud")
+        : t("onboarding.step2Local");
 
   return (
     <div
@@ -342,33 +333,6 @@ export function OnboardingModal({
                 </p>
                 <p className="mt-1 font-mono text-[11px] text-teal-700 dark:text-teal-300">
                   {t("onboarding.bundledMeta", { pack: packName })}
-                </p>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSelectedChoice("sandbox")}
-              className={`flex w-full items-start gap-4 rounded-2xl border p-4 text-left transition ${
-                selectedChoice === "sandbox"
-                  ? "border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500"
-                  : "border-stone-200 bg-stone-50 hover:border-stone-300 dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700"
-              }`}
-            >
-              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-500">
-                <Play className="h-4.5 w-4.5" aria-hidden="true" />
-              </div>
-              <div className="flex-1">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm font-semibold">
-                    {t("onboarding.sandboxTitle")}
-                  </span>
-                  <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-300">
-                    {t("onboarding.sandboxBadge")}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs leading-relaxed text-stone-600 dark:text-zinc-400">
-                  {t("onboarding.sandboxDesc")}
                 </p>
               </div>
             </button>
@@ -621,24 +585,6 @@ export function OnboardingModal({
                   </p>
                 )}
               </div>
-            ) : selectedChoice === "sandbox" ? (
-              <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-5">
-                <div className="flex items-start gap-3">
-                  <CheckCircle2
-                    className="mt-0.5 h-5 w-5 shrink-0 text-emerald-500"
-                    aria-hidden="true"
-                  />
-                  <div className="space-y-2 text-xs leading-relaxed text-stone-700 dark:text-zinc-300">
-                    <p className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
-                      {t("onboarding.sandboxReadyTitle")}
-                    </p>
-                    <p>{t("onboarding.sandboxReadyBody1")}</p>
-                    <p className="text-stone-500 dark:text-zinc-400">
-                      {t("onboarding.sandboxReadyBody2")}
-                    </p>
-                  </div>
-                </div>
-              </div>
             ) : selectedChoice === "cloud" ? (
               <div className="space-y-3.5">
                 <div>
@@ -759,41 +705,16 @@ export function OnboardingModal({
               </button>
 
               <div className="flex flex-wrap items-center gap-2">
-                {selectedChoice !== "sandbox" && onRunDemoCall && (
-                  <button
-                    type="button"
-                    disabled={isSaving}
-                    onClick={() => void handleComplete(true)}
-                    className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
-                  >
-                    {t("onboarding.runDemoFirst")}
-                  </button>
-                )}
-
-                {selectedChoice === "sandbox" ? (
-                  <button
-                    type="button"
-                    disabled={isSaving}
-                    onClick={() => void handleComplete(true)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:opacity-50"
-                  >
-                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                    {isSaving
-                      ? t("onboarding.launching")
-                      : t("onboarding.completeAndRunDemo")}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={isSaving}
-                    onClick={() => void handleComplete(false)}
-                    className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50"
-                  >
-                    {isSaving
-                      ? t("onboarding.saving")
-                      : t("onboarding.completeSetup")}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => void handleComplete()}
+                  className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {isSaving
+                    ? t("onboarding.saving")
+                    : t("onboarding.completeSetup")}
+                </button>
               </div>
             </div>
           </div>

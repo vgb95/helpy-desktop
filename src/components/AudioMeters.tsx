@@ -8,7 +8,7 @@ interface AudioMetersProps {
   client: HelpyClient;
   initialLevels: AudioLevels;
   isRecording: boolean;
-  isSimulating: boolean;
+  isSimulating?: boolean;
 }
 
 const EQ_BAR_DELAYS = ["0ms", "120ms", "240ms", "360ms", "180ms", "90ms", "270ms"];
@@ -21,7 +21,7 @@ export function AudioMeters({
   client,
   initialLevels,
   isRecording,
-  isSimulating,
+  isSimulating = false,
 }: AudioMetersProps) {
   const { t } = useI18n();
   const [levels, setLevels] = useState<AudioLevels>(initialLevels);

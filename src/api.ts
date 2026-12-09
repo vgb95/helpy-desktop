@@ -48,6 +48,7 @@ export interface HelpyClient {
   getAppSnapshot(): Promise<AppSnapshot>;
   getAuthSession(): Promise<AuthSession | null>;
   signIn(request: SignInRequest): Promise<AuthSession>;
+  refreshAuthSession(): Promise<AuthSession | null>;
   signOut(): Promise<void>;
   runSimulatedMeeting(
     scenario?: SimulationScenario,
@@ -58,6 +59,8 @@ export interface HelpyClient {
   stopMeeting(meetingId?: string | null): Promise<MeetingDetail>;
   retryMeeting(meetingId: string): Promise<MeetingDetail>;
   updateManualNotes(meetingId: string, manualNotes: string): Promise<Meeting>;
+  updateMeetingTitle(meetingId: string, title: string): Promise<Meeting>;
+  deleteMeeting(meetingId: string): Promise<void>;
   updateInsights(
     meetingId: string,
     insights: MeetingInsights,
@@ -139,6 +142,10 @@ class TauriHelpyClient implements HelpyClient {
     return invoke<AuthSession>("sign_in", { request });
   }
 
+  refreshAuthSession(): Promise<AuthSession | null> {
+    return invoke<AuthSession | null>("refresh_auth_session");
+  }
+
   signOut(): Promise<void> {
     return invoke<void>("sign_out");
   }
@@ -178,6 +185,14 @@ class TauriHelpyClient implements HelpyClient {
 
   updateManualNotes(meetingId: string, manualNotes: string): Promise<Meeting> {
     return invoke<Meeting>("update_manual_notes", { meetingId, manualNotes });
+  }
+
+  updateMeetingTitle(meetingId: string, title: string): Promise<Meeting> {
+    return invoke<Meeting>("update_meeting_title", { meetingId, title });
+  }
+
+  deleteMeeting(meetingId: string): Promise<void> {
+    return invoke<void>("delete_meeting", { meetingId });
   }
 
   updateInsights(
@@ -1484,22 +1499,37 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         trialDaysRemaining = null;
         seatsLicensed = 1;
       } else if (mode === "email") {
-        const cleanEmail = request.email?.trim().toLowerCase() ?? "";
-        if (!cleanEmail || !cleanEmail.includes("@") || /\s/.test(cleanEmail)) {
-          throw new Error("Please enter a valid email address.");
+        const cleanInput = request.email?.trim().toLowerCase() ?? "";
+        if (!cleanInput || /\s/.test(cleanInput)) {
+          throw new Error("Please enter a valid email address or username.");
+        }
+        if (cleanInput !== "admin" && !cleanInput.includes("@")) {
+          throw new Error("Please enter a valid email address or username.");
         }
         if (!request.password?.trim()) {
           throw new Error("Password cannot be empty.");
         }
-        userId = `usr-${Date.now()}`;
-        email = cleanEmail;
-        displayName = displayOverride ?? deriveNameFromEmail(cleanEmail);
-        organization = deriveOrgFromEmail(cleanEmail);
-        plan = "pro";
-        role = "member";
-        subscriptionStatus = "trialing";
-        trialDaysRemaining = 14;
-        seatsLicensed = 1;
+        if (cleanInput === "admin") {
+          userId = "usr-admin";
+          email = "admin@helpy.local";
+          displayName = displayOverride ?? "Admin";
+          organization = "Helpy Workspace";
+          plan = "enterprise";
+          role = "admin";
+          subscriptionStatus = "active";
+          trialDaysRemaining = null;
+          seatsLicensed = 25;
+        } else {
+          userId = `usr-${Date.now()}`;
+          email = cleanInput;
+          displayName = displayOverride ?? deriveNameFromEmail(cleanInput);
+          organization = deriveOrgFromEmail(cleanInput);
+          plan = "pro";
+          role = "member";
+          subscriptionStatus = "trialing";
+          trialDaysRemaining = 14;
+          seatsLicensed = 1;
+        }
       } else if (mode === "sso") {
         const cleanDomain = request.sso_domain?.trim().toLowerCase() ?? "";
         if (!cleanDomain || !cleanDomain.includes(".") || /\s/.test(cleanDomain)) {
@@ -1563,8 +1593,13 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       return { ...authSession };
     },
 
+    async refreshAuthSession(): Promise<AuthSession | null> {
+      return authSession ? { ...authSession } : null;
+    },
+
     async signOut(): Promise<void> {
       authSession = null;
+      secrets.delete("helpy_auth_token");
       secrets.delete("helpy_auth_session_token");
       secrets.delete("helpy_license_key");
     },
@@ -1896,6 +1931,32 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       }
       meeting.manual_notes = manualNotes;
       return { ...meeting };
+    },
+
+    async updateMeetingTitle(meetingId: string, title: string): Promise<Meeting> {
+      const meeting = meetings.find((m) => m.id === meetingId);
+      if (!meeting) {
+        throw new Error(`Meeting ${meetingId} not found`);
+      }
+      const trimmed = title.trim();
+      meeting.title = trimmed.length > 0 ? trimmed : null;
+      stateListeners.forEach((cb) => cb({ ...meeting }));
+      return { ...meeting };
+    },
+
+    async deleteMeeting(meetingId: string): Promise<void> {
+      if (activeRecordingId === meetingId) {
+        throw new Error("Cannot delete a meeting while it is actively recording.");
+      }
+      const idx = meetings.findIndex((m) => m.id === meetingId);
+      if (idx < 0) {
+        throw new Error(`Meeting ${meetingId} not found`);
+      }
+      meetings.splice(idx, 1);
+      segmentsByMeeting.delete(meetingId);
+      dispatchLogsByMeeting.delete(meetingId);
+      actionChecksByMeeting.delete(meetingId);
+      meetingProjects.delete(meetingId);
     },
 
     async updateInsights(
@@ -2537,13 +2598,18 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         if (candidate.id === meetingId) {
           continue;
         }
-        const parsed: MeetingInsights | null = candidate.insights_json
-          ? (JSON.parse(candidate.insights_json) as MeetingInsights)
-          : null;
+        let parsed: MeetingInsights | null = null;
+        if (candidate.insights_json) {
+          try {
+            parsed = JSON.parse(candidate.insights_json) as MeetingInsights;
+          } catch {
+            parsed = null;
+          }
+        }
         const checks = actionChecksByMeeting.get(candidate.id) ?? [];
         const openItems: string[] = [];
         if (parsed) {
-          parsed.action_items.forEach((item, idx) => {
+          (parsed.action_items ?? []).forEach((item, idx) => {
             if (!checks[idx]) {
               openItems.push(item.task);
               openCommitments.push(`[${candidate.title ?? parsed.title}] ${item.task}`);
@@ -2565,17 +2631,25 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
             ? Math.min(1, matched.length / Math.max(1, Math.min(queryTokens.length, 6)) + 0.15)
             : 0.45;
         if (queryTokens.length > 0 && matched.length > 0) {
+          const matchTitle = candidate.title?.trim() || parsed?.title || "Untitled Meeting";
+          const roundedScore = Number(similarity.toFixed(2));
+          const matchedTerms = matched.slice(0, 6);
+          const decisions = (parsed?.key_decisions ?? []).slice(0, 4);
           matches.push({
             meeting_id: candidate.id,
-            title: candidate.title?.trim() || parsed?.title || "Untitled Meeting",
+            title: matchTitle,
+            project_name: meetingProjects.get(candidate.id) ?? "General",
             started_at: candidate.started_at,
-            similarity_score: Number(similarity.toFixed(2)),
-            matched_terms: matched.slice(0, 6),
+            similarity_score: roundedScore,
+            relevance_score: roundedScore,
+            matched_terms: matchedTerms,
+            matched_concepts: matchedTerms,
             excerpt:
               parsed?.executive_summary ||
               candidate.manual_notes.trim().slice(0, 140) ||
               "Local meeting record",
-            key_decisions: (parsed?.key_decisions ?? []).slice(0, 4),
+            key_decisions: decisions,
+            past_decisions: decisions,
             open_action_items: openItems.slice(0, 4),
           });
         }
@@ -2584,6 +2658,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       matches.sort((a, b) => b.similarity_score - a.similarity_score || b.started_at - a.started_at);
       return {
         query_used: derivedQuery.slice(0, 160),
+        total_scanned: meetings.filter((m) => m.id !== meetingId).length,
         matches: matches.slice(0, maxResults),
         open_commitments: openCommitments.slice(0, 6),
       };

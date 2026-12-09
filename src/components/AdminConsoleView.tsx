@@ -30,7 +30,6 @@ interface AdminConsoleViewProps {
   isLoading: boolean;
   onChangeTrackerInput: (val: string) => void;
   onRefreshOverview: () => void;
-  onSwitchToAdmin: () => Promise<void>;
   onSyncTelemetry?: () => Promise<SyncReceipt>;
 }
 
@@ -42,7 +41,6 @@ export function AdminConsoleView({
   isLoading,
   onChangeTrackerInput,
   onRefreshOverview,
-  onSwitchToAdmin,
   onSyncTelemetry,
 }: AdminConsoleViewProps) {
   const { t } = useI18n();
@@ -174,13 +172,6 @@ export function AdminConsoleView({
                 {t("admin.memberPreviewNotice", { plan: authSession.plan })}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => void onSwitchToAdmin()}
-              className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
-            >
-              {t("admin.switchToTeamAdmin")}
-            </button>
           </div>
         )}
       </section>
