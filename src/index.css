@@ -3,34 +3,34 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  color-scheme: dark light;
+  color-scheme: light dark;
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
 }
 
 body {
   margin: 0;
   min-height: 100vh;
-  background-color: #09090b;
-  color: #f4f4f5;
+  background-color: #faf9f6;
+  color: #181613;
   -webkit-font-smoothing: antialiased;
 }
 
-html:not(.dark) body {
-  background-color: #faf9f6;
-  color: #181613;
+html.dark body {
+  background-color: #09090b;
+  color: #f4f4f5;
 }
 
-/* Subtle Anarlog warm stone & Helpy blue workspace ambiance */
+/* Subtle warm paper & Helpy blue workspace ambiance */
 .helpy-workspace-glow {
-  background-image:
-    radial-gradient(circle at 12% 0%, rgba(10, 102, 255, 0.14), transparent 42%),
-    radial-gradient(circle at 88% 8%, rgba(16, 185, 129, 0.08), transparent 36%);
-}
-
-html:not(.dark) .helpy-workspace-glow {
   background-image:
     radial-gradient(circle at 12% 0%, rgba(10, 102, 255, 0.055), transparent 42%),
     radial-gradient(circle at 88% 8%, rgba(24, 22, 19, 0.03), transparent 36%);
+}
+
+html.dark .helpy-workspace-glow {
+  background-image:
+    radial-gradient(circle at 12% 0%, rgba(10, 102, 255, 0.14), transparent 42%),
+    radial-gradient(circle at 88% 8%, rgba(16, 185, 129, 0.08), transparent 36%);
 }
 
 /* Sleek desktop scrollbars */

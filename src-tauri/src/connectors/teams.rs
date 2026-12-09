@@ -63,7 +63,7 @@ impl TeamsWebhookConnector {
             }),
             json!({
                 "type": "TextBlock",
-                "text": format!("Meeting ID: {} | Started: {}", payload.meeting_id, format_utc_timestamp(payload.started_at)),
+                "text": format_utc_timestamp(payload.started_at),
                 "isSubtle": true,
                 "spacing": "None",
                 "wrap": true

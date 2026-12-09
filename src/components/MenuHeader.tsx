@@ -94,8 +94,8 @@ export function MenuHeader({
   const headerCopy = viewTitles[activeTab];
 
   return (
-    <header className="sticky top-0 z-20 border-b border-[#e5e5e3] bg-white/95 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+    <header className="sticky top-0 z-20 border-b border-[#E8E6E1] bg-white/95 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/90">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-7">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-sm font-bold tracking-tight text-[#181613] sm:text-base dark:text-zinc-100">
@@ -149,7 +149,7 @@ export function MenuHeader({
 
           <div
             data-testid="header-language-switcher"
-            className="inline-flex items-center gap-0.5 rounded-lg border border-stone-200 bg-stone-50 p-0.5 dark:border-zinc-800 dark:bg-zinc-900"
+            className="inline-flex items-center gap-0.5 rounded-full border border-[#E8E6E1] bg-[#FAF9F6] p-0.5 dark:border-zinc-800 dark:bg-zinc-900"
           >
             {(["en", "es"] as const).map((lang) => (
               <button
@@ -157,9 +157,9 @@ export function MenuHeader({
                 type="button"
                 aria-pressed={language === lang}
                 onClick={() => setLanguage(lang)}
-                className={`rounded-md px-2 py-1 text-[11px] font-semibold uppercase transition ${
+                className={`rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase transition ${
                   language === lang
-                    ? "bg-indigo-600 text-white"
+                    ? "bg-[#181613] text-white dark:bg-indigo-600"
                     : "text-stone-600 hover:text-stone-900 dark:text-zinc-400 dark:hover:text-zinc-100"
                 }`}
               >

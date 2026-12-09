@@ -77,7 +77,7 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
   return (
     <main
       aria-label={t("auth.ariaLabel")}
-      className="helpy-workspace-glow relative flex min-h-screen items-center justify-center bg-stone-50 px-4 py-8 text-stone-900 dark:bg-zinc-950 dark:text-zinc-100"
+      className="helpy-workspace-glow relative flex min-h-screen items-center justify-center bg-[#FAF9F6] px-4 py-8 text-[#181613] dark:bg-zinc-950 dark:text-zinc-100"
     >
       {/* Top-right EN / ES language switcher */}
       <div
@@ -138,8 +138,8 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
             </p>
           </div>
 
-          <div className="grid gap-3.5 sm:grid-cols-3">
-            <div className="rounded-2xl border border-stone-200 bg-white/80 p-4 shadow-xs backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/70">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="rounded-3xl border border-[#E8E6E1] bg-white p-5 shadow-xs transition hover:-translate-y-0.5 dark:border-zinc-800 dark:bg-zinc-900/70">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-500">
                 <Play className="h-4 w-4" aria-hidden="true" />
               </div>
@@ -151,7 +151,7 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
               </p>
             </div>
 
-            <div className="rounded-2xl border border-stone-200 bg-white/80 p-4 shadow-xs backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/70">
+            <div className="rounded-3xl border border-[#E8E6E1] bg-white p-5 shadow-xs transition hover:-translate-y-0.5 dark:border-zinc-800 dark:bg-zinc-900/70">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-500">
                 <Cpu className="h-4 w-4" aria-hidden="true" />
               </div>
@@ -163,7 +163,7 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
               </p>
             </div>
 
-            <div className="rounded-2xl border border-stone-200 bg-white/80 p-4 shadow-xs backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/70">
+            <div className="rounded-3xl border border-[#E8E6E1] bg-white p-5 shadow-xs transition hover:-translate-y-0.5 dark:border-zinc-800 dark:bg-zinc-900/70">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500/15 text-amber-500">
                 <Lock className="h-4 w-4" aria-hidden="true" />
               </div>
@@ -178,7 +178,7 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
         </section>
 
         {/* Right glassmorphic Sign-In panel */}
-        <section className="rounded-3xl border border-[#e5e5e3] bg-white p-6 shadow-xl sm:p-7 lg:col-span-5 dark:border-zinc-800 dark:bg-zinc-900/85">
+        <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xl sm:p-7 lg:col-span-5 dark:border-zinc-800 dark:bg-zinc-900/85">
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-lg font-semibold tracking-tight">{t("auth.signInTitle")}</h2>

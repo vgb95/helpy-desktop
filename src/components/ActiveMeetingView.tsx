@@ -11,6 +11,7 @@ import {
   Play,
   Plus,
   Sparkles,
+  Square,
 } from "lucide-react";
 import type { HelpyClient } from "../api";
 import { useI18n } from "../i18n";
@@ -26,6 +27,7 @@ import type {
   TranscriptSegment,
 } from "../types";
 import { AudioMeters } from "./AudioMeters";
+import { HelpyMascot } from "./HelpyMascot";
 
 interface ActiveMeetingViewProps {
   client: HelpyClient;
@@ -33,6 +35,7 @@ interface ActiveMeetingViewProps {
   segments: TranscriptSegment[];
   initialAudioLevels: AudioLevels;
   isRecording: boolean;
+  isDictating?: boolean;
   isSimulating: boolean;
   isAiGenerating?: boolean;
   selectedScenario: SimulationScenario;
@@ -45,6 +48,8 @@ interface ActiveMeetingViewProps {
   onUpdateManualNotes: (meetingId: string, notes: string) => void;
   onStartMeeting: (title?: string | null) => void;
   onCreateSoloNote?: (title?: string | null) => void;
+  onStartDictation?: (meetingId?: string | null) => void;
+  onStopDictation?: (meetingId?: string | null) => void;
   onGenerateNoteInsights?: (meetingId: string) => void;
   onSimulateMeeting: (scenario: SimulationScenario) => void;
 }
@@ -77,6 +82,7 @@ export function ActiveMeetingView({
   segments,
   initialAudioLevels,
   isRecording,
+  isDictating = false,
   isSimulating,
   isAiGenerating = false,
   selectedScenario,
@@ -89,6 +95,8 @@ export function ActiveMeetingView({
   onUpdateManualNotes,
   onStartMeeting,
   onCreateSoloNote,
+  onStartDictation,
+  onStopDictation,
   onGenerateNoteInsights,
   onSimulateMeeting,
 }: ActiveMeetingViewProps) {
@@ -216,19 +224,47 @@ export function ActiveMeetingView({
 
   if (!meeting) {
     return (
-      <div className="space-y-5">
+      <div className="space-y-6">
+        {/* Welcoming Greeting Card with Animated Helpy Mascot */}
+        <section
+          data-testid="welcome-greeting-card"
+          className="helpy-animate-fade-up flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/85"
+        >
+          <div className="flex items-center gap-4">
+            <HelpyMascot mood="waving" size="md" showGlow />
+            <div>
+              <h2 className="text-base font-bold tracking-tight text-[#181613] dark:text-zinc-100">
+                {t("meeting.greetingTitle")}
+              </h2>
+              <p className="mt-1 max-w-xl text-xs leading-relaxed text-[#57544f] dark:text-zinc-400">
+                {t("meeting.greetingBody")}
+              </p>
+            </div>
+          </div>
+          {onStartDictation && (
+            <button
+              type="button"
+              onClick={() => onStartDictation(null)}
+              className="inline-flex items-center gap-2 rounded-full border border-[#0A66FF]/30 bg-[#0A66FF]/10 px-4 py-2 text-xs font-semibold text-[#0A66FF] transition hover:-translate-y-0.5 hover:bg-[#0A66FF]/15 dark:text-sky-300"
+            >
+              <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+              {t("meeting.dictateNoteCta")}
+            </button>
+          )}
+        </section>
+
         {calendarCard}
 
-        <section className="grid gap-4 lg:grid-cols-3">
-          <div className="flex flex-col justify-between rounded-2xl border border-stone-200 bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/85">
+        <section className="grid gap-5 lg:grid-cols-3">
+          <div className="flex flex-col justify-between rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs transition hover:-translate-y-0.5 hover:shadow-sm dark:border-zinc-800 dark:bg-zinc-900/85">
             <div>
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-500">
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#181613]/8 text-[#181613] dark:bg-indigo-500/15 dark:text-indigo-400">
                 <Mic className="h-5 w-5" aria-hidden="true" />
               </div>
-              <h2 className="mt-4 text-base font-semibold text-stone-900 dark:text-zinc-100">
+              <h2 className="mt-4 text-base font-semibold text-[#181613] dark:text-zinc-100">
                 {t("meeting.startLiveTitle")}
               </h2>
-              <p className="mt-1.5 text-xs leading-relaxed text-stone-600 dark:text-zinc-400">
+              <p className="mt-1.5 text-xs leading-relaxed text-[#57544f] dark:text-zinc-400">
                 {t("meeting.startLiveDesc")}
               </p>
             </div>
@@ -236,57 +272,69 @@ export function ActiveMeetingView({
             <button
               type="button"
               onClick={() => onStartMeeting(null)}
-              className="mt-5 inline-flex w-fit items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500"
+              className="mt-6 inline-flex w-fit items-center gap-2 rounded-full bg-[#181613] px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-stone-800 dark:bg-indigo-600 dark:hover:bg-indigo-500"
             >
               <Mic className="h-4 w-4" aria-hidden="true" />
               {t("meeting.startRecording")}
             </button>
           </div>
 
-          <div className="flex flex-col justify-between rounded-2xl border border-sky-500/30 bg-sky-500/5 p-6 shadow-xs dark:bg-zinc-900/85">
+          <div className="flex flex-col justify-between rounded-3xl border border-[#0A66FF]/25 bg-white p-6 shadow-xs transition hover:-translate-y-0.5 hover:shadow-sm dark:border-sky-500/30 dark:bg-zinc-900/85">
             <div>
               <div className="flex items-center justify-between gap-2">
-                <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-500">
+                <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#0A66FF]/12 text-[#0A66FF]">
                   <FilePlus2 className="h-5 w-5" aria-hidden="true" />
                 </div>
-                <span className="rounded-full border border-sky-500/30 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                <span className="rounded-full border border-[#0A66FF]/25 bg-[#0A66FF]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#0A66FF] dark:text-sky-300">
                   {t("meeting.soloNoteBadge")}
                 </span>
               </div>
-              <h2 className="mt-4 text-base font-semibold text-stone-900 dark:text-zinc-100">
+              <h2 className="mt-4 text-base font-semibold text-[#181613] dark:text-zinc-100">
                 {t("meeting.soloNoteTitle")}
               </h2>
-              <p className="mt-1.5 text-xs leading-relaxed text-stone-600 dark:text-zinc-400">
+              <p className="mt-1.5 text-xs leading-relaxed text-[#57544f] dark:text-zinc-400">
                 {t("meeting.soloNoteDesc")}
               </p>
             </div>
 
-            {onCreateSoloNote && (
-              <button
-                type="button"
-                onClick={() => onCreateSoloNote(null)}
-                className="mt-5 inline-flex w-fit items-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-sky-500"
-              >
-                <FilePlus2 className="h-4 w-4" aria-hidden="true" />
-                {t("meeting.soloNoteCta")}
-              </button>
-            )}
+            <div className="mt-6 flex flex-wrap items-center gap-2">
+              {onCreateSoloNote && (
+                <button
+                  type="button"
+                  onClick={() => onCreateSoloNote(null)}
+                  className="inline-flex items-center gap-2 rounded-full bg-[#0A66FF] px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-600"
+                >
+                  <FilePlus2 className="h-4 w-4" aria-hidden="true" />
+                  {t("meeting.soloNoteCta")}
+                </button>
+              )}
+              {onStartDictation && (
+                <button
+                  type="button"
+                  onClick={() => onStartDictation(null)}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-semibold text-[#181613] transition hover:bg-[#F1EFEA] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                >
+                  <Mic className="h-3.5 w-3.5 text-[#0A66FF]" aria-hidden="true" />
+                  {t("meeting.dictateNoteCta")}
+                </button>
+              )}
+            </div>
           </div>
 
-          <div className="flex flex-col justify-between rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-6 shadow-xs dark:bg-zinc-900/85">
+          <div className="flex flex-col justify-between rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs transition hover:-translate-y-0.5 hover:shadow-sm dark:border-emerald-500/30 dark:bg-zinc-900/85">
             <div>
               <div className="flex items-center justify-between gap-2">
-                <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-500">
+                <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-600">
                   <Sparkles className="h-5 w-5" aria-hidden="true" />
                 </div>
-                <span className="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
                   {t("meeting.zeroKeysBadge")}
                 </span>
               </div>
-              <h2 className="mt-4 text-base font-semibold text-stone-900 dark:text-zinc-100">
+              <h2 className="mt-4 text-base font-semibold text-[#181613] dark:text-zinc-100">
                 {t("meeting.simTitle")}
               </h2>
-              <p className="mt-1.5 text-xs leading-relaxed text-stone-600 dark:text-zinc-400">
+              <p className="mt-1.5 text-xs leading-relaxed text-[#57544f] dark:text-zinc-400">
                 {t("meeting.simDesc")}
               </p>
 
@@ -301,7 +349,7 @@ export function ActiveMeetingView({
                   id="idle-sim-scenario"
                   value={selectedScenario}
                   onChange={(e) => onChangeScenario(e.target.value as SimulationScenario)}
-                  className="mt-1 w-full rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 focus:border-emerald-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-[#FAF9F6] px-3 py-2 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 >
                   <option value="enterprise_sales">{t("meeting.scenarioSales")}</option>
                   <option value="product_sprint">{t("meeting.scenarioSprint")}</option>
@@ -313,7 +361,7 @@ export function ActiveMeetingView({
               type="button"
               disabled={isSimulating}
               onClick={() => onSimulateMeeting(selectedScenario)}
-              className="mt-5 inline-flex w-fit items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:opacity-50"
+              className="mt-6 inline-flex w-fit items-center gap-2 rounded-full border border-emerald-600/30 bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-500 disabled:opacity-50"
             >
               <Play className="h-4 w-4" aria-hidden="true" />
               {isSimulating ? t("meeting.runningSim") : t("meeting.launchDemo")}
@@ -340,12 +388,26 @@ export function ActiveMeetingView({
     (notesDraft.trim().length > 0 || segments.length > 0);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {(isRecording || isSimulating) && (
-        <div className="flex items-center justify-between rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs text-rose-700 dark:text-rose-200">
-          <span className="inline-flex items-center gap-2 font-semibold">
-            <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
-            {isSimulating ? t("meeting.simActiveHud") : t("meeting.recordingHud")}
+        <div
+          className={`flex items-center justify-between rounded-2xl border px-4 py-2.5 text-xs ${
+            isDictating
+              ? "border-[#0A66FF]/35 bg-[#0A66FF]/10 text-[#0A66FF] dark:text-sky-200"
+              : "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-200"
+          }`}
+        >
+          <span className="inline-flex items-center gap-2.5 font-semibold">
+            <span
+              className={`h-2 w-2 animate-pulse rounded-full ${
+                isDictating ? "bg-[#0A66FF]" : "bg-rose-500"
+              }`}
+            />
+            {isDictating
+              ? t("meeting.dictateHint")
+              : isSimulating
+                ? t("meeting.simActiveHud")
+                : t("meeting.recordingHud")}
           </span>
           <span className="font-mono text-xs">{timerDisplay}</span>
         </div>
@@ -354,24 +416,78 @@ export function ActiveMeetingView({
       {calendarCard}
 
       {/* Split-Pane Active Meeting Studio */}
-      <div className="grid gap-4 lg:grid-cols-12">
-        {/* Left Pane: Priority Manual Notes */}
-        <section className="flex flex-col rounded-2xl border border-stone-200 bg-white p-5 shadow-xs lg:col-span-7 dark:border-zinc-800 dark:bg-zinc-900/85">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <div className="grid gap-5 lg:grid-cols-12">
+        {/* Left Pane: Clean Paper-Like Note Sheet + Live Dictation */}
+        <section className="flex flex-col rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs lg:col-span-7 dark:border-zinc-800 dark:bg-zinc-900/85">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-2">
-              <FileText className="h-4 w-4 text-indigo-400" aria-hidden="true" />
+              <FileText className="h-4 w-4 text-[#0A66FF]" aria-hidden="true" />
               <label
                 htmlFor="manual-notes-editor"
-                className="text-sm font-semibold text-stone-900 dark:text-zinc-100"
+                className="text-sm font-semibold text-[#181613] dark:text-zinc-100"
               >
                 {t("meeting.manualNotesHeading")}
               </label>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
+              {(onStartDictation || onStopDictation) && (
+                <button
+                  type="button"
+                  data-testid="note-dictate-button"
+                  disabled={isSimulating || (isRecording && !isDictating)}
+                  onClick={() =>
+                    isDictating
+                      ? onStopDictation?.(meeting.id)
+                      : onStartDictation?.(meeting.id)
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold shadow-xs transition disabled:opacity-45 ${
+                    isDictating
+                      ? "bg-rose-600 text-white hover:bg-rose-500"
+                      : "border border-[#0A66FF]/35 bg-[#0A66FF]/10 text-[#0A66FF] hover:bg-[#0A66FF]/20 dark:text-sky-300"
+                  }`}
+                >
+                  {isDictating ? (
+                    <>
+                      <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                      <span>{t("meeting.stopDictatingButton")}</span>
+                      <span
+                        aria-hidden="true"
+                        className="ml-0.5 flex h-3 items-end gap-0.5"
+                      >
+                        <span className="helpy-eq-bar h-2 w-0.5 rounded-full bg-white" />
+                        <span
+                          className="helpy-eq-bar h-3 w-0.5 rounded-full bg-white"
+                          style={{ animationDelay: "0.2s" }}
+                        />
+                        <span
+                          className="helpy-eq-bar h-2.5 w-0.5 rounded-full bg-white"
+                          style={{ animationDelay: "0.35s" }}
+                        />
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t("meeting.dictateButton")}</span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              {isDictating && (
+                <span
+                  data-testid="dictation-live-badge"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
+                >
+                  <span className="h-1.5 w-1.5 animate-ping rounded-full bg-rose-500" />
+                  {t("meeting.dictatingStatus")}
+                </span>
+              )}
+
               <button
                 type="button"
                 onClick={() => handleInsertChip(t("meeting.chipDecision"))}
-                className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2 py-1 text-[11px] font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-2.5 py-1 text-[11px] font-medium text-[#181613] transition hover:bg-[#F2F0EB] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
               >
                 <Plus className="h-3 w-3" aria-hidden="true" />
                 {t("meeting.chipDecision")}
@@ -379,7 +495,7 @@ export function ActiveMeetingView({
               <button
                 type="button"
                 onClick={() => handleInsertChip(t("meeting.chipAction"))}
-                className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2 py-1 text-[11px] font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-2.5 py-1 text-[11px] font-medium text-[#181613] transition hover:bg-[#F2F0EB] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
               >
                 <Plus className="h-3 w-3" aria-hidden="true" />
                 {t("meeting.chipAction")}
@@ -387,7 +503,7 @@ export function ActiveMeetingView({
               <button
                 type="button"
                 onClick={() => handleInsertChip(t("meeting.chipRisk"))}
-                className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2 py-1 text-[11px] font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-2.5 py-1 text-[11px] font-medium text-[#181613] transition hover:bg-[#F2F0EB] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
               >
                 <Plus className="h-3 w-3" aria-hidden="true" />
                 {t("meeting.chipRisk")}
@@ -400,7 +516,7 @@ export function ActiveMeetingView({
                   type="button"
                   disabled={!canEnhanceNotes}
                   onClick={() => onGenerateNoteInsights(meeting.id)}
-                  className="ml-1 inline-flex items-center gap-1.5 rounded-lg bg-[#0A66FF] px-3 py-1 text-[11px] font-semibold text-white shadow-xs transition hover:bg-blue-500 disabled:opacity-45"
+                  className="ml-1 inline-flex items-center gap-1.5 rounded-full bg-[#0A66FF] px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-xs transition hover:bg-blue-600 disabled:opacity-45"
                 >
                   <Sparkles className="h-3 w-3" aria-hidden="true" />
                   {isAiGenerating
@@ -418,13 +534,13 @@ export function ActiveMeetingView({
             value={notesDraft}
             onChange={(e) => handleNotesChange(e.target.value)}
             placeholder={t("meeting.manualNotesPlaceholder")}
-            className="min-h-[300px] w-full flex-1 rounded-xl border border-stone-200 bg-stone-50/70 p-4 font-mono text-sm text-stone-800 placeholder:text-stone-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-950"
+            className="min-h-[320px] w-full flex-1 rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 font-sans text-[15px] leading-relaxed text-[#181613] placeholder:text-stone-400 focus:border-[#0A66FF] focus:bg-white focus:outline-none dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-950"
           />
         </section>
 
         {/* Right Pane: Telemetry HUD + Live Transcript */}
-        <div className="space-y-4 lg:col-span-5">
-          <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/85">
+        <div className="space-y-5 lg:col-span-5">
+          <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/85">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2.5">
@@ -471,7 +587,7 @@ export function ActiveMeetingView({
             </div>
           </section>
 
-          <section className="rounded-2xl border border-stone-200 bg-white shadow-xs dark:border-zinc-800 dark:bg-zinc-900/85">
+          <section className="rounded-3xl border border-[#E8E6E1] bg-white shadow-xs dark:border-zinc-800 dark:bg-zinc-900/85">
             <button
               type="button"
               onClick={() => setTranscriptExpanded((prev) => !prev)}
@@ -535,7 +651,7 @@ export function ActiveMeetingView({
           {memoryRecall && memoryRecall.matches.length > 0 && (
             <section
               data-testid="active-memory-card"
-              className="rounded-2xl border border-indigo-500/25 bg-indigo-500/5 p-4 shadow-xs dark:bg-zinc-900/80"
+              className="rounded-3xl border border-[#0A66FF]/20 bg-[#0A66FF]/5 p-5 shadow-xs dark:bg-zinc-900/80"
             >
               <div className="flex items-center gap-2">
                 <Sparkles className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />

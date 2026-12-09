@@ -376,6 +376,7 @@ pub struct ActiveRecordingHandle {
     pub pipeline: Arc<Mutex<Option<AudioInferencePipeline>>>,
     pub monitor_stop: Arc<AtomicBool>,
     pub monitor_thread: Option<JoinHandle<()>>,
+    pub baseline_segment_id: Option<i64>,
 }
 
 /// Shared Tauri application state managed across commands and tray handlers.
@@ -1005,6 +1006,54 @@ pub async fn create_solo_note(
     create_solo_note_sync(&repo, Some(&app_handle), title)
 }
 
+/// Starts live voice dictation directly into an existing Solo Note without forcing tab change.
+#[tauri::command]
+pub async fn start_note_dictation(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    use_fixture_audio: Option<bool>,
+) -> HelpyResult<MeetingDetail> {
+    let repo = state.repo()?;
+    let secrets = Arc::clone(&state.secrets);
+    let active_arc = Arc::clone(&state.active_recording);
+    let managed_llm = Arc::clone(&state.managed_llm);
+    let db_path = state.db_path.clone();
+    let resource_dir = state.resource_dir.clone();
+    let app_handle = state.app_handle.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        managed_llm.stop();
+        start_note_dictation_sync_with_runtime(
+            &repo,
+            &secrets,
+            &active_arc,
+            Some(&app_handle),
+            &meeting_id,
+            use_fixture_audio.unwrap_or(false),
+            Some((&db_path, resource_dir.as_deref())),
+        )
+    })
+    .await
+    .map_err(|e| HelpyError::Audio(format!("start_note_dictation worker failed: {e}")))?
+}
+
+/// Stops active voice dictation on a Solo Note, appends dictated speech to notes, and unloads STT.
+#[tauri::command]
+pub async fn stop_note_dictation(
+    state: State<'_, AppState>,
+    meeting_id: Option<String>,
+) -> HelpyResult<MeetingDetail> {
+    let repo = state.repo()?;
+    let active_arc = Arc::clone(&state.active_recording);
+    let app_handle = state.app_handle.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        stop_note_dictation_sync(&repo, &active_arc, Some(&app_handle), meeting_id)
+    })
+    .await
+    .map_err(|e| HelpyError::Audio(format!("stop_note_dictation worker failed: {e}")))?
+}
+
 /// Generates or refreshes structured AI insights directly from manual notes and/or spoken segments.
 #[tauri::command]
 pub async fn generate_note_insights(
@@ -1512,6 +1561,7 @@ pub fn start_meeting_sync_with_runtime(
             pipeline: pipeline_arc,
             monitor_stop,
             monitor_thread,
+            baseline_segment_id: None,
         });
     }
 
@@ -3375,6 +3425,233 @@ pub fn create_solo_note_sync(
     load_meeting_detail(repo, &note_id)
 }
 
+pub fn start_note_dictation_sync_with_runtime(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
+    app_handle: Option<&AppHandle>,
+    meeting_id: &str,
+    use_fixture_audio: bool,
+    runtime_ctx: Option<(&Path, Option<&Path>)>,
+) -> HelpyResult<MeetingDetail> {
+    {
+        let guard = active_recording
+            .lock()
+            .map_err(|_| HelpyError::Inference("active recording lock poisoned".to_string()))?;
+        if let Some(existing) = guard.as_ref() {
+            return Err(HelpyError::Validation(format!(
+                "session '{}' is already recording",
+                existing.meeting_id
+            )));
+        }
+    }
+
+    let prior = repo.get_meeting(meeting_id)?;
+    let restore_status = if prior.insights_json.is_some() {
+        MeetingStatus::ReadyForReview
+    } else {
+        MeetingStatus::Idle
+    };
+    let baseline_segment_id = repo
+        .list_transcript_segments(meeting_id)?
+        .iter()
+        .map(|s| s.id)
+        .max()
+        .unwrap_or(0);
+
+    let settings = load_settings_from_repo(repo)?;
+    let _recording_meeting = repo.begin_note_dictation(meeting_id)?;
+
+    let vad_path = settings
+        .vad_model_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|p| p.exists());
+    let (vad_me, vad_others, chunker_config) = if use_fixture_audio {
+        (
+            Box::new(SileroOnnxVad::load_or_fallback(vad_path.as_deref())?),
+            Box::new(SileroOnnxVad::load_or_fallback(vad_path.as_deref())?),
+            SpeechChunkerConfig::default(),
+        )
+    } else {
+        (
+            Box::new(SileroOnnxVad::load_or_live_fallback(vad_path.as_deref())?),
+            Box::new(SileroOnnxVad::load_or_live_fallback(vad_path.as_deref())?),
+            SpeechChunkerConfig::live_interactive(),
+        )
+    };
+
+    let (runtime_root_opt, resource_dir_opt) = match runtime_ctx {
+        Some((db_path, res_dir)) => {
+            let base_dir = resolve_runtime_base_dir(db_path);
+            let (rt_root, _) = LocalRuntimeManager::resolve_runtime_root(base_dir);
+            (Some(rt_root), res_dir)
+        }
+        None => (None, None),
+    };
+
+    let stt = match build_stt_engine_with_runtime(
+        &settings,
+        secrets,
+        resource_dir_opt,
+        runtime_root_opt.as_deref(),
+    ) {
+        Ok(engine) => engine,
+        Err(err) => {
+            let _ = repo.finish_note_dictation(meeting_id, restore_status);
+            return Err(err);
+        }
+    };
+    let capturer = match build_audio_capturer(use_fixture_audio) {
+        Ok(cap) => cap,
+        Err(err) => {
+            let _ = repo.finish_note_dictation(meeting_id, restore_status);
+            return Err(err);
+        }
+    };
+
+    let mut pipeline = AudioInferencePipeline::new(
+        repo.clone(),
+        meeting_id,
+        capturer,
+        vad_me,
+        vad_others,
+        stt,
+        chunker_config,
+    );
+
+    if let Err(err) = pipeline.start() {
+        let _ = repo.finish_note_dictation(meeting_id, restore_status);
+        if let Ok(restored) = repo.get_meeting(meeting_id) {
+            emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &restored);
+        }
+        return Err(err);
+    }
+
+    let active_note = repo.get_meeting(meeting_id)?;
+    emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &active_note);
+
+    let pipeline_arc = Arc::new(Mutex::new(Some(pipeline)));
+    let monitor_stop = Arc::new(AtomicBool::new(false));
+    let monitor_thread = spawn_recording_monitor(
+        repo.clone(),
+        meeting_id.to_string(),
+        Arc::clone(&pipeline_arc),
+        Arc::clone(&monitor_stop),
+        app_handle.cloned(),
+    );
+
+    {
+        let mut guard = active_recording
+            .lock()
+            .map_err(|_| HelpyError::Inference("active recording lock poisoned".to_string()))?;
+        *guard = Some(ActiveRecordingHandle {
+            meeting_id: meeting_id.to_string(),
+            pipeline: pipeline_arc,
+            monitor_stop,
+            monitor_thread,
+            baseline_segment_id: Some(baseline_segment_id),
+        });
+    }
+
+    load_meeting_detail(repo, meeting_id)
+}
+
+pub fn stop_note_dictation_sync(
+    repo: &MeetingRepository,
+    active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
+    app_handle: Option<&AppHandle>,
+    meeting_id: Option<String>,
+) -> HelpyResult<MeetingDetail> {
+    let handle_opt = {
+        let mut guard = active_recording
+            .lock()
+            .map_err(|_| HelpyError::Inference("active recording lock poisoned".to_string()))?;
+        guard.take()
+    };
+
+    let Some(mut handle) = handle_opt else {
+        return Err(HelpyError::Validation(
+            "no active dictation session to stop".to_string(),
+        ));
+    };
+
+    if let Some(ref requested_id) = meeting_id {
+        if requested_id != &handle.meeting_id {
+            let mut guard = active_recording
+                .lock()
+                .map_err(|_| HelpyError::Inference("active recording lock poisoned".to_string()))?;
+            *guard = Some(handle);
+            return Err(HelpyError::Validation(format!(
+                "requested note '{requested_id}' does not match active dictation"
+            )));
+        }
+    }
+
+    let target_id = handle.meeting_id.clone();
+    let baseline_id = handle.baseline_segment_id.unwrap_or(0);
+    handle.monitor_stop.store(true, Ordering::Release);
+    if let Some(thread_handle) = handle.monitor_thread.take() {
+        let _ = thread_handle.join();
+    }
+
+    let existing_segments = repo.list_transcript_segments(&target_id)?;
+    let last_seen_id = existing_segments.iter().map(|s| s.id).max().unwrap_or(0);
+
+    let mut pipeline = {
+        let mut p_guard = handle
+            .pipeline
+            .lock()
+            .map_err(|_| HelpyError::Inference("pipeline lock poisoned".to_string()))?;
+        p_guard.take().ok_or_else(|| {
+            HelpyError::Inference("active pipeline already consumed".to_string())
+        })?
+    };
+
+    let stop_result = pipeline.stop();
+    drop(pipeline);
+
+    let all_segments = repo.list_transcript_segments(&target_id)?;
+    for seg in all_segments.iter().filter(|s| s.id > last_seen_id) {
+        emit_event(app_handle, EVENT_TRANSCRIPT_SEGMENT, seg);
+    }
+
+    if let Err(err) = stop_result {
+        if let Ok(failed) = repo.get_meeting(&target_id) {
+            emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &failed);
+        }
+        return Err(err);
+    }
+
+    let current = repo.get_meeting(&target_id)?;
+    let dictated_chunks: Vec<String> = all_segments
+        .iter()
+        .filter(|s| s.id > baseline_id)
+        .map(|s| s.text.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    if !dictated_chunks.is_empty() {
+        let addition = dictated_chunks.join(" ");
+        let prior = current.manual_notes.trim_end();
+        let merged = if prior.is_empty() {
+            addition
+        } else {
+            format!("{prior}\n{addition}")
+        };
+        let _ = repo.update_manual_notes(&target_id, &merged);
+    }
+
+    let restore_status = if current.insights_json.is_some() {
+        MeetingStatus::ReadyForReview
+    } else {
+        MeetingStatus::Idle
+    };
+    let finished = repo.finish_note_dictation(&target_id, restore_status)?;
+    emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &finished);
+    load_meeting_detail(repo, &target_id)
+}
+
 pub fn generate_note_insights_sync_with_runtime(
     repo: &MeetingRepository,
     secrets: &Arc<dyn SecretStore>,
@@ -3514,6 +3791,7 @@ pub fn factory_reset_workspace_sync(
         "openai_api_key",
         "byok_api_key",
         "telegram_bot_token",
+        "slack_webhook_url",
         "teams_webhook_url",
         "smtp_app_password",
         "webhook_signing_secret",
@@ -3534,7 +3812,7 @@ pub fn factory_reset_workspace_sync(
     if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
         for entry in entries.flatten() {
             if let Some(name) = entry.file_name().to_str() {
-                if name.starts_with("helpy-") {
+                if name.starts_with("helpy-") && !name.starts_with("helpy-cloud-stt-") {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
@@ -3562,23 +3840,24 @@ pub fn execute_action_card_sync(
         title.trim()
     };
     let clean_body = body.trim();
-    let prio_tag = priority
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("medium");
+    let _ = priority;
 
-    let rendered = format!(
-        "# {clean_title}\n\nPriority: {prio_tag}\n\n{clean_body}"
-    );
+    let rendered = if clean_body.is_empty() {
+        clean_title.to_string()
+    } else {
+        format!("{clean_title}\n\n{clean_body}")
+    };
 
     let preferred_connector_types: &[&str] = match clean_target.as_str() {
         "linear" => &["linear"],
         "jira" => &["jira"],
         "telegram" => &["telegram"],
+        "slack" | "slack_webhook" => &["slack_webhook"],
         "teams" | "teams_webhook" => &["teams_webhook"],
         "markdown" => &["markdown"],
         "whatsapp" => &["whatsapp"],
-        "gmail" | "outlook" => &["smtp"],
+        "gmail" => &["smtp", "gmail_oauth"],
+        "outlook" => &["smtp", "graph_oauth"],
         _ => &[],
     };
 
@@ -3645,7 +3924,15 @@ pub fn execute_action_card_sync(
         ),
         "jira" => (
             None,
-            "Prepared Jira ticket payload ready to paste (configure Jira credentials in Settings for 1-click REST creation).".to_string(),
+            "Prepared Jira ticket text ready to paste (connect Jira in Settings for 1-click ticket creation).".to_string(),
+        ),
+        "slack" | "slack_webhook" => (
+            None,
+            "Prepared Slack message ready to copy (connect your Slack webhook in Settings for 1-click channel posting).".to_string(),
+        ),
+        "teams" | "teams_webhook" => (
+            None,
+            "Prepared Teams message ready to copy (connect your Teams webhook in Settings for 1-click channel posting).".to_string(),
         ),
         _ => {
             return Err(HelpyError::Validation(format!(
@@ -5102,5 +5389,150 @@ mod tests {
         assert!(!draft.suggested_content.contains("Summary for"));
         assert!(!draft.suggested_content.contains("[high]"));
         assert!(!draft.suggested_content.contains("Captured"));
+    }
+
+    #[test]
+    fn v11_action_card_dispatches_to_slack_and_teams_connectors() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let server_handle = std::thread::spawn(move || {
+            let mut hits = 0usize;
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                    hits += 1;
+                }
+            }
+            hits
+        });
+
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v11_slack_teams.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+        repo.create_meeting("mtg-v11-chat", Some("Weekly Sync"), 1_700_000_000)
+            .unwrap();
+        repo.transition_meeting_status("mtg-v11-chat", MeetingStatus::Recording)
+            .unwrap();
+        repo.transition_meeting_status("mtg-v11-chat", MeetingStatus::FinalizingTranscript)
+            .unwrap();
+        repo.transition_meeting_status("mtg-v11-chat", MeetingStatus::GeneratingInsights)
+            .unwrap();
+        repo.transition_meeting_status("mtg-v11-chat", MeetingStatus::ReadyForReview)
+            .unwrap();
+        repo.set_insights_json(
+            "mtg-v11-chat",
+            &serde_json::to_string(&MeetingInsights {
+                title: "Weekly Sync".to_string(),
+                language: MeetingLanguage::Es,
+                executive_summary: "Alineados con los entregables de esta semana.".to_string(),
+                key_decisions: vec![],
+                action_items: vec![],
+                follow_up_suggestions: vec![],
+                open_questions: vec![],
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        secrets
+            .set_secret("slack_webhook_url", &format!("http://{addr}/slack"))
+            .unwrap();
+        secrets
+            .set_secret("teams_webhook_url", &format!("http://{addr}/teams"))
+            .unwrap();
+
+        repo.upsert_connector(&Connector {
+            id: "slack-team".to_string(),
+            connector_type: "slack_webhook".to_string(),
+            name: "Slack Team".to_string(),
+            config_json: serde_json::json!({"webhook_secret_key": "slack_webhook_url"}).to_string(),
+            enabled: true,
+            auto_dispatch: false,
+        })
+        .unwrap();
+        repo.upsert_connector(&Connector {
+            id: "teams-channel".to_string(),
+            connector_type: "teams_webhook".to_string(),
+            name: "Microsoft Teams".to_string(),
+            config_json: serde_json::json!({"webhook_secret_key": "teams_webhook_url"}).to_string(),
+            enabled: true,
+            auto_dispatch: false,
+        })
+        .unwrap();
+
+        let slack_res = execute_action_card_sync(
+            &repo,
+            &secrets,
+            "mtg-v11-chat",
+            "slack",
+            "Send summary to Slack",
+            "Aligned with this week deliverables.",
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(slack_res.mode, "connector");
+
+        let teams_res = execute_action_card_sync(
+            &repo,
+            &secrets,
+            "mtg-v11-chat",
+            "teams",
+            "Share to Teams",
+            "Aligned with this week deliverables.",
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(teams_res.mode, "connector");
+        assert_eq!(server_handle.join().unwrap(), 2);
+    }
+
+    #[test]
+    fn v11_solo_note_voice_dictation_appends_transcript_to_manual_notes() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v11_dictation.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+        let active_recording: Arc<Mutex<Option<ActiveRecordingHandle>>> =
+            Arc::new(Mutex::new(None));
+
+        let mut settings = AppSettings::default();
+        settings.stt_backend = SttBackendOption::Mock;
+        save_settings_to_repo(&repo, &settings).unwrap();
+
+        let note = create_solo_note_sync(&repo, None, Some("Quick idea".to_string())).unwrap();
+        repo.update_manual_notes(&note.meeting.id, "Initial heading")
+            .unwrap();
+
+        let started = start_note_dictation_sync_with_runtime(
+            &repo,
+            &secrets,
+            &active_recording,
+            None,
+            &note.meeting.id,
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(started.meeting.status, MeetingStatus::Recording);
+
+        // Give the fixture capturer a brief window to stream a voiced burst if needed, then stop cleanly.
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let stopped =
+            stop_note_dictation_sync(&repo, &active_recording, None, Some(note.meeting.id.clone()))
+                .unwrap();
+        assert_eq!(stopped.meeting.status, MeetingStatus::Idle);
+        assert!(stopped.meeting.manual_notes.contains("Initial heading"));
     }
 }

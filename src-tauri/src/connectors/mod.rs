@@ -4,6 +4,7 @@ pub mod jira;
 pub mod linear;
 pub mod markdown;
 pub mod oauth_v1;
+pub mod slack;
 pub mod teams;
 pub mod telegram;
 pub mod webhook;
@@ -35,6 +36,7 @@ pub use oauth_v1::{
     GmailOAuthScaffold, MicrosoftGraphOAuthScaffold, OAuthConnectorScaffold, OAuthPkceConfig,
     OAuthPkceProvider, PkceChallenge,
 };
+pub use slack::{SlackWebhookConfig, SlackWebhookConnector};
 pub use teams::{TeamsWebhookConfig, TeamsWebhookConnector};
 pub use telegram::{escape_markdown_v2, TelegramConfig, TelegramConnector, DEFAULT_TELEGRAM_API_BASE};
 pub use webhook::{sign_webhook_payload, GenericWebhookConfig, GenericWebhookConnector};
@@ -91,6 +93,7 @@ pub trait DeliveryConnector: Send + Sync {
 #[serde(rename_all = "snake_case")]
 pub enum ConnectorType {
     Telegram,
+    SlackWebhook,
     TeamsWebhook,
     Smtp,
     EmailDraft,
@@ -108,6 +111,7 @@ impl ConnectorType {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Telegram => "telegram",
+            Self::SlackWebhook => "slack_webhook",
             Self::TeamsWebhook => "teams_webhook",
             Self::Smtp => "smtp",
             Self::EmailDraft => "email_draft",
@@ -134,6 +138,7 @@ impl FromStr for ConnectorType {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim() {
             "telegram" => Ok(Self::Telegram),
+            "slack_webhook" => Ok(Self::SlackWebhook),
             "teams_webhook" => Ok(Self::TeamsWebhook),
             "smtp" => Ok(Self::Smtp),
             "email_draft" => Ok(Self::EmailDraft),
@@ -174,6 +179,11 @@ impl ConnectorFactory {
             ConnectorType::Telegram => {
                 let config: TelegramConfig = parse_config(&connector.config_json, "telegram")?;
                 Ok(Box::new(TelegramConnector::new(id, config, store)))
+            }
+            ConnectorType::SlackWebhook => {
+                let config: SlackWebhookConfig =
+                    parse_config(&connector.config_json, "slack_webhook")?;
+                Ok(Box::new(SlackWebhookConnector::new(id, config, store)))
             }
             ConnectorType::TeamsWebhook => {
                 let config: TeamsWebhookConfig =
@@ -1568,5 +1578,55 @@ mod tests {
         );
 
         server.join();
+    }
+
+    #[test]
+    fn v11_slack_webhook_posts_block_kit_and_redacts_secret() {
+        let server = MockConnectorServer::start(vec![MockHttpReply {
+            status_line: "200 OK",
+            body: "ok".to_string(),
+        }]);
+        let secret_path = "services/T000/B000/slack-secret-xyz";
+        let secret_url = format!("{}/{secret_path}", server.base_url);
+
+        let secrets = Arc::new(InMemorySecretStore::new());
+        secrets.set_secret("slack_hook_key", &secret_url).unwrap();
+
+        let connector = Connector {
+            id: "conn-slack".to_string(),
+            connector_type: "slack_webhook".to_string(),
+            name: "Slack Workspace".to_string(),
+            config_json: json!({
+                "webhook_secret_key": "slack_hook_key",
+                "channel_label": "product-updates"
+            })
+            .to_string(),
+            enabled: true,
+            auto_dispatch: false,
+        };
+
+        let driver = ConnectorFactory::build(&connector, &(secrets.clone() as Arc<dyn SecretStore>))
+            .unwrap();
+        driver.validate_config().unwrap();
+
+        let receipt = driver.send(&sample_payload()).unwrap();
+        assert!(!receipt.dry_run);
+        assert!(receipt.summary.contains("Slack"));
+
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0]
+            .method_path
+            .starts_with(&format!("POST /{secret_path}")));
+        let body = reqs[0].json_body();
+        assert!(body["blocks"].as_array().unwrap().len() >= 3);
+        server.join();
+
+        let err_url = format!("http://127.0.0.1:1/{secret_path}");
+        secrets.set_secret("slack_hook_key", &err_url).unwrap();
+        let err = driver.send(&sample_payload()).unwrap_err();
+        let err_text = err.to_string();
+        assert!(!err_text.contains(secret_path));
+        assert!(err_text.contains("[REDACTED]"));
     }
 }

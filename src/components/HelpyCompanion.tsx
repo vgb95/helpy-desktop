@@ -103,7 +103,7 @@ export function HelpyCompanion({
           data-testid="companion-launcher"
           aria-label={t("companion.askLabel")}
           onClick={onToggleOpen}
-          className="helpy-animate-pop fixed right-5 bottom-5 z-40 inline-flex items-center gap-2.5 rounded-full border border-[#0A66FF]/35 bg-white/95 py-2 pr-4 pl-2.5 text-xs font-semibold text-stone-900 shadow-xl backdrop-blur-md transition hover:-translate-y-0.5 hover:border-[#0A66FF] dark:bg-zinc-900/95 dark:text-zinc-100"
+          className="helpy-animate-pop fixed right-5 bottom-5 z-40 inline-flex items-center gap-2.5 rounded-full border border-[#0A66FF]/35 bg-white/95 py-2 pr-4 pl-2.5 text-xs font-semibold text-[#181613] shadow-xl backdrop-blur-md transition hover:-translate-y-0.5 hover:border-[#0A66FF] dark:bg-zinc-900/95 dark:text-zinc-100"
         >
           <HelpyMascot mood={launcherMood} size="xs" />
           <span>{t("companion.askLabel")}</span>
@@ -123,7 +123,7 @@ export function HelpyCompanion({
           aria-modal="false"
           aria-label={t("companion.dialogLabel")}
           data-testid="companion-drawer"
-          className="helpy-animate-fade-up fixed right-5 bottom-5 z-40 flex max-h-[80vh] w-[calc(100vw-2.5rem)] max-w-md flex-col overflow-hidden rounded-3xl border border-stone-200 bg-white/95 text-stone-900 shadow-2xl backdrop-blur-xl dark:border-zinc-800 dark:bg-zinc-900/95 dark:text-zinc-100"
+          className="helpy-animate-fade-up fixed right-5 bottom-5 z-40 flex max-h-[80vh] w-[calc(100vw-2.5rem)] max-w-md flex-col overflow-hidden rounded-3xl border border-[#E8E6E1] bg-white/95 text-[#181613] shadow-2xl backdrop-blur-xl dark:border-zinc-800 dark:bg-zinc-900/95 dark:text-zinc-100"
         >
           {/* Header */}
           <div className="flex items-center justify-between gap-3 border-b border-stone-200 bg-gradient-to-r from-[#0A66FF]/10 via-transparent to-emerald-500/10 px-4 py-3 dark:border-zinc-800">
