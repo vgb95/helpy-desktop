@@ -4,6 +4,7 @@ pub mod auth;
 pub mod calendar;
 pub mod commands;
 pub mod connectors;
+pub mod contacts;
 pub mod db;
 pub mod detector;
 pub mod domain;
@@ -115,6 +116,10 @@ pub fn run() {
             commands::get_meeting_memory,
             commands::execute_action_card,
             commands::set_meeting_project,
+            commands::search_contacts,
+            commands::save_contact,
+            commands::execute_email_action,
+            commands::execute_calendar_action,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Helpy");

@@ -2,7 +2,7 @@ use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::blocking::Client;
@@ -81,6 +81,9 @@ struct LoadedWhisperHandle {
     language: String,
 }
 
+/// Maximum trailing characters retained in rolling per-session STT prompt context.
+const MAX_ROLLING_CONTEXT_CHARS: usize = 220;
+
 /// Local Whisper STT engine supporting `whisper.cpp` CLI or `mlx_whisper` on Apple Silicon.
 #[derive(Debug, Clone)]
 pub struct WhisperLocalStt {
@@ -89,6 +92,9 @@ pub struct WhisperLocalStt {
     pub binary_path: PathBuf,
     pub model_path: Option<PathBuf>,
     pub language: String,
+    pub initial_prompt: Option<String>,
+    pub custom_vocabulary: Option<String>,
+    rolling_context: Arc<Mutex<String>>,
     active_handle: Option<LoadedWhisperHandle>,
 }
 
@@ -106,13 +112,62 @@ impl WhisperLocalStt {
             binary_path: binary_path.into(),
             model_path,
             language: "auto".to_string(),
+            initial_prompt: None,
+            custom_vocabulary: None,
+            rolling_context: Arc::new(Mutex::new(String::new())),
             active_handle: None,
         }
     }
 
     pub fn with_language(mut self, language: impl Into<String>) -> Self {
-        self.language = language.into();
+        let raw = language.into();
+        let trimmed = raw.trim();
+        self.language = if trimmed.is_empty() {
+            "auto".to_string()
+        } else {
+            trimmed.to_string()
+        };
         self
+    }
+
+    pub fn with_initial_prompt(mut self, prompt: Option<String>) -> Self {
+        self.initial_prompt = prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        self
+    }
+
+    pub fn with_custom_vocabulary(mut self, vocabulary: Option<String>) -> Self {
+        self.custom_vocabulary = vocabulary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        self
+    }
+
+    fn current_rolling_context(&self) -> String {
+        self.rolling_context
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    fn clear_rolling_context(&self) {
+        if let Ok(mut guard) = self.rolling_context.lock() {
+            guard.clear();
+        }
+    }
+
+    fn build_combined_prompt(&self) -> Option<String> {
+        let rolling = self.current_rolling_context();
+        combine_stt_prompt(
+            self.initial_prompt.as_deref(),
+            self.custom_vocabulary.as_deref(),
+            &rolling,
+        )
     }
 
     fn validate_paths(&self) -> HelpyResult<()> {
@@ -148,6 +203,7 @@ impl SttEngine for WhisperLocalStt {
                 .args(["-cr", &dir.to_string_lossy()])
                 .status();
         }
+        self.clear_rolling_context();
         self.active_handle = Some(LoadedWhisperHandle {
             binary_path: self.binary_path.clone(),
             model_path: self.model_path.clone(),
@@ -179,6 +235,11 @@ impl SttEngine for WhisperLocalStt {
             })?;
         write_16khz_mono_wav(temp_wav.path(), &burst.samples)?;
 
+        let combined_prompt = self.build_combined_prompt();
+        let threads = std::thread::available_parallelism()
+            .map(|n| (n.get() / 2).clamp(4, 8))
+            .unwrap_or(4);
+
         let mut cmd = Command::new(&handle.binary_path);
         if let Some(bin_dir) = handle.binary_path.parent() {
             let dir_str = bin_dir.to_string_lossy().into_owned();
@@ -199,8 +260,18 @@ impl SttEngine for WhisperLocalStt {
                     .arg(temp_wav.path())
                     .arg("-l")
                     .arg(&handle.language)
-                    .arg("-nt")
-                    .arg("-np");
+                    .arg("-t")
+                    .arg(threads.to_string())
+                    .arg("-bs")
+                    .arg("5")
+                    .arg("-bo")
+                    .arg("5")
+                    .arg("-fa")
+                    .arg("--suppress-nst");
+                if let Some(ref prompt) = combined_prompt {
+                    cmd.arg("--prompt").arg(prompt);
+                }
+                cmd.arg("-nt").arg("-np");
             }
             WhisperBackend::MlxWhisper => {
                 let model_arg = handle
@@ -215,6 +286,9 @@ impl SttEngine for WhisperLocalStt {
                     .arg("txt");
                 if handle.language != "auto" {
                     cmd.arg("--language").arg(&handle.language);
+                }
+                if let Some(ref prompt) = combined_prompt {
+                    cmd.arg("--initial-prompt").arg(prompt);
                 }
             }
         }
@@ -236,10 +310,15 @@ impl SttEngine for WhisperLocalStt {
         }
 
         let raw = String::from_utf8_lossy(&output.stdout);
-        Ok(sanitize_whisper_output(&raw))
+        let cleaned = clean_whisper_output(&raw);
+        if !cleaned.is_empty() {
+            append_rolling_context(&self.rolling_context, &cleaned);
+        }
+        Ok(cleaned)
     }
 
     fn unload(&mut self) {
+        self.clear_rolling_context();
         self.active_handle = None;
     }
 }
@@ -681,6 +760,9 @@ impl SttEngine for AppleSpeechStt {
 pub struct BundledLocalStt {
     whisper: Option<WhisperLocalStt>,
     apple_speech: AppleSpeechStt,
+    initial_prompt: Option<String>,
+    custom_vocabulary: Option<String>,
+    rolling_context: Mutex<String>,
     loaded: bool,
 }
 
@@ -689,8 +771,57 @@ impl BundledLocalStt {
         Self {
             whisper,
             apple_speech: AppleSpeechStt::new(locale),
+            initial_prompt: None,
+            custom_vocabulary: None,
+            rolling_context: Mutex::new(String::new()),
             loaded: false,
         }
+    }
+
+    pub fn with_language(mut self, language: impl Into<String>) -> Self {
+        let raw = language.into();
+        let trimmed = raw.trim();
+        let lang = if trimmed.is_empty() { "auto" } else { trimmed };
+        if let Some(w) = self.whisper.take() {
+            self.whisper = Some(w.with_language(lang));
+        }
+        if !lang.eq_ignore_ascii_case("auto") {
+            let lower = lang.to_ascii_lowercase();
+            if lower.contains('-') || lower.contains('_') {
+                self.apple_speech.locale = lang.replace('_', "-");
+            } else if lower == "es" && !self.apple_speech.locale.to_ascii_lowercase().starts_with("es") {
+                self.apple_speech.locale = "es-ES".to_string();
+            } else if lower == "en" && !self.apple_speech.locale.to_ascii_lowercase().starts_with("en") {
+                self.apple_speech.locale = "en-US".to_string();
+            }
+        }
+        self
+    }
+
+    pub fn with_custom_vocabulary(mut self, vocabulary: Option<String>) -> Self {
+        let clean = vocabulary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        self.custom_vocabulary = clean.clone();
+        if let Some(w) = self.whisper.take() {
+            self.whisper = Some(w.with_custom_vocabulary(clean));
+        }
+        self
+    }
+
+    pub fn with_initial_prompt(mut self, prompt: Option<String>) -> Self {
+        let clean = prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        self.initial_prompt = clean.clone();
+        if let Some(w) = self.whisper.take() {
+            self.whisper = Some(w.with_initial_prompt(clean));
+        }
+        self
     }
 
     pub fn uses_apple_speech_fallback(&self) -> bool {
@@ -700,6 +831,9 @@ impl BundledLocalStt {
 
 impl SttEngine for BundledLocalStt {
     fn load(&mut self) -> HelpyResult<()> {
+        if let Ok(mut guard) = self.rolling_context.lock() {
+            guard.clear();
+        }
         if let Some(ref mut w) = self.whisper {
             if w.load().is_ok() {
                 self.loaded = true;
@@ -724,14 +858,24 @@ impl SttEngine for BundledLocalStt {
         }
         if let Some(ref mut w) = self.whisper {
             match w.transcribe(burst) {
-                Ok(text) => return Ok(text),
+                Ok(text) => {
+                    if !text.is_empty() {
+                        append_rolling_context(&self.rolling_context, &text);
+                    }
+                    return Ok(text);
+                }
                 Err(err) => {
                     tracing::warn!("whisper local failed, falling back to Apple Speech: {err}");
                     self.apple_speech.load()?;
                 }
             }
         }
-        self.apple_speech.transcribe(burst)
+        let raw = self.apple_speech.transcribe(burst)?;
+        let cleaned = clean_whisper_output(&raw);
+        if !cleaned.is_empty() {
+            append_rolling_context(&self.rolling_context, &cleaned);
+        }
+        Ok(cleaned)
     }
 
     fn unload(&mut self) {
@@ -739,39 +883,240 @@ impl SttEngine for BundledLocalStt {
             w.unload();
         }
         self.apple_speech.unload();
+        if let Ok(mut guard) = self.rolling_context.lock() {
+            guard.clear();
+        }
         self.loaded = false;
     }
 }
 
-/// Strips Whisper blank/non-speech markers and normalizes line breaks into clean prose.
-pub fn sanitize_whisper_output(raw: &str) -> String {
-    let mut parts: Vec<String> = Vec::new();
+fn combine_stt_prompt(
+    initial_prompt: Option<&str>,
+    custom_vocabulary: Option<&str>,
+    rolling_context: &str,
+) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(p) = initial_prompt.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(p);
+    }
+    if let Some(v) = custom_vocabulary.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(v);
+    }
+    let rolling = rolling_context.trim();
+    if !rolling.is_empty() {
+        parts.push(rolling);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(". "))
+    }
+}
+
+fn append_rolling_context(ctx_mutex: &Mutex<String>, text: &str) {
+    let addition = text.trim();
+    if addition.is_empty() {
+        return;
+    }
+    let Ok(mut guard) = ctx_mutex.lock() else {
+        return;
+    };
+    if !guard.is_empty() {
+        guard.push(' ');
+    }
+    guard.push_str(addition);
+
+    let total_chars = guard.chars().count();
+    if total_chars > MAX_ROLLING_CONTEXT_CHARS {
+        let skip = total_chars - MAX_ROLLING_CONTEXT_CHARS;
+        if let Some((byte_idx, _)) = guard.char_indices().nth(skip) {
+            let tail = guard[byte_idx..].trim_start();
+            *guard = tail.to_string();
+        }
+    }
+}
+
+/// Strips Whisper blank/non-speech markers, subtitle hallucinations, and consecutive
+/// duplicate hallucinations, normalizing line breaks into clean prose.
+pub fn clean_whisper_output(raw: &str) -> String {
+    let mut lines_out: Vec<String> = Vec::new();
+    let mut prev_line_norm = String::new();
+
     for line in raw.lines() {
-        let trimmed = line.trim();
+        let stripped = strip_inline_whisper_markers(line);
+        let trimmed = stripped.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let lower = trimmed.to_ascii_lowercase();
-        let is_marker = matches!(
-            lower.as_str(),
-            "[blank_audio]"
-                | "[silence]"
-                | "(silence)"
-                | "[music]"
-                | "(music)"
-                | "[applause]"
-                | "(applause)"
-                | "[laughter]"
-                | "(laughter)"
-                | "[inaudible]"
-                | "(inaudible)"
-                | "[no_speech]"
-        ) || (trimmed.starts_with('[') && trimmed.ends_with(']') && lower.contains("blank"));
-        if !is_marker {
-            parts.push(trimmed.to_string());
+        if is_whisper_hallucination_line(trimmed) {
+            continue;
+        }
+        let norm = normalize_hallucination_key(trimmed);
+        if !norm.is_empty() && norm == prev_line_norm {
+            continue;
+        }
+        prev_line_norm = norm;
+        lines_out.push(trimmed.to_string());
+    }
+
+    let joined = lines_out.join(" ");
+    let deduped_sentences = deduplicate_consecutive_sentences(&joined);
+    collapse_repeated_word_runs(&deduped_sentences)
+}
+
+/// Strips Whisper blank/non-speech markers and normalizes line breaks into clean prose.
+pub fn sanitize_whisper_output(raw: &str) -> String {
+    clean_whisper_output(raw)
+}
+
+fn strip_inline_whisper_markers(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '[' || ch == '(' {
+            let close = if ch == '[' { ']' } else { ')' };
+            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == close) {
+                let tag: String = chars[i..=i + 1 + rel_end].iter().collect();
+                if is_inline_non_speech_tag(&tag) {
+                    i += 1 + rel_end + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+fn is_inline_non_speech_tag(tag: &str) -> bool {
+    let lower = tag.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "[blank_audio]"
+            | "[silence]"
+            | "(silence)"
+            | "[music]"
+            | "(music)"
+            | "[musica]"
+            | "(musica)"
+            | "[m\u{00fa}sica]"
+            | "(m\u{00fa}sica)"
+            | "[applause]"
+            | "(applause)"
+            | "[laughter]"
+            | "(laughter)"
+            | "[inaudible]"
+            | "(inaudible)"
+            | "[no_speech]"
+            | "[noise]"
+            | "(noise)"
+            | "[sound]"
+            | "(sound)"
+    ) || (lower.starts_with('[')
+        && lower.ends_with(']')
+        && (lower.contains("blank") || lower.contains("inaudible") || lower.contains("no_speech")))
+}
+
+fn is_whisper_hallucination_line(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    if is_inline_non_speech_tag(&lower) {
+        return true;
+    }
+    let normalized = fold_spanish_accents(&lower);
+    let cleaned_prefix = normalized
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .trim();
+    cleaned_prefix.starts_with("subtitulos realizados por")
+        || cleaned_prefix.starts_with("subtitulado por")
+        || cleaned_prefix.starts_with("subtitulos por")
+        || cleaned_prefix.starts_with("transcripcion realizada por")
+        || cleaned_prefix.contains("amara.org")
+}
+
+fn fold_spanish_accents(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\u{00e1}' | '\u{00e0}' => 'a',
+            '\u{00e9}' | '\u{00e8}' => 'e',
+            '\u{00ed}' | '\u{00ec}' => 'i',
+            '\u{00f3}' | '\u{00f2}' => 'o',
+            '\u{00fa}' | '\u{00fc}' | '\u{00f9}' => 'u',
+            '\u{00f1}' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
+fn normalize_hallucination_key(s: &str) -> String {
+    fold_spanish_accents(&s.to_ascii_lowercase())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(|c: char| c.is_ascii_punctuation())
+        .to_string()
+}
+
+fn deduplicate_consecutive_sentences(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut sentences: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for ch in trimmed.chars() {
+        current.push(ch);
+        if matches!(ch, '.' | '!' | '?') {
+            let seg = current.trim().to_string();
+            if !seg.is_empty() {
+                sentences.push(seg);
+            }
+            current.clear();
         }
     }
-    parts.join(" ").trim().to_string()
+    let rem = current.trim();
+    if !rem.is_empty() {
+        sentences.push(rem.to_string());
+    }
+
+    let mut out: Vec<String> = Vec::with_capacity(sentences.len());
+    let mut prev_key = String::new();
+    for seg in sentences {
+        let key = normalize_hallucination_key(&seg);
+        if !key.is_empty() && key == prev_key {
+            continue;
+        }
+        prev_key = key;
+        out.push(seg);
+    }
+    out.join(" ").trim().to_string()
+}
+
+fn collapse_repeated_word_runs(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() < 3 {
+        return text.trim().to_string();
+    }
+    let mut out: Vec<&str> = Vec::with_capacity(words.len());
+    let mut i = 0usize;
+    while i < words.len() {
+        let key = normalize_hallucination_key(words[i]);
+        let mut run_end = i + 1;
+        if !key.is_empty() {
+            while run_end < words.len() && normalize_hallucination_key(words[run_end]) == key {
+                run_end += 1;
+            }
+        }
+        if run_end - i >= 3 {
+            out.push(words[i]);
+        } else {
+            out.extend_from_slice(&words[i..run_end]);
+        }
+        i = run_end;
+    }
+    out.join(" ")
 }
 
 fn build_multipart_whisper_payload(
@@ -1003,6 +1348,50 @@ mod tests {
         assert_eq!(
             sanitize_whisper_output("[BLANK_AUDIO]\nHola equipo\n  vamos a lanzar Helpy.  \n(music)"),
             "Hola equipo vamos a lanzar Helpy."
+        );
+    }
+
+    #[test]
+    fn clean_whisper_output_strips_hallucinations_and_duplicates() {
+        let raw = "[BLANK_AUDIO]\n[INAUDIBLE]\n(musica)\nSubt\u{00ed}tulos realizados por la comunidad de Amara.org\nBuenos d\u{00ed}as.\nBuenos d\u{00ed}as.\nRevisamos el roadmap.\nRevisamos el roadmap.\nsi si si si\n";
+        let cleaned = clean_whisper_output(raw);
+        assert_eq!(cleaned, "Buenos d\u{00ed}as. Revisamos el roadmap. si");
+    }
+
+    #[test]
+    fn whisper_prompt_carryover_combines_initial_vocab_and_rolling_context() {
+        let stt = WhisperLocalStt::new(
+            WhisperModelVariant::LargeV3TurboQ5,
+            WhisperBackend::WhisperCpp,
+            "/tmp/whisper-cli",
+            None,
+        )
+        .with_language("es")
+        .with_initial_prompt(Some("Reunion de arquitectura".to_string()))
+        .with_custom_vocabulary(Some("Helpy, ScreenCaptureKit".to_string()));
+
+        assert_eq!(stt.language, "es");
+        append_rolling_context(&stt.rolling_context, &"a".repeat(300));
+        let rolling = stt.current_rolling_context();
+        assert!(rolling.chars().count() <= MAX_ROLLING_CONTEXT_CHARS);
+
+        let combined = stt.build_combined_prompt().unwrap();
+        assert!(combined.contains("Reunion de arquitectura"));
+        assert!(combined.contains("Helpy, ScreenCaptureKit"));
+        assert!(combined.contains(&rolling));
+
+        let bundled = BundledLocalStt::new(Some(stt), "en-US")
+            .with_language("es")
+            .with_custom_vocabulary(Some("Tauri, Qwen".to_string()))
+            .with_initial_prompt(Some("Sprint sync".to_string()));
+        assert_eq!(bundled.apple_speech.locale, "es-ES");
+        assert_eq!(
+            bundled.whisper.as_ref().unwrap().custom_vocabulary.as_deref(),
+            Some("Tauri, Qwen")
+        );
+        assert_eq!(
+            bundled.whisper.as_ref().unwrap().initial_prompt.as_deref(),
+            Some("Sprint sync")
         );
     }
 }

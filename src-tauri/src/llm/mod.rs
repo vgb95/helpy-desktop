@@ -14,10 +14,11 @@ pub use client::{
     DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, GEMMA3_4B_MODEL,
     OPENROUTER_FREE_MODEL,
 };
-pub use prompt::{build_insights_messages, ChatMessage};
+pub use prompt::{build_insights_messages, build_insights_messages_with_context, ChatMessage};
 pub use schema::{
-    insights_json_schema, parse_and_validate_insights, validate_insights, ActionItem, ActionOwner,
-    ActionPriority, FollowUpSuggestion, MeetingInsights, MeetingLanguage, SuggestionType,
+    extract_json_payload, insights_json_schema, parse_and_validate_insights, validate_insights,
+    ActionItem, ActionOwner, ActionPriority, CalendarEventAction, EmailDraftAction,
+    FollowUpSuggestion, MeetingInsights, MeetingLanguage, SuggestionType,
 };
 
 /// Lazy LLM orchestrator that holds only configuration until post-Stop insight generation.
@@ -49,6 +50,28 @@ impl InsightsEngine {
         provider: &dyn LlmProvider,
         stt_is_loaded: bool,
     ) -> HelpyResult<MeetingInsights> {
+        let known_contacts = repo.list_known_contact_names(25).unwrap_or_default();
+        self.generate_for_meeting_with_context(
+            repo,
+            meeting_id,
+            provider,
+            stt_is_loaded,
+            "auto",
+            &known_contacts,
+        )
+    }
+
+    /// Generates and validates structured insights with explicit UI language and known contact
+    /// hints, grounding relative date expressions against `chrono::Local::now()`.
+    pub fn generate_for_meeting_with_context(
+        &self,
+        repo: &MeetingRepository,
+        meeting_id: &str,
+        provider: &dyn LlmProvider,
+        stt_is_loaded: bool,
+        ui_language: &str,
+        known_contacts: &[String],
+    ) -> HelpyResult<MeetingInsights> {
         if stt_is_loaded {
             return Err(HelpyError::Inference(
                 "cannot invoke LLM while local STT model is still loaded in memory".to_string(),
@@ -73,20 +96,32 @@ impl InsightsEngine {
 
         let segments = repo.list_transcript_segments(meeting_id)?;
         let schema = insights_json_schema();
+        let now = chrono::Local::now();
+        let now_local_iso = now.format("%Y-%m-%dT%H:%M:%S%:z").to_string();
+        let weekday = now.format("%A").to_string();
 
         let mut repair_feedback: Option<String> = None;
         let mut last_error: Option<HelpyError> = None;
 
         for attempt in 0..=self.config.max_retries {
-            let messages = build_insights_messages(
+            let messages = build_insights_messages_with_context(
                 &meeting.manual_notes,
                 &segments,
+                &now_local_iso,
+                &weekday,
+                ui_language,
+                known_contacts,
                 repair_feedback.as_deref(),
             );
 
             match provider.generate_raw(&messages, &schema) {
                 Ok(raw) => match parse_and_validate_insights(&raw.content) {
-                    Ok(insights) => {
+                    Ok(mut insights) => {
+                        insights.generation_source = Some(format!(
+                            "{}:{}",
+                            self.config.provider_label(),
+                            self.config.model
+                        ));
                         let insights_json = serde_json::to_string(&insights).map_err(|err| {
                             HelpyError::Llm(format!("failed to serialize validated insights: {err}"))
                         })?;
@@ -428,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn phase3_schema_validates_strict_section4_json_and_rejects_unknown_fields() {
+    fn phase3_schema_validates_insights_tolerates_unknown_fields_and_extracts_prose_json() {
         let valid_json = valid_insights_json_string();
         let parsed = parse_and_validate_insights(&valid_json).unwrap();
         assert_eq!(parsed.title, "Q4 Architecture Review");
@@ -441,10 +476,19 @@ mod tests {
             parsed.follow_up_suggestions[0].kind,
             SuggestionType::EmailDraft
         );
+        assert!(parsed.email_drafts.is_empty());
+        assert!(parsed.calendar_events.is_empty());
+        assert_eq!(parsed.generation_source, None);
 
         // Markdown code fences around JSON must be stripped cleanly
         let fenced = format!("```json\n{valid_json}\n```");
         assert_eq!(parse_and_validate_insights(&fenced).unwrap(), parsed);
+
+        // Natural language prose before/after fenced or bare JSON must still extract cleanly
+        let prose_wrapped = format!(
+            "Sure! Here is the structured JSON summary for your meeting:\n```json\n{valid_json}\n```\nLet me know if you need anything else."
+        );
+        assert_eq!(parse_and_validate_insights(&prose_wrapped).unwrap(), parsed);
 
         // Verify `"es"` and `"auto"` wire values for MeetingLanguage
         let es_val: Value = {
@@ -459,29 +503,48 @@ mod tests {
             MeetingLanguage::Es
         );
 
-        // Unknown top-level field must fail (`deny_unknown_fields`)
+        // Harmless extra fields from local models are tolerated instead of failing validation
         let mut unknown_top: Value = serde_json::from_str(&valid_json).unwrap();
-        unknown_top["unexpected_extra"] = json!("nope");
-        assert!(matches!(
-            parse_and_validate_insights(&unknown_top.to_string()).unwrap_err(),
-            HelpyError::Validation(_)
-        ));
+        unknown_top["unexpected_extra"] = json!("harmless");
+        unknown_top["action_items"][0]["extra_flag"] = json!(true);
+        unknown_top["follow_up_suggestions"][0]["extra"] = json!(1);
+        assert_eq!(
+            parse_and_validate_insights(&unknown_top.to_string()).unwrap(),
+            parsed
+        );
 
-        // Unknown nested field in action_items must fail
-        let mut unknown_action: Value = serde_json::from_str(&valid_json).unwrap();
-        unknown_action["action_items"][0]["extra_flag"] = json!(true);
-        assert!(matches!(
-            parse_and_validate_insights(&unknown_action.to_string()).unwrap_err(),
-            HelpyError::Validation(_)
-        ));
-
-        // Unknown nested field in follow_up_suggestions must fail
-        let mut unknown_suggestion: Value = serde_json::from_str(&valid_json).unwrap();
-        unknown_suggestion["follow_up_suggestions"][0]["extra"] = json!(1);
-        assert!(matches!(
-            parse_and_validate_insights(&unknown_suggestion.to_string()).unwrap_err(),
-            HelpyError::Validation(_)
-        ));
+        // New email_drafts and calendar_events fields parse cleanly with defaults
+        let with_actions = json!({
+            "title": "Follow-up with Noelia",
+            "language": "es",
+            "executive_summary": "Coordinated next steps and tomorrow's call with Noelia.",
+            "key_decisions": [],
+            "action_items": [],
+            "follow_up_suggestions": [],
+            "open_questions": [],
+            "email_drafts": [
+                {
+                    "recipient_name": "Noelia",
+                    "subject": "Status update",
+                    "body": "Hi Noelia, sharing the requested update."
+                }
+            ],
+            "calendar_events": [
+                {
+                    "title": "Sync with Noelia",
+                    "start_iso": "2026-10-10T12:00:00",
+                    "end_iso": "2026-10-10T12:30:00",
+                    "attendees": ["Noelia"]
+                }
+            ]
+        })
+        .to_string();
+        let parsed_actions = parse_and_validate_insights(&with_actions).unwrap();
+        assert_eq!(parsed_actions.email_drafts.len(), 1);
+        assert_eq!(parsed_actions.email_drafts[0].recipient_name, "Noelia");
+        assert_eq!(parsed_actions.email_drafts[0].recipient_email, None);
+        assert_eq!(parsed_actions.calendar_events.len(), 1);
+        assert_eq!(parsed_actions.calendar_events[0].duration_minutes, 30);
 
         // Empty required semantic fields must fail validation
         let mut empty_title: Value = serde_json::from_str(&valid_json).unwrap();
@@ -500,7 +563,7 @@ mod tests {
         empty_suggestion_content["follow_up_suggestions"][0]["suggested_content"] = json!("");
         assert!(parse_and_validate_insights(&empty_suggestion_content.to_string()).is_err());
 
-        // Strict JSON Schema helper verification
+        // Strict JSON Schema helper verification (guidance for OpenAI/Ollama endpoints)
         let schema = insights_json_schema();
         assert_eq!(schema["additionalProperties"], json!(false));
         assert_eq!(
@@ -515,6 +578,8 @@ mod tests {
             schema["properties"]["follow_up_suggestions"]["items"]["additionalProperties"],
             json!(false)
         );
+        assert!(schema["properties"]["email_drafts"].is_object());
+        assert!(schema["properties"]["calendar_events"].is_object());
     }
 
     #[test]
@@ -569,6 +634,26 @@ mod tests {
         assert!(repaired_messages[2]
             .content
             .contains("unknown field `bogus`"));
+
+        let context_messages = build_insights_messages_with_context(
+            manual_notes,
+            &segments,
+            "2026-10-09T10:30:00+02:00",
+            "Friday",
+            "es",
+            &["Noelia Garcia".to_string(), "Carlos Ruiz".to_string()],
+            None,
+        );
+        assert_eq!(context_messages.len(), 2);
+        assert!(context_messages[0].content.contains("email_drafts"));
+        assert!(context_messages[0].content.contains("calendar_events"));
+        assert!(context_messages[0].content.contains("NEVER copy-paste raw transcript"));
+        assert!(context_messages[1]
+            .content
+            .contains("Current local date/time: 2026-10-09T10:30:00+02:00 (Friday)"));
+        assert!(context_messages[1]
+            .content
+            .contains("Known contacts: Noelia Garcia, Carlos Ruiz"));
     }
 
     #[test]
@@ -635,14 +720,13 @@ mod tests {
     fn phase3_invalid_json_auto_retries_and_succeeds_with_repaired_output() {
         let (_db, repo, meeting_id) = setup_finalizing_meeting(Some("Existing Title"));
         let bad_payload = json!({
-            "title": "Partial",
+            "title": "   ",
             "language": "en",
             "executive_summary": "Summary",
             "key_decisions": [],
             "action_items": [],
             "follow_up_suggestions": [],
-            "open_questions": [],
-            "unknown_extra_field": "violates deny_unknown_fields"
+            "open_questions": []
         })
         .to_string();
 
@@ -681,7 +765,7 @@ mod tests {
         assert_eq!(second_messages.len(), 3);
         let repair_text = second_messages[2]["content"].as_str().unwrap();
         assert!(repair_text.contains("REPAIR REQUIRED"));
-        assert!(repair_text.contains("unknown_extra_field"));
+        assert!(repair_text.contains("title"));
 
         let meeting = repo.get_meeting(&meeting_id).unwrap();
         assert_eq!(meeting.status, MeetingStatus::ReadyForReview);
@@ -895,6 +979,15 @@ mod tests {
                 .to_string(),
             },
             MockHttpResponse {
+                status_line: "422 Unprocessable Entity",
+                body: json!({
+                    "error": {
+                        "message": "response_format json_object is unsupported"
+                    }
+                })
+                .to_string(),
+            },
+            MockHttpResponse {
                 status_line: "200 OK",
                 body: openai_envelope(&valid_insights_json_string()),
             },
@@ -923,6 +1016,10 @@ mod tests {
             .generate_for_meeting_with_store(&repo, &meeting_id, Arc::clone(&secret_store), false)
             .unwrap();
         assert_eq!(insights.title, "Q4 Architecture Review");
+        assert_eq!(
+            insights.generation_source.as_deref(),
+            Some("openrouter:openrouter/free")
+        );
 
         let client = OpenAiCompatibleLlmClient::new(config, Arc::clone(&secret_store));
         let conn_status = client.test_connection().unwrap();
@@ -930,7 +1027,7 @@ mod tests {
         assert!(conn_status.contains("1 models available"));
 
         let recorded = server.recorded_requests();
-        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded.len(), 4);
 
         // 1. First request sends OpenRouter attribution headers, Bearer token, and json_schema
         assert!(recorded[0].method_path.starts_with("POST /v1/chat/completions"));
@@ -951,24 +1048,16 @@ mod tests {
             json!("json_schema")
         );
 
-        // 2. Fallback retry omits response_format while retaining OpenRouter headers and auth
+        // 2. First fallback tries response_format: { "type": "json_object" }
         assert!(recorded[1].method_path.starts_with("POST /v1/chat/completions"));
-        assert!(recorded[1].body.get("response_format").is_none());
         assert_eq!(
-            recorded[1].headers.get("http-referer").map(String::as_str),
-            Some("https://helpy.ai")
-        );
-        assert_eq!(
-            recorded[1].headers.get("x-title").map(String::as_str),
-            Some("Helpy Desktop")
-        );
-        assert_eq!(
-            recorded[1].headers.get("authorization").map(String::as_str),
-            Some("Bearer helpy-openrouter-test-token-alpha-1234")
+            recorded[1].body["response_format"]["type"],
+            json!("json_object")
         );
 
-        // 3. test_connection hits GET /v1/models with OpenRouter attribution headers and Bearer auth
-        assert!(recorded[2].method_path.starts_with("GET /v1/models"));
+        // 3. Second fallback omits response_format while retaining OpenRouter headers and auth
+        assert!(recorded[2].method_path.starts_with("POST /v1/chat/completions"));
+        assert!(recorded[2].body.get("response_format").is_none());
         assert_eq!(
             recorded[2].headers.get("http-referer").map(String::as_str),
             Some("https://helpy.ai")
@@ -979,6 +1068,21 @@ mod tests {
         );
         assert_eq!(
             recorded[2].headers.get("authorization").map(String::as_str),
+            Some("Bearer helpy-openrouter-test-token-alpha-1234")
+        );
+
+        // 4. test_connection hits GET /v1/models with OpenRouter attribution headers and Bearer auth
+        assert!(recorded[3].method_path.starts_with("GET /v1/models"));
+        assert_eq!(
+            recorded[3].headers.get("http-referer").map(String::as_str),
+            Some("https://helpy.ai")
+        );
+        assert_eq!(
+            recorded[3].headers.get("x-title").map(String::as_str),
+            Some("Helpy Desktop")
+        );
+        assert_eq!(
+            recorded[3].headers.get("authorization").map(String::as_str),
             Some("Bearer helpy-openrouter-test-token-alpha-1234")
         );
 

@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -155,6 +155,51 @@ impl EmailConnector {
             None => format!("Meeting Summary: {base}"),
         };
         strip_header_linebreaks(&raw)
+    }
+
+    /// Dispatches a single targeted email via configured SMTP credentials to `to_email`.
+    pub fn send_with_recipient_override(
+        &self,
+        to_email: &str,
+        subject: &str,
+        body: &str,
+    ) -> HelpyResult<String> {
+        let clean_to = to_email.trim();
+        parse_mailbox(clean_to, "SMTP to")?;
+
+        match &self.config {
+            EmailConfig::Smtp(cfg) => {
+                let store = self.secrets.as_ref().ok_or_else(|| {
+                    HelpyError::SecretStore("missing SecretStore for SMTP connector".to_string())
+                })?;
+                let password = load_required_secret(
+                    store,
+                    &cfg.password_secret_key,
+                    "SMTP password",
+                )?;
+                let mut override_cfg = cfg.clone();
+                override_cfg.to = vec![clean_to.to_string()];
+                override_cfg.cc.clear();
+                override_cfg.subject_prefix = None;
+                validate_smtp_config(&override_cfg)?;
+
+                let clean_subject = strip_header_linebreaks(subject);
+                let final_subject = if clean_subject.is_empty() {
+                    "Follow-up".to_string()
+                } else {
+                    clean_subject
+                };
+                let message = build_lettre_message(&override_cfg, &final_subject, body)?;
+                send_smtp_message(&override_cfg, &password, message)?;
+                Ok(format!(
+                    "Sent SMTP email via {}:{} to {}",
+                    override_cfg.host, override_cfg.port, clean_to
+                ))
+            }
+            EmailConfig::Draft(_) => Err(HelpyError::Validation(
+                "configured email connector is draft-only, not SMTP".to_string(),
+            )),
+        }
     }
 }
 
@@ -478,6 +523,48 @@ pub fn build_rfc5322_eml(cfg: &EmailDraftConfig, subject: &str, body: &str) -> H
 
     let normalized_body = body.replace("\r\n", "\n").replace('\n', "\r\n");
     Ok(format!("{}\r\n\r\n{}\r\n", headers.join("\r\n"), normalized_body))
+}
+
+/// Writes an RFC 5322 `.eml` draft (`X-Unsent: 1`) into `export_dir` for Apple Mail / default mail app.
+pub fn write_unsent_eml_draft(
+    export_dir: &Path,
+    from: Option<&str>,
+    to_name: &str,
+    to_email: &str,
+    subject: &str,
+    body: &str,
+) -> HelpyResult<PathBuf> {
+    let clean_email = strip_header_linebreaks(to_email.trim());
+    let clean_name = strip_header_linebreaks(to_name.trim()).replace(['<', '>', '"'], "");
+    let to_list = if clean_email.is_empty() {
+        Vec::new()
+    } else if clean_name.is_empty() {
+        vec![clean_email]
+    } else {
+        vec![format!("\"{clean_name}\" <{clean_email}>")]
+    };
+
+    let draft_cfg = EmailDraftConfig {
+        from: from.map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
+        to: to_list,
+        cc: Vec::new(),
+        subject_prefix: None,
+        output_dir: export_dir.to_string_lossy().to_string(),
+    };
+    let clean_subject = strip_header_linebreaks(subject);
+    let final_subject = if clean_subject.is_empty() {
+        "Follow-up".to_string()
+    } else {
+        clean_subject
+    };
+    let eml_contents = build_rfc5322_eml(&draft_cfg, &final_subject, body)?;
+
+    fs::create_dir_all(export_dir)?;
+    let ts = Utc::now().timestamp_millis();
+    let short_id = &uuid::Uuid::new_v4().simple().to_string()[..6];
+    let path = export_dir.join(format!("helpy_draft_{ts}_{short_id}.eml"));
+    fs::write(&path, eml_contents.as_bytes())?;
+    Ok(path)
 }
 
 fn strip_header_linebreaks(input: &str) -> String {

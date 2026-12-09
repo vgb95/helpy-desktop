@@ -53,6 +53,9 @@ export function OnboardingModal({
   const [selectedPackId, setSelectedPackId] = useState<string>(
     settings.local_runtime_pack || "auto"
   );
+  const [sttLanguage, setSttLanguage] = useState<string>(
+    settings.stt_language || "auto"
+  );
   const [provisioning, setProvisioning] = useState(false);
   const [provisionPercent, setProvisionPercent] = useState(0);
   const [provisionStatus, setProvisionStatus] = useState<LocalRuntimeStatus | null>(
@@ -82,6 +85,10 @@ export function OnboardingModal({
     setSelectedPackId(settings.local_runtime_pack || "auto");
   }, [settings.local_runtime_pack]);
 
+  useEffect(() => {
+    setSttLanguage(settings.stt_language || "auto");
+  }, [settings.stt_language]);
+
   if (!isOpen) {
     return null;
   }
@@ -95,6 +102,10 @@ export function OnboardingModal({
   const hwRamGb = activeRuntime?.hardware.total_ram_gb ?? 16;
   const guardThreads = activeRuntime?.policy.recommended_threads ?? 4;
   const packName = activeRuntime?.selected_pack.name ?? "Helpy Pro Local";
+  const selectedPackMeta =
+    (activeRuntime?.available_packs ?? []).find((p) => p.id === selectedPackId) ??
+    activeRuntime?.selected_pack ??
+    null;
 
   const handlePrepareBundle = async () => {
     setErrorMsg(null);
@@ -149,6 +160,7 @@ export function OnboardingModal({
           "https://api.groq.com/openai/v1/audio/transcriptions",
         stt_cloud_model: groqPreset?.model ?? "whisper-large-v3-turbo",
         stt_secret_key: "groq_api_key",
+        stt_language: sttLanguage,
         onboarding_completed: true,
       });
     } else if (choice === "bundled") {
@@ -159,6 +171,7 @@ export function OnboardingModal({
         llm_base_url: activeRuntime?.llm_endpoint || "http://127.0.0.1:11435/v1",
         stt_backend: settings.stt_backend === "mock" ? "mock" : "bundled_local",
         local_runtime_pack: selectedPackId || "auto",
+        stt_language: sttLanguage,
         low_impact_mode: true,
         byok_secret_key: null,
         onboarding_completed: true,
@@ -179,6 +192,7 @@ export function OnboardingModal({
         byok_secret_key: null,
         stt_backend:
           settings.stt_backend === "mock" ? "mock" : "whisper_cpp",
+        stt_language: sttLanguage,
         whisper_model_path: whisperModelPath.trim() || null,
         vad_model_path: vadModelPath.trim() || null,
         onboarding_completed: true,
@@ -187,6 +201,7 @@ export function OnboardingModal({
       await onSaveSettings({
         ...settings,
         execution_mode: "local",
+        stt_language: sttLanguage,
         onboarding_completed: true,
       });
     }
@@ -461,6 +476,12 @@ export function OnboardingModal({
                       </option>
                     ))}
                   </select>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-stone-600 dark:text-zinc-300">
+                    {selectedPackMeta?.description ?? t("onboarding.packTiersSummary")}
+                  </p>
+                  <p className="mt-0.5 text-[10px] text-stone-500 dark:text-zinc-400">
+                    {t("onboarding.packTiersSummary")}
+                  </p>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -474,7 +495,9 @@ export function OnboardingModal({
                       <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
                       {provisioning
                         ? t("onboarding.preparingLocalBundle")
-                        : t("onboarding.prepareLocalBundle")}
+                        : activeRuntime?.bundle_ready
+                          ? t("onboarding.upgradeLocalBundle")
+                          : t("onboarding.prepareLocalBundle")}
                     </button>
                     {onTestAudio && (
                       <button
@@ -694,6 +717,26 @@ export function OnboardingModal({
                 {errorMsg}
               </p>
             )}
+
+            <div>
+              <label
+                htmlFor="onboarding-stt-language-select"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                {t("onboarding.sttLanguageLabel")}
+              </label>
+              <select
+                id="onboarding-stt-language-select"
+                aria-label={t("onboarding.sttLanguageLabel")}
+                value={sttLanguage}
+                onChange={(e) => setSttLanguage(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              >
+                <option value="auto">{t("history.sttLangAuto")}</option>
+                <option value="es">{t("history.sttLangEs")}</option>
+                <option value="en">{t("history.sttLangEn")}</option>
+              </select>
+            </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
               <button

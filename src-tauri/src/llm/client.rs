@@ -118,6 +118,16 @@ impl LlmConfig {
             timeout_secs: 120,
         }
     }
+
+    /// Returns a concise lowercase identifier for this backend provider.
+    pub fn provider_label(&self) -> &'static str {
+        match self.backend {
+            LlmBackend::Ollama => "ollama",
+            LlmBackend::LlamaServer => "llama_server",
+            LlmBackend::OpenAiCompatibleRemote => "openai_compatible_remote",
+            LlmBackend::OpenRouter => "openrouter",
+        }
+    }
 }
 
 /// Raw assistant completion output returned by an `LlmProvider`.
@@ -197,6 +207,19 @@ impl OpenAiCompatibleLlmClient {
     /// Builds the OpenAI-compatible request JSON body with `response_format` enabled.
     pub fn build_request_body(&self, messages: &[ChatMessage], schema: &Value) -> Value {
         self.build_request_body_with_format(messages, schema, true)
+    }
+
+    /// Builds the OpenAI-compatible request JSON body with `response_format: { "type": "json_object" }`
+    /// and `"keep_alive": "0"` for Ollama.
+    pub fn build_request_body_with_json_object(&self, messages: &[ChatMessage]) -> Value {
+        let mut body = self.build_request_body_with_format(messages, &Value::Null, false);
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert(
+                "response_format".to_string(),
+                json!({ "type": "json_object" }),
+            );
+        }
+        body
     }
 
     /// Builds the OpenAI-compatible request JSON body, optionally including `response_format`
@@ -342,9 +365,14 @@ impl LlmProvider for OpenAiCompatibleLlmClient {
                 .map_or(true, |obj| !obj.is_empty());
         let payload_with_format =
             self.build_request_body_with_format(messages, schema, use_structured_schema);
+        let payload_json_object = self.build_request_body_with_json_object(messages);
         let payload_without_format = self.build_request_body_with_format(messages, schema, false);
         let api_key = self.resolve_api_key_at_call_time()?;
-        let timeout_secs = self.config.timeout_secs.max(1);
+        let timeout_secs = if self.config.timeout_secs == 0 {
+            120
+        } else {
+            self.config.timeout_secs
+        };
         let backend = self.config.backend;
         let model_name = self.config.model.clone();
 
@@ -376,28 +404,56 @@ impl LlmProvider for OpenAiCompatibleLlmClient {
                     return parse_chat_completion_response(&response_text, &secret_refs);
                 }
 
-                if should_fallback_without_response_format(status, &response_text) {
+                if use_structured_schema
+                    && should_fallback_without_response_format(status, &response_text)
+                {
                     tracing::warn!(
                         backend = ?backend,
                         model = %model_name,
                         status = %status,
-                        "endpoint rejected json_schema response_format; retrying without response_format"
+                        "endpoint rejected json_schema response_format; retrying with json_object"
                     );
-                    let (retry_status, retry_text) = send_chat_completion_request(
+                    let (json_obj_status, json_obj_text) = send_chat_completion_request(
                         &client,
                         &endpoint_url,
                         backend,
                         api_key.as_deref(),
-                        &payload_without_format,
+                        &payload_json_object,
                         &secret_refs,
                     )?;
-                    if retry_status.is_success() {
-                        return parse_chat_completion_response(&retry_text, &secret_refs);
+                    if json_obj_status.is_success() {
+                        return parse_chat_completion_response(&json_obj_text, &secret_refs);
                     }
-                    let safe_body = redact_known_secrets(&retry_text, &secret_refs);
+
+                    if should_fallback_without_response_format(json_obj_status, &json_obj_text) {
+                        tracing::warn!(
+                            backend = ?backend,
+                            model = %model_name,
+                            status = %json_obj_status,
+                            "endpoint rejected json_object response_format; retrying without response_format"
+                        );
+                        let (retry_status, retry_text) = send_chat_completion_request(
+                            &client,
+                            &endpoint_url,
+                            backend,
+                            api_key.as_deref(),
+                            &payload_without_format,
+                            &secret_refs,
+                        )?;
+                        if retry_status.is_success() {
+                            return parse_chat_completion_response(&retry_text, &secret_refs);
+                        }
+                        let safe_body = redact_known_secrets(&retry_text, &secret_refs);
+                        let truncated: String = safe_body.chars().take(512).collect();
+                        return Err(HelpyError::Llm(format!(
+                            "LLM endpoint returned HTTP {retry_status}: {truncated}"
+                        )));
+                    }
+
+                    let safe_body = redact_known_secrets(&json_obj_text, &secret_refs);
                     let truncated: String = safe_body.chars().take(512).collect();
                     return Err(HelpyError::Llm(format!(
-                        "LLM endpoint returned HTTP {retry_status}: {truncated}"
+                        "LLM endpoint returned HTTP {json_obj_status}: {truncated}"
                     )));
                 }
 

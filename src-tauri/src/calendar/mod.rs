@@ -1,11 +1,14 @@
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::db::repository::MeetingRepository;
 use crate::domain::MeetingSearchResult;
 use crate::error::{HelpyError, HelpyResult};
-use crate::llm::schema::MeetingInsights;
+use crate::llm::schema::{CalendarEventAction, MeetingInsights};
 
 const ACTION_CHECKS_KEY_PREFIX: &str = "meeting_action_checks:";
 const MAX_RELATED_MEETINGS: usize = 5;
@@ -80,7 +83,7 @@ impl MacOsEventKitProvider {
 #[cfg(target_os = "macos")]
 mod macos_ffi {
     use std::ffi::CStr;
-    use std::os::raw::c_char;
+    use std::os::raw::{c_char, c_int};
 
     extern "C" {
         pub fn helpy_eventkit_upcoming_json(
@@ -89,6 +92,15 @@ mod macos_ffi {
         ) -> *mut c_char;
         pub fn helpy_eventkit_request_access() -> bool;
         pub fn helpy_eventkit_free_string(ptr: *mut c_char);
+        pub fn helpy_eventkit_create_event(
+            title: *const c_char,
+            start_epoch: f64,
+            end_epoch: f64,
+            location: *const c_char,
+            notes: *const c_char,
+            out_buf: *mut c_char,
+            out_buf_len: c_int,
+        ) -> c_int;
     }
 
     pub fn query_upcoming_json(lookback_secs: i64, lookahead_secs: i64) -> Result<String, String> {
@@ -158,6 +170,434 @@ impl CalendarProvider for MockCalendarProvider {
         _lookahead_secs: i64,
     ) -> HelpyResult<CalendarQueryResponse> {
         Ok(self.response.clone())
+    }
+}
+
+/// Parses an event ISO-8601 timestamp (RFC 3339 or naive local `YYYY-MM-DDTHH:MM(:SS)`) to UTC.
+pub fn parse_event_datetime_utc(raw: &str) -> HelpyResult<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(HelpyError::Validation(
+            "calendar event timestamp cannot be empty".to_string(),
+        ));
+    }
+
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Ok(dt.with_timezone(&Utc));
+    }
+
+    const NAIVE_FORMATS: &[&str] = &[
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    ];
+    for fmt in NAIVE_FORMATS {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            let local_dt = Local
+                .from_local_datetime(&naive)
+                .earliest()
+                .or_else(|| Local.from_local_datetime(&naive).latest())
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|| Utc.from_utc_datetime(&naive));
+            return Ok(local_dt);
+        }
+    }
+
+    Err(HelpyError::Validation(format!(
+        "unrecognized calendar ISO timestamp: '{trimmed}'"
+    )))
+}
+
+fn resolve_event_bounds_utc(
+    event: &CalendarEventAction,
+) -> HelpyResult<(DateTime<Utc>, DateTime<Utc>)> {
+    let start_utc = parse_event_datetime_utc(&event.start_iso)?;
+    let fallback_mins = i64::from(event.duration_minutes.max(1));
+    let end_utc = if event.end_iso.trim().is_empty() {
+        start_utc + Duration::minutes(fallback_mins)
+    } else {
+        let parsed = parse_event_datetime_utc(&event.end_iso)?;
+        if parsed <= start_utc {
+            start_utc + Duration::minutes(fallback_mins)
+        } else {
+            parsed
+        }
+    };
+    Ok((start_utc, end_utc))
+}
+
+/// Generates a valid RFC 5545 `.ics` calendar payload (`VCALENDAR`/`VEVENT` with 15m `VALARM`).
+pub fn build_ics_content(event: &CalendarEventAction) -> HelpyResult<String> {
+    let title = event.title.trim();
+    if title.is_empty() {
+        return Err(HelpyError::Validation(
+            "calendar event title cannot be empty".to_string(),
+        ));
+    }
+
+    let (start_utc, end_utc) = resolve_event_bounds_utc(event)?;
+    let dtstamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let dtstart = start_utc.format("%Y%m%dT%H%M%SZ").to_string();
+    let dtend = end_utc.format("%Y%m%dT%H%M%SZ").to_string();
+    let uid = format!("{}@helpy.local", Uuid::new_v4());
+
+    let mut lines = vec![
+        "BEGIN:VCALENDAR".to_string(),
+        "VERSION:2.0".to_string(),
+        "PRODID:-//Helpy//Desktop//EN".to_string(),
+        "CALSCALE:GREGORIAN".to_string(),
+        "METHOD:PUBLISH".to_string(),
+        "BEGIN:VEVENT".to_string(),
+        format!("UID:{uid}"),
+        format!("DTSTAMP:{dtstamp}"),
+        format!("DTSTART:{dtstart}"),
+        format!("DTEND:{dtend}"),
+        format!("SUMMARY:{}", escape_ics_text(title)),
+    ];
+
+    if let Some(ref location) = event.location {
+        let loc_trimmed = location.trim();
+        if !loc_trimmed.is_empty() {
+            lines.push(format!("LOCATION:{}", escape_ics_text(loc_trimmed)));
+        }
+    }
+
+    if let Some(ref notes) = event.notes {
+        let notes_trimmed = notes.trim();
+        if !notes_trimmed.is_empty() {
+            lines.push(format!("DESCRIPTION:{}", escape_ics_text(notes_trimmed)));
+        }
+    }
+
+    let mut seen_emails = HashSet::new();
+    for (idx, email) in event.attendee_emails.iter().enumerate() {
+        let email_trimmed = email.trim();
+        if email_trimmed.is_empty() || !email_trimmed.contains('@') {
+            continue;
+        }
+        if !seen_emails.insert(email_trimmed.to_ascii_lowercase()) {
+            continue;
+        }
+        let cn = event
+            .attendees
+            .get(idx)
+            .map(|n| n.trim())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(email_trimmed);
+        lines.push(format!(
+            "ATTENDEE;CN={};RSVP=TRUE:mailto:{}",
+            escape_ics_param(cn),
+            email_trimmed
+        ));
+    }
+
+    lines.extend([
+        "BEGIN:VALARM".to_string(),
+        "ACTION:DISPLAY".to_string(),
+        "DESCRIPTION:Reminder".to_string(),
+        "TRIGGER:-PT15M".to_string(),
+        "END:VALARM".to_string(),
+        "END:VEVENT".to_string(),
+        "END:VCALENDAR".to_string(),
+    ]);
+
+    Ok(format!("{}\r\n", lines.join("\r\n")))
+}
+
+/// Writes an RFC 5545 `.ics` file for `event` inside `export_dir` and returns its path.
+pub fn write_ics_file(export_dir: &Path, event: &CalendarEventAction) -> HelpyResult<PathBuf> {
+    let content = build_ics_content(event)?;
+    std::fs::create_dir_all(export_dir)?;
+
+    let slug = sanitize_filename_slug(&event.title);
+    let short_id = &Uuid::new_v4().simple().to_string()[..8];
+    let filename = format!("helpy-{slug}-{short_id}.ics");
+    let path = export_dir.join(filename);
+    std::fs::write(&path, content.as_bytes())?;
+    Ok(path)
+}
+
+/// Builds a Google Calendar web composer URL for `event`.
+pub fn build_google_calendar_url(event: &CalendarEventAction) -> String {
+    let mut params = vec![
+        ("action", "TEMPLATE".to_string()),
+        ("text", event.title.trim().to_string()),
+    ];
+
+    if let Ok((start_utc, end_utc)) = resolve_event_bounds_utc(event) {
+        let dates = format!(
+            "{}/{}",
+            start_utc.format("%Y%m%dT%H%M%SZ"),
+            end_utc.format("%Y%m%dT%H%M%SZ")
+        );
+        params.push(("dates", dates));
+    }
+
+    if let Some(ref notes) = event.notes {
+        let trimmed = notes.trim();
+        if !trimmed.is_empty() {
+            params.push(("details", trimmed.to_string()));
+        }
+    }
+
+    if let Some(ref location) = event.location {
+        let trimmed = location.trim();
+        if !trimmed.is_empty() {
+            params.push(("location", trimmed.to_string()));
+        }
+    }
+
+    let valid_emails: Vec<&str> = event
+        .attendee_emails
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && e.contains('@'))
+        .collect();
+    if !valid_emails.is_empty() {
+        params.push(("add", valid_emails.join(",")));
+    }
+
+    let query = params
+        .into_iter()
+        .map(|(k, v)| format!("{k}={}", urlencoding::encode(&v)))
+        .collect::<Vec<_>>()
+        .join("&");
+
+    format!("https://calendar.google.com/calendar/render?{query}")
+}
+
+/// Builds an Outlook Web calendar composer URL for `event`.
+pub fn build_outlook_calendar_url(event: &CalendarEventAction) -> String {
+    let mut params = vec![
+        ("path", "/calendar/action/compose".to_string()),
+        ("rru", "addevent".to_string()),
+        ("subject", event.title.trim().to_string()),
+    ];
+
+    if let Ok((start_utc, end_utc)) = resolve_event_bounds_utc(event) {
+        params.push(("startdt", start_utc.format("%Y-%m-%dT%H:%M:%SZ").to_string()));
+        params.push(("enddt", end_utc.format("%Y-%m-%dT%H:%M:%SZ").to_string()));
+    }
+
+    if let Some(ref notes) = event.notes {
+        let trimmed = notes.trim();
+        if !trimmed.is_empty() {
+            params.push(("body", trimmed.to_string()));
+        }
+    }
+
+    if let Some(ref location) = event.location {
+        let trimmed = location.trim();
+        if !trimmed.is_empty() {
+            params.push(("location", trimmed.to_string()));
+        }
+    }
+
+    let valid_emails: Vec<&str> = event
+        .attendee_emails
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && e.contains('@'))
+        .collect();
+    if !valid_emails.is_empty() {
+        params.push(("to", valid_emails.join(",")));
+    }
+
+    let query = params
+        .into_iter()
+        .map(|(k, v)| format!("{k}={}", urlencoding::encode(&v)))
+        .collect::<Vec<_>>()
+        .join("&");
+
+    format!("https://outlook.live.com/calendar/0/deeplink/compose?{query}")
+}
+
+/// Searches upcoming macOS EventKit calendar attendees matching `query`, returning
+/// `(display_name, email, event_title)` tuples. Never fails or blocks on missing permissions.
+pub fn search_attendee_contacts(query: &str) -> Vec<(String, String, String)> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    let resp = match MacOsEventKitProvider::new().upcoming_events(30 * 86_400, 30 * 86_400) {
+        Ok(r) if r.status == "ok" => r,
+        _ => return Vec::new(),
+    };
+
+    search_attendee_contacts_from_events(trimmed, &resp.events)
+}
+
+/// Pure helper extracting matching `(display_name, email, event_title)` tuples from events.
+pub fn search_attendee_contacts_from_events(
+    query: &str,
+    events: &[CalendarEvent],
+) -> Vec<(String, String, String)> {
+    let q_lower = query.trim().to_ascii_lowercase();
+    if q_lower.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut seen_emails = HashSet::new();
+
+    for event in events {
+        for attendee in &event.attendees {
+            let Some(ref raw_email) = attendee.email else {
+                continue;
+            };
+            let email = raw_email.trim();
+            if email.is_empty() || !email.contains('@') {
+                continue;
+            }
+            let name = attendee
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or(email);
+            let name_lower = name.to_ascii_lowercase();
+            let email_lower = email.to_ascii_lowercase();
+
+            if (name_lower.contains(&q_lower) || email_lower.contains(&q_lower))
+                && seen_emails.insert(email_lower)
+            {
+                out.push((name.to_string(), email.to_string(), event.title.clone()));
+            }
+        }
+    }
+
+    out
+}
+
+/// Creates a native event in Apple Calendar via EventKit FFI and returns the created event identifier.
+pub fn create_apple_calendar_event(event: &CalendarEventAction) -> HelpyResult<String> {
+    let title = event.title.trim();
+    if title.is_empty() {
+        return Err(HelpyError::Validation(
+            "calendar event title cannot be empty".to_string(),
+        ));
+    }
+
+    let (start_utc, end_utc) = resolve_event_bounds_utc(event)?;
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CStr;
+        use std::os::raw::{c_char, c_int};
+
+        let title_c = to_cstring_sanitized(title);
+        let location_c = event
+            .location
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(to_cstring_sanitized);
+        let notes_c = event
+            .notes
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(to_cstring_sanitized);
+
+        let mut out_buf = vec![0u8; 512];
+        let rc = unsafe {
+            macos_ffi::helpy_eventkit_create_event(
+                title_c.as_ptr(),
+                start_utc.timestamp() as f64,
+                end_utc.timestamp() as f64,
+                location_c
+                    .as_ref()
+                    .map_or(std::ptr::null(), |c| c.as_ptr()),
+                notes_c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+                out_buf.as_mut_ptr() as *mut c_char,
+                out_buf.len() as c_int,
+            )
+        };
+
+        let msg = unsafe { CStr::from_ptr(out_buf.as_ptr() as *const c_char) }
+            .to_string_lossy()
+            .trim()
+            .to_string();
+
+        if rc == 0 {
+            Ok(if msg.is_empty() {
+                "created".to_string()
+            } else {
+                msg
+            })
+        } else if rc == -1 {
+            Err(HelpyError::Validation(if msg.is_empty() {
+                "invalid Apple Calendar event parameters".to_string()
+            } else {
+                msg
+            }))
+        } else {
+            Err(HelpyError::Inference(if msg.is_empty() {
+                format!("Apple Calendar EventKit error code {rc}")
+            } else {
+                msg
+            }))
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (start_utc, end_utc);
+        Err(HelpyError::Inference(
+            "Apple Calendar EventKit is only supported on macOS".to_string(),
+        ))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn to_cstring_sanitized(raw: &str) -> std::ffi::CString {
+    let clean: String = raw.chars().filter(|&c| c != '\0').collect();
+    std::ffi::CString::new(clean).unwrap_or_else(|_| std::ffi::CString::new("").unwrap())
+}
+
+fn escape_ics_text(input: &str) -> String {
+    input
+        .replace('\\', "\\\\")
+        .replace("\r\n", "\\n")
+        .replace('\n', "\\n")
+        .replace('\r', "\\n")
+        .replace(';', "\\;")
+        .replace(',', "\\,")
+}
+
+fn escape_ics_param(input: &str) -> String {
+    input
+        .replace('"', "'")
+        .replace(';', " ")
+        .replace(':', " ")
+        .replace('\r', " ")
+        .replace('\n', " ")
+}
+
+fn sanitize_filename_slug(title: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    let trimmed = slug.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "event".to_string()
+    } else {
+        trimmed
     }
 }
 
@@ -324,9 +764,8 @@ mod tests {
     use super::*;
     use crate::db::Database;
     use crate::domain::{MeetingStatus, Speaker};
-    use crate::llm::schema::{
-        ActionItem, ActionOwner, ActionPriority, MeetingLanguage,
-    };
+    use crate::llm::schema::{ActionItem, ActionOwner, ActionPriority, MeetingLanguage};
+    use tempfile::tempdir;
 
     #[test]
     fn v02_p2_calendar_pre_meeting_brief_matches_past_meetings_via_fts5() {
@@ -377,6 +816,7 @@ mod tests {
             ],
             follow_up_suggestions: vec![],
             open_questions: vec![],
+            ..Default::default()
         };
         repo.set_insights_json("mtg-past-1", &serde_json::to_string(&insights).unwrap())
             .unwrap();
@@ -429,5 +869,86 @@ mod tests {
             native_resp.status.as_str(),
             "ok" | "not_determined" | "denied" | "unavailable"
         ));
+    }
+
+    #[test]
+    fn universal_calendar_engine_builds_valid_ics_files_and_provider_urls() {
+        let event = CalendarEventAction {
+            title: "Q4 Sync, Budget; Review".to_string(),
+            start_iso: "2026-10-10T12:00:00Z".to_string(),
+            end_iso: "2026-10-10T12:30:00Z".to_string(),
+            duration_minutes: 30,
+            attendees: vec!["Noelia Garcia".to_string()],
+            attendee_emails: vec!["noelia@acme.com".to_string()],
+            location: Some("Room 4, Madrid".to_string()),
+            notes: Some("Agenda:\n1. Review milestones; confirm dates.".to_string()),
+        };
+
+        let ics = build_ics_content(&event).unwrap();
+        assert!(ics.contains("BEGIN:VCALENDAR\r\n"));
+        assert!(ics.contains("BEGIN:VEVENT\r\n"));
+        assert!(ics.contains("DTSTART:20261010T120000Z\r\n"));
+        assert!(ics.contains("DTEND:20261010T123000Z\r\n"));
+        assert!(ics.contains("SUMMARY:Q4 Sync\\, Budget\\; Review\r\n"));
+        assert!(ics.contains("LOCATION:Room 4\\, Madrid\r\n"));
+        assert!(ics.contains("DESCRIPTION:Agenda:\\n1. Review milestones\\; confirm dates.\r\n"));
+        assert!(ics.contains("ATTENDEE;CN=Noelia Garcia;RSVP=TRUE:mailto:noelia@acme.com\r\n"));
+        assert!(ics.contains("BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"));
+        assert!(ics.ends_with("END:VCALENDAR\r\n"));
+
+        let dir = tempdir().unwrap();
+        let ics_path = write_ics_file(dir.path(), &event).unwrap();
+        assert!(ics_path.exists());
+        assert_eq!(ics_path.extension().and_then(|e| e.to_str()), Some("ics"));
+        let disk_content = std::fs::read_to_string(&ics_path).unwrap();
+        assert!(disk_content.contains("SUMMARY:Q4 Sync\\, Budget\\; Review"));
+
+        let gcal_url = build_google_calendar_url(&event);
+        assert!(gcal_url.starts_with("https://calendar.google.com/calendar/render?action=TEMPLATE"));
+        assert!(gcal_url.contains("dates=20261010T120000Z%2F20261010T123000Z"));
+        assert!(gcal_url.contains("add=noelia%40acme.com"));
+
+        let outlook_url = build_outlook_calendar_url(&event);
+        assert!(outlook_url.starts_with("https://outlook.live.com/calendar/0/deeplink/compose?"));
+        assert!(outlook_url.contains("startdt=2026-10-10T12%3A00%3A00Z"));
+        assert!(outlook_url.contains("enddt=2026-10-10T12%3A30%3A00Z"));
+        assert!(outlook_url.contains("to=noelia%40acme.com"));
+
+        // Local naive ISO timestamp without timezone parses cleanly too
+        let local_evt = CalendarEventAction {
+            title: "Call with Noelia".to_string(),
+            start_iso: "2026-10-10T12:00".to_string(),
+            end_iso: "".to_string(),
+            duration_minutes: 45,
+            ..Default::default()
+        };
+        let local_ics = build_ics_content(&local_evt).unwrap();
+        assert!(local_ics.contains("DTSTART:"));
+        assert!(local_ics.contains("DTEND:"));
+
+        // Attendee extraction helper
+        let matches = search_attendee_contacts_from_events(
+            "alice",
+            &[CalendarEvent {
+                id: "e1".to_string(),
+                title: "Acme Sync".to_string(),
+                start_at: 100,
+                end_at: 200,
+                attendees: vec![CalendarAttendee {
+                    name: Some("Alice Carter".to_string()),
+                    email: Some("alice@acme.com".to_string()),
+                }],
+                notes: None,
+                meeting_url: None,
+            }],
+        );
+        assert_eq!(
+            matches,
+            vec![(
+                "Alice Carter".to_string(),
+                "alice@acme.com".to_string(),
+                "Acme Sync".to_string()
+            )]
+        );
     }
 }

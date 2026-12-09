@@ -9,6 +9,7 @@ import type {
   AudioDiagnosticReport,
   AudioLevels,
   AuthSession,
+  CalendarActionRequest,
   CalendarEvent,
   CalendarQueryResponse,
   CompanionReply,
@@ -17,6 +18,7 @@ import type {
   DetectedCallEvent,
   DispatchReceipt,
   DispatchUpdatedEvent,
+  EmailActionRequest,
   HardwareProfile,
   LocalModelPack,
   LocalRuntimeStatus,
@@ -30,6 +32,7 @@ import type {
   ModelPreset,
   PreMeetingBrief,
   ProjectTelemetryRollup,
+  ResolvedContact,
   RuntimeProgressEvent,
   ShareLinkReceipt,
   SignInRequest,
@@ -114,6 +117,16 @@ export interface HelpyClient {
     priority?: string | null;
     openInBrowser?: boolean | null;
   }): Promise<ActionCardExecutionReceipt>;
+  searchContacts(query: string): Promise<ResolvedContact[]>;
+  saveContact(
+    displayName: string,
+    email: string,
+    organization?: string | null
+  ): Promise<ResolvedContact>;
+  executeEmailAction(request: EmailActionRequest): Promise<ActionCardExecutionReceipt>;
+  executeCalendarAction(
+    request: CalendarActionRequest
+  ): Promise<ActionCardExecutionReceipt>;
   setMeetingProject(meetingId: string, projectName: string): Promise<string>;
   onMeetingStateChanged(cb: (meeting: Meeting) => void): Promise<() => void>;
   onAudioLevels(cb: (levels: AudioLevels) => void): Promise<() => void>;
@@ -386,6 +399,32 @@ class TauriHelpyClient implements HelpyClient {
       priority: params.priority ?? null,
       openInBrowser: params.openInBrowser ?? null,
     });
+  }
+
+  searchContacts(query: string): Promise<ResolvedContact[]> {
+    return invoke<ResolvedContact[]>("search_contacts", { query });
+  }
+
+  saveContact(
+    displayName: string,
+    email: string,
+    organization?: string | null
+  ): Promise<ResolvedContact> {
+    return invoke<ResolvedContact>("save_contact", {
+      displayName,
+      email,
+      organization: organization ?? null,
+    });
+  }
+
+  executeEmailAction(request: EmailActionRequest): Promise<ActionCardExecutionReceipt> {
+    return invoke<ActionCardExecutionReceipt>("execute_email_action", { request });
+  }
+
+  executeCalendarAction(
+    request: CalendarActionRequest
+  ): Promise<ActionCardExecutionReceipt> {
+    return invoke<ActionCardExecutionReceipt>("execute_calendar_action", { request });
   }
 
   setMeetingProject(meetingId: string, projectName: string): Promise<string> {
@@ -856,6 +895,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
     theme: "dark",
     custom_vocabulary: null,
     ui_language: "en",
+    stt_language: "auto",
     local_runtime_pack: "auto",
     sync_api_url: "http://127.0.0.1:8787",
     low_impact_mode: true,
@@ -869,24 +909,24 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       name: "Helpy Compact Local",
       vad_component: "Silero VAD v5 ONNX",
       stt_component: "Whisper Small Q5",
-      llm_component: "Gemma 3 4B Q4",
+      llm_component: "Qwen 2.5 1.5B Instruct Q4_K_M",
       disk_mb: 2850,
       peak_ram_mb: 1450,
       recommended_min_ram_gb: 8,
       description:
-        "Low-footprint local stack for 8-11 GB machines: Silero VAD v5 ONNX, Whisper Small Q5, and Gemma 3 4B Q4.",
+        "Fast 1.1 GB local stack for 8+ GB Macs: Silero VAD v5 ONNX, Whisper Small Q5, and Qwen 2.5 1.5B Instruct Q4_K_M.",
     },
     {
       id: "helpy-pro-local",
       name: "Helpy Pro Local",
       vad_component: "Silero VAD v5 ONNX",
       stt_component: "Whisper Large v3 Turbo Q5",
-      llm_component: "Qwen 2.5 7B Instruct Q4_K_M",
+      llm_component: "Qwen 2.5 3B Instruct Q4_K_M",
       disk_mb: 5400,
       peak_ram_mb: 1650,
       recommended_min_ram_gb: 12,
       description:
-        "High-accuracy local stack for 12+ GB machines: Silero VAD v5 ONNX, Whisper Large v3 Turbo Q5, and Qwen 2.5 7B Instruct Q4_K_M.",
+        "Recommended 1.9 GB balanced local stack for 12+ GB Macs: Silero VAD v5 ONNX, Whisper Large v3 Turbo Q5, and Qwen 2.5 3B Instruct Q4_K_M.",
     },
     {
       id: "helpy-ultra-local",
@@ -898,7 +938,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       peak_ram_mb: 4800,
       recommended_min_ram_gb: 16,
       description:
-        "Maximum-accuracy 4.7 GB local 7B model for 16+ GB Macs: deep meeting synthesis & bilingual Q&A via Metal.",
+        "Maximum-accuracy 4.7 GB local stack for 16+ GB Macs: Whisper Large v3 Turbo Q5 + Qwen 2.5 7B Instruct Q4_K_M via Apple Metal.",
     },
   ];
   const hardwareProfile: HardwareProfile = {
@@ -1046,6 +1086,45 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
 
   const dismissedApps = new Map<string, number>();
   const meetingProjects = new Map<string, string>();
+  const savedContacts: ResolvedContact[] = [
+    {
+      display_name: "Noelia Garcia",
+      email: "noelia@empresa.com",
+      organization: "Empresa",
+      source: "macos_contacts",
+    },
+    {
+      display_name: "Carlos Ruiz",
+      email: "carlos@acme.com",
+      organization: "Acme",
+      source: "calendar_history",
+    },
+  ];
+
+  const upsertContact = (
+    displayName: string,
+    email: string,
+    organization?: string | null,
+    source = "helpy_directory"
+  ): ResolvedContact => {
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanName = displayName.trim() || cleanEmail;
+    const existingIdx = savedContacts.findIndex(
+      (c) => c.email.toLowerCase() === cleanEmail
+    );
+    const entry: ResolvedContact = {
+      display_name: cleanName,
+      email: email.trim(),
+      organization: organization?.trim() || null,
+      source,
+    };
+    if (existingIdx >= 0) {
+      savedContacts[existingIdx] = entry;
+    } else {
+      savedContacts.unshift(entry);
+    }
+    return { ...entry };
+  };
 
   const resolveProjectName = (meeting: Meeting, parsed: MeetingInsights | null): string => {
     const explicit = meetingProjects.get(meeting.id)?.trim();
@@ -2531,6 +2610,9 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
           },
         ],
         open_questions: lines.filter((l) => l.endsWith("?")),
+        email_drafts: [],
+        calendar_events: [],
+        generation_source: "offline_structured",
       };
       meeting.status = "READY_FOR_REVIEW";
       meeting.ended_at = meeting.ended_at ?? Math.floor(Date.now() / 1000);
@@ -2758,6 +2840,197 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         summary: `Prepared action '${params.title}' for ${target}.`,
         launch_url: null,
         external_id: null,
+        clipboard_text: `${params.title}\n\n${params.body}`,
+      };
+    },
+
+    async searchContacts(query: string): Promise<ResolvedContact[]> {
+      const q = query.trim().toLowerCase();
+      if (!q) {
+        return savedContacts.slice(0, 8).map((c) => ({ ...c }));
+      }
+      const tokens = q.split(/\s+/).filter(Boolean);
+      return savedContacts
+        .filter((c) => {
+          const haystack = `${c.display_name} ${c.email} ${c.organization ?? ""}`.toLowerCase();
+          return tokens.some((tok) => haystack.includes(tok));
+        })
+        .slice(0, 8)
+        .map((c) => ({ ...c }));
+    },
+
+    async saveContact(
+      displayName: string,
+      email: string,
+      organization?: string | null
+    ): Promise<ResolvedContact> {
+      return upsertContact(displayName, email, organization, "helpy_directory");
+    },
+
+    async executeEmailAction(
+      request: EmailActionRequest
+    ): Promise<ActionCardExecutionReceipt> {
+      const toEmail = request.to_email.trim();
+      const toName = request.to_name.trim();
+      if (toEmail) {
+        upsertContact(toName || toEmail, toEmail, null, "helpy_directory");
+      }
+
+      const encTo = encodeURIComponent(toEmail);
+      const encSub = encodeURIComponent(request.subject.trim());
+      const encBody = encodeURIComponent(request.body.trim());
+      const fullClipboard = `To: ${toName ? `${toName} <${toEmail}>` : toEmail}\nSubject: ${request.subject.trim()}\n\n${request.body.trim()}`;
+
+      if (request.target === "copy") {
+        return {
+          target: "copy",
+          mode: "clipboard",
+          summary: `Copied email draft for ${toEmail || toName || "recipient"}.`,
+          launch_url: null,
+          external_id: null,
+          clipboard_text: fullClipboard,
+        };
+      }
+
+      if (request.target === "apple_mail") {
+        return {
+          target: "apple_mail",
+          mode: "deeplink",
+          summary: `Opened Apple Mail compose draft to ${toEmail || toName}.`,
+          launch_url: `mailto:${encTo}?subject=${encSub}&body=${encBody}`,
+          external_id: null,
+          clipboard_text: null,
+        };
+      }
+
+      if (request.target === "gmail") {
+        return {
+          target: "gmail",
+          mode: "deeplink",
+          summary: `Opened Gmail compose draft to ${toEmail || toName}.`,
+          launch_url: `https://mail.google.com/mail/?view=cm&fs=1&to=${encTo}&su=${encSub}&body=${encBody}`,
+          external_id: null,
+          clipboard_text: null,
+        };
+      }
+
+      if (request.target === "outlook") {
+        return {
+          target: "outlook",
+          mode: "deeplink",
+          summary: `Opened Outlook compose draft to ${toEmail || toName}.`,
+          launch_url: `https://outlook.office.com/mail/deeplink/compose?to=${encTo}&subject=${encSub}&body=${encBody}`,
+          external_id: null,
+          clipboard_text: null,
+        };
+      }
+
+      // smtp
+      const smtpConnector = connectors.find(
+        (c) => c.enabled && c.connector_type.toLowerCase() === "smtp"
+      );
+      if (request.meeting_id && smtpConnector) {
+        const logs = dispatchLogsByMeeting.get(request.meeting_id) ?? [];
+        const sentAt = Math.floor(Date.now() / 1000);
+        const externalId = `smtp-${sentAt}`;
+        logs.push({
+          id: `log-email-${sentAt}`,
+          meeting_id: request.meeting_id,
+          connector_id: smtpConnector.id,
+          idempotency_key: `email:${request.meeting_id}:${toEmail}:${sentAt}`,
+          status: "SENT",
+          error_message: null,
+          sent_at: sentAt,
+        });
+        dispatchLogsByMeeting.set(request.meeting_id, logs);
+        return {
+          target: "smtp",
+          mode: "connector",
+          summary: `Sent email to ${toEmail} via ${smtpConnector.name}.`,
+          launch_url: null,
+          external_id: externalId,
+          clipboard_text: null,
+        };
+      }
+
+      return {
+        target: "smtp",
+        mode: "clipboard",
+        summary: `Prepared SMTP email draft for ${toEmail || toName}.`,
+        launch_url: null,
+        external_id: null,
+        clipboard_text: fullClipboard,
+      };
+    },
+
+    async executeCalendarAction(
+      request: CalendarActionRequest
+    ): Promise<ActionCardExecutionReceipt> {
+      const encTitle = encodeURIComponent(request.title.trim());
+      const encLocation = encodeURIComponent((request.location ?? "").trim());
+      const encNotes = encodeURIComponent((request.notes ?? "").trim());
+      const formatCalStamp = (iso: string) =>
+        iso.replace(/[-:]/g, "").replace(/\.\d+/, "");
+      const startStamp = formatCalStamp(request.start_iso);
+      const endStamp = formatCalStamp(request.end_iso);
+
+      if (request.target === "google_calendar") {
+        const attendeesParam =
+          request.attendee_emails && request.attendee_emails.length > 0
+            ? `&add=${encodeURIComponent(request.attendee_emails.join(","))}`
+            : "";
+        return {
+          target: "google_calendar",
+          mode: "deeplink",
+          summary: `Opened Google Calendar event '${request.title}'.`,
+          launch_url: `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encTitle}&dates=${startStamp}/${endStamp}&location=${encLocation}&details=${encNotes}${attendeesParam}`,
+          external_id: null,
+          clipboard_text: null,
+        };
+      }
+
+      if (request.target === "outlook_calendar") {
+        return {
+          target: "outlook_calendar",
+          mode: "deeplink",
+          summary: `Opened Outlook Calendar event '${request.title}'.`,
+          launch_url: `https://outlook.office.com/calendar/0/deeplink/compose?subject=${encTitle}&startdt=${encodeURIComponent(request.start_iso)}&enddt=${encodeURIComponent(request.end_iso)}&location=${encLocation}&body=${encNotes}`,
+          external_id: null,
+          clipboard_text: null,
+        };
+      }
+
+      if (request.target === "ics") {
+        const icsContent = [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "PRODID:-//Helpy//Smart Calendar//EN",
+          "BEGIN:VEVENT",
+          `SUMMARY:${request.title}`,
+          `DTSTART:${startStamp}`,
+          `DTEND:${endStamp}`,
+          ...(request.location ? [`LOCATION:${request.location}`] : []),
+          ...(request.notes ? [`DESCRIPTION:${request.notes}`] : []),
+          "END:VEVENT",
+          "END:VCALENDAR",
+        ].join("\r\n");
+        return {
+          target: "ics",
+          mode: "ics_file",
+          summary: `Exported .ics invite for '${request.title}'.`,
+          launch_url: null,
+          external_id: `ics-${Date.now()}`,
+          clipboard_text: icsContent,
+        };
+      }
+
+      return {
+        target: "apple_calendar",
+        mode: "eventkit",
+        summary: `Added '${request.title}' to Apple Calendar.`,
+        launch_url: null,
+        external_id: `evt-${Date.now()}`,
+        clipboard_text: null,
       };
     },
 

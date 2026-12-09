@@ -3,12 +3,17 @@ use serde_json::{json, Value};
 
 use crate::error::{HelpyError, HelpyResult};
 
+fn default_event_duration_minutes() -> u32 {
+    30
+}
+
 /// Detected or requested primary language of the meeting insights.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MeetingLanguage {
     Es,
     En,
+    #[default]
     Auto,
 }
 
@@ -42,7 +47,6 @@ pub enum SuggestionType {
 
 /// Single actionable task item from Section 4 JSON schema.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ActionItem {
     pub task: String,
     pub owner: ActionOwner,
@@ -53,7 +57,6 @@ pub struct ActionItem {
 
 /// Actionable follow-up suggestion from Section 4 JSON schema.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct FollowUpSuggestion {
     #[serde(rename = "type")]
     pub kind: SuggestionType,
@@ -61,9 +64,53 @@ pub struct FollowUpSuggestion {
     pub suggested_content: String,
 }
 
-/// Strict Section 4 structured meeting insights returned by the LLM engine.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// Structured email draft action extracted from spoken or written requests.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct EmailDraftAction {
+    pub recipient_name: String,
+    #[serde(default)]
+    pub recipient_email: Option<String>,
+    pub subject: String,
+    pub body: String,
+    #[serde(default)]
+    pub context_reason: Option<String>,
+}
+
+/// Structured calendar event action extracted from scheduling requests.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CalendarEventAction {
+    pub title: String,
+    pub start_iso: String,
+    pub end_iso: String,
+    #[serde(default = "default_event_duration_minutes")]
+    pub duration_minutes: u32,
+    #[serde(default)]
+    pub attendees: Vec<String>,
+    #[serde(default)]
+    pub attendee_emails: Vec<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+impl Default for CalendarEventAction {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            start_iso: String::new(),
+            end_iso: String::new(),
+            duration_minutes: default_event_duration_minutes(),
+            attendees: Vec::new(),
+            attendee_emails: Vec::new(),
+            location: None,
+            notes: None,
+        }
+    }
+}
+
+/// Section 4 structured meeting insights returned by the LLM engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct MeetingInsights {
     pub title: String,
     pub language: MeetingLanguage,
@@ -72,11 +119,18 @@ pub struct MeetingInsights {
     pub action_items: Vec<ActionItem>,
     pub follow_up_suggestions: Vec<FollowUpSuggestion>,
     pub open_questions: Vec<String>,
+    #[serde(default)]
+    pub email_drafts: Vec<EmailDraftAction>,
+    #[serde(default)]
+    pub calendar_events: Vec<CalendarEventAction>,
+    #[serde(default)]
+    pub generation_source: Option<String>,
 }
 
-/// Strips optional markdown code fences, strictly parses `MeetingInsights`, and validates required fields.
+/// Strips optional markdown code fences, extracts the outermost JSON object, parses
+/// `MeetingInsights`, and validates required semantic fields.
 pub fn parse_and_validate_insights(raw: &str) -> HelpyResult<MeetingInsights> {
-    let cleaned = strip_markdown_json_fences(raw);
+    let cleaned = extract_json_payload(raw);
     if cleaned.is_empty() {
         return Err(HelpyError::Validation(
             "LLM response is empty; expected Section 4 insights JSON".to_string(),
@@ -125,10 +179,52 @@ pub fn validate_insights(insights: &MeetingInsights) -> HelpyResult<()> {
         }
     }
 
+    for (idx, draft) in insights.email_drafts.iter().enumerate() {
+        let has_recipient = !draft.recipient_name.trim().is_empty()
+            || draft
+                .recipient_email
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|e| !e.is_empty());
+        if !has_recipient {
+            return Err(HelpyError::Validation(format!(
+                "email_drafts[{idx}] must include recipient_name or recipient_email"
+            )));
+        }
+        if draft.subject.trim().is_empty() {
+            return Err(HelpyError::Validation(format!(
+                "email_drafts[{idx}].subject must be non-empty"
+            )));
+        }
+        if draft.body.trim().is_empty() {
+            return Err(HelpyError::Validation(format!(
+                "email_drafts[{idx}].body must be non-empty"
+            )));
+        }
+    }
+
+    for (idx, event) in insights.calendar_events.iter().enumerate() {
+        if event.title.trim().is_empty() {
+            return Err(HelpyError::Validation(format!(
+                "calendar_events[{idx}].title must be non-empty"
+            )));
+        }
+        if event.start_iso.trim().is_empty() {
+            return Err(HelpyError::Validation(format!(
+                "calendar_events[{idx}].start_iso must be non-empty"
+            )));
+        }
+        if event.end_iso.trim().is_empty() {
+            return Err(HelpyError::Validation(format!(
+                "calendar_events[{idx}].end_iso must be non-empty"
+            )));
+        }
+    }
+
     Ok(())
 }
 
-/// Returns the strict JSON Schema object used for OpenAI-compatible structured outputs.
+/// Returns the JSON Schema object used for OpenAI-compatible structured outputs.
 pub fn insights_json_schema() -> Value {
     json!({
         "type": "object",
@@ -140,7 +236,9 @@ pub fn insights_json_schema() -> Value {
             "key_decisions",
             "action_items",
             "follow_up_suggestions",
-            "open_questions"
+            "open_questions",
+            "email_drafts",
+            "calendar_events"
         ],
         "properties": {
             "title": {
@@ -218,9 +316,109 @@ pub fn insights_json_schema() -> Value {
                 "items": {
                     "type": "string"
                 }
+            },
+            "email_drafts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                        "recipient_name",
+                        "recipient_email",
+                        "subject",
+                        "body",
+                        "context_reason"
+                    ],
+                    "properties": {
+                        "recipient_name": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "recipient_email": {
+                            "type": ["string", "null"]
+                        },
+                        "subject": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "body": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "context_reason": {
+                            "type": ["string", "null"]
+                        }
+                    }
+                }
+            },
+            "calendar_events": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                        "title",
+                        "start_iso",
+                        "end_iso",
+                        "duration_minutes",
+                        "attendees",
+                        "attendee_emails",
+                        "location",
+                        "notes"
+                    ],
+                    "properties": {
+                        "title": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "start_iso": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "end_iso": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "duration_minutes": {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "attendees": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "attendee_emails": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "location": {
+                            "type": ["string", "null"]
+                        },
+                        "notes": {
+                            "type": ["string", "null"]
+                        }
+                    }
+                }
             }
         }
     })
+}
+
+/// Strips markdown fences and extracts the outermost balanced `{ ... }` JSON object
+/// even if the model wraps it with natural language prose.
+pub fn extract_json_payload(raw: &str) -> &str {
+    let fenced_stripped = strip_markdown_json_fences(raw);
+    if fenced_stripped.is_empty() {
+        return "";
+    }
+    if let Some(obj) = find_outermost_json_object(fenced_stripped) {
+        return obj;
+    }
+    fenced_stripped
 }
 
 fn strip_markdown_json_fences(raw: &str) -> &str {
@@ -244,4 +442,51 @@ fn strip_markdown_json_fences(raw: &str) -> &str {
         return body.trim();
     }
     trimmed
+}
+
+fn find_outermost_json_object(input: &str) -> Option<&str> {
+    let mut in_string = false;
+    let mut escape_next = false;
+    let mut depth = 0usize;
+    let mut start_idx: Option<usize> = None;
+
+    for (idx, ch) in input.char_indices() {
+        if in_string {
+            if escape_next {
+                escape_next = false;
+            } else if ch == '\\' {
+                escape_next = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+
+        match ch {
+            '"' => {
+                if start_idx.is_some() {
+                    in_string = true;
+                }
+            }
+            '{' => {
+                if depth == 0 {
+                    start_idx = Some(idx);
+                }
+                depth += 1;
+            }
+            '}' => {
+                if depth > 0 {
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Some(start) = start_idx {
+                            return Some(&input[start..idx + ch.len_utf8()]);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    None
 }

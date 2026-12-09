@@ -788,6 +788,7 @@ mod tests {
                     suggested_content: "Please review the attached release checklist.".to_string(),
                 }],
                 open_questions: vec!["Should we enable auto_dispatch by default?".to_string()],
+                ..Default::default()
             },
             rendered_override: None,
             dry_run: false,

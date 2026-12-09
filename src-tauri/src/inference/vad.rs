@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::f32::consts::PI;
 use std::path::Path;
 
@@ -25,6 +26,7 @@ pub trait VadEngine: Send + Sync {
 pub struct AdaptiveFrameVad {
     sample_rate: u32,
     min_rms_threshold: f32,
+    initial_noise_floor_rms: f32,
     noise_floor_rms: f32,
     noise_margin_multiplier: f32,
     min_speech_band_ratio: f32,
@@ -44,6 +46,7 @@ impl AdaptiveFrameVad {
         Self {
             sample_rate: sample_rate.max(8_000),
             min_rms_threshold: 0.008,
+            initial_noise_floor_rms: 0.002,
             noise_floor_rms: 0.002,
             noise_margin_multiplier: 2.5,
             min_speech_band_ratio: 0.45,
@@ -57,6 +60,7 @@ impl AdaptiveFrameVad {
         Self {
             sample_rate: sample_rate.max(8_000),
             min_rms_threshold: 0.0025,
+            initial_noise_floor_rms: 0.0008,
             noise_floor_rms: 0.0008,
             noise_margin_multiplier: 1.65,
             min_speech_band_ratio: 0.22,
@@ -146,7 +150,7 @@ impl VadEngine for AdaptiveFrameVad {
     }
 
     fn reset(&mut self) {
-        self.noise_floor_rms = 0.002;
+        self.noise_floor_rms = self.initial_noise_floor_rms;
     }
 }
 
@@ -436,16 +440,19 @@ impl Default for SpeechChunkerConfig {
 }
 
 impl SpeechChunkerConfig {
-    /// Responsive chunking window so live captions appear every 2.5-8 seconds while speaking.
+    /// Responsive chunking window so live captions appear every 2.5-14 seconds while speaking.
     pub fn live_interactive() -> Self {
         Self {
             min_burst_ms: 2_500,
-            max_burst_ms: 8_000,
-            hangover_ms: 700,
+            max_burst_ms: 14_000,
+            hangover_ms: 900,
             sample_rate: TARGET_SAMPLE_RATE_HZ,
         }
     }
 }
+
+const PRE_ROLL_MAX_MS: u64 = 300;
+const TRAILING_PAD_MS: u64 = 180;
 
 #[derive(Debug, Default)]
 struct SpeakerTrackBuffer {
@@ -453,22 +460,28 @@ struct SpeakerTrackBuffer {
     start_ms: u64,
     last_voiced_end_ms: u64,
     trailing_silence_ms: u64,
+    pre_roll: VecDeque<(u64, Vec<f32>)>,
     samples: Vec<f32>,
 }
 
 impl SpeakerTrackBuffer {
-    fn take_burst(&mut self, speaker: Speaker) -> Option<SpeechBurst> {
+    fn take_burst(&mut self, speaker: Speaker, sample_rate: u32) -> Option<SpeechBurst> {
         if !self.active || self.samples.is_empty() {
             self.active = false;
             self.trailing_silence_ms = 0;
             self.samples.clear();
             return None;
         }
+        let mut samples = std::mem::take(&mut self.samples);
+        let pad_samples = ((u64::from(sample_rate) * TRAILING_PAD_MS) / 1000) as usize;
+        if pad_samples > 0 {
+            samples.resize(samples.len() + pad_samples, 0.0f32);
+        }
         let burst = SpeechBurst {
             speaker,
             start_ms: self.start_ms,
             end_ms: self.last_voiced_end_ms,
-            samples: std::mem::take(&mut self.samples),
+            samples,
         };
         self.active = false;
         self.trailing_silence_ms = 0;
@@ -477,7 +490,7 @@ impl SpeakerTrackBuffer {
 }
 
 /// Accumulates voiced 30 ms frames per speaker channel (`Me` / `Others`) into
-/// 15s-30s `SpeechBurst` chunks while discarding silence frames.
+/// contiguous `SpeechBurst` chunks while preserving pre-roll onsets and inter-word pauses.
 #[derive(Debug)]
 pub struct SpeechChunker {
     config: SpeechChunkerConfig,
@@ -519,15 +532,24 @@ impl SpeechChunker {
         let min_burst_ms = self.config.min_burst_ms;
         let max_burst_ms = self.config.max_burst_ms.max(min_burst_ms);
         let hangover_ms = self.config.hangover_ms;
-        let sr = u64::from(self.config.sample_rate.max(1));
+        let sample_rate = self.config.sample_rate.max(1);
+        let sr = u64::from(sample_rate);
+        let max_pre_roll_frames = (PRE_ROLL_MAX_MS / frame_ms.max(1)).clamp(1, 20) as usize;
 
         let track = self.track_mut(frame.speaker);
         if is_speech {
             if !track.active {
                 track.active = true;
-                track.start_ms = frame.timestamp_ms;
                 track.samples.clear();
                 track.trailing_silence_ms = 0;
+                if let Some((first_ts, _)) = track.pre_roll.front() {
+                    track.start_ms = *first_ts;
+                    while let Some((_, pre_samples)) = track.pre_roll.pop_front() {
+                        track.samples.extend_from_slice(&pre_samples);
+                    }
+                } else {
+                    track.start_ms = frame.timestamp_ms;
+                }
             }
             track.samples.extend_from_slice(&frame.samples);
             track.last_voiced_end_ms = frame.timestamp_ms + frame_ms;
@@ -535,17 +557,27 @@ impl SpeechChunker {
 
             let accumulated_ms = (track.samples.len() as u64 * 1000) / sr;
             if accumulated_ms >= max_burst_ms {
-                return track.take_burst(frame.speaker);
+                return track.take_burst(frame.speaker, sample_rate);
+            }
+            None
+        } else if track.active {
+            // Preserve inter-word micro-pauses and hangover frames inside the active burst
+            // so Whisper does not receive destructively spliced words.
+            track.samples.extend_from_slice(&frame.samples);
+            track.trailing_silence_ms += frame_ms;
+            let accumulated_ms = (track.samples.len() as u64 * 1000) / sr;
+            if (accumulated_ms >= min_burst_ms && track.trailing_silence_ms >= hangover_ms)
+                || accumulated_ms >= max_burst_ms
+            {
+                return track.take_burst(frame.speaker, sample_rate);
             }
             None
         } else {
-            if !track.active {
-                return None;
-            }
-            track.trailing_silence_ms += frame_ms;
-            let accumulated_ms = (track.samples.len() as u64 * 1000) / sr;
-            if accumulated_ms >= min_burst_ms && track.trailing_silence_ms >= hangover_ms {
-                return track.take_burst(frame.speaker);
+            track
+                .pre_roll
+                .push_back((frame.timestamp_ms, frame.samples.clone()));
+            while track.pre_roll.len() > max_pre_roll_frames {
+                track.pre_roll.pop_front();
             }
             None
         }
@@ -562,13 +594,118 @@ impl SpeechChunker {
     /// Flushes any remaining buffered voiced audio across both speaker channels on Stop.
     pub fn flush_all(&mut self) -> Vec<SpeechBurst> {
         let mut bursts = Vec::new();
-        if let Some(b) = self.me.take_burst(Speaker::Me) {
+        let sample_rate = self.config.sample_rate.max(1);
+        if let Some(b) = self.me.take_burst(Speaker::Me, sample_rate) {
             bursts.push(b);
         }
-        if let Some(b) = self.others.take_burst(Speaker::Others) {
+        if let Some(b) = self.others.take_burst(Speaker::Others, sample_rate) {
             bursts.push(b);
         }
         bursts.sort_by_key(|b| (b.start_ms, b.speaker.as_str()));
         bursts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::SAMPLES_PER_FRAME;
+
+    #[test]
+    fn adaptive_vad_reset_restores_initial_noise_floor() {
+        let mut live = AdaptiveFrameVad::new_live_mic(TARGET_SAMPLE_RATE_HZ);
+        assert!((live.initial_noise_floor_rms - 0.0008).abs() < 1e-6);
+
+        // Feed louder sub-threshold noise to adapt noise_floor_rms upward.
+        let loud_noise = vec![0.0022f32; SAMPLES_PER_FRAME];
+        for _ in 0..20 {
+            let _ = live.is_speech(&loud_noise).unwrap();
+        }
+        assert!(live.noise_floor_rms > 0.0008);
+
+        live.reset();
+        assert!((live.noise_floor_rms - 0.0008).abs() < 1e-6);
+    }
+
+    #[test]
+    fn speech_chunker_captures_pre_roll_and_preserves_inter_word_silence() {
+        let mut chunker = SpeechChunker::new(SpeechChunkerConfig::live_interactive());
+        assert_eq!(chunker.config.min_burst_ms, 2_500);
+        assert_eq!(chunker.config.max_burst_ms, 14_000);
+        assert_eq!(chunker.config.hangover_ms, 900);
+
+        // Feed 12 silence frames (360 ms) with distinct sentinel values so we can verify 300 ms pre-roll.
+        for idx in 0..12u64 {
+            let val = (idx + 1) as f32 * 0.0001;
+            let frame = AudioFrame {
+                speaker: Speaker::Me,
+                samples: vec![val; SAMPLES_PER_FRAME],
+                timestamp_ms: idx * 30,
+            };
+            assert!(chunker.push_frame(&frame, false).is_none());
+        }
+
+        // Feed 50 speech frames (1500 ms).
+        for idx in 12..62u64 {
+            let frame = AudioFrame {
+                speaker: Speaker::Me,
+                samples: vec![0.15f32; SAMPLES_PER_FRAME],
+                timestamp_ms: idx * 30,
+            };
+            assert!(chunker.push_frame(&frame, true).is_none());
+        }
+
+        // Feed a 300 ms inter-word micro-pause (10 silence frames, well below 900 ms hangover).
+        // These frames MUST be preserved inside the burst rather than spliced out.
+        for idx in 62..72u64 {
+            let frame = AudioFrame {
+                speaker: Speaker::Me,
+                samples: vec![0.0005f32; SAMPLES_PER_FRAME],
+                timestamp_ms: idx * 30,
+            };
+            assert!(chunker.push_frame(&frame, false).is_none());
+        }
+
+        // Feed 40 more speech frames (1200 ms) so active duration exceeds min_burst_ms (2500 ms).
+        for idx in 72..112u64 {
+            let frame = AudioFrame {
+                speaker: Speaker::Me,
+                samples: vec![0.20f32; SAMPLES_PER_FRAME],
+                timestamp_ms: idx * 30,
+            };
+            assert!(chunker.push_frame(&frame, true).is_none());
+        }
+
+        // Feed 30 silence frames (900 ms) to trigger hangover emission.
+        let mut emitted = None;
+        for idx in 112..142u64 {
+            let frame = AudioFrame {
+                speaker: Speaker::Me,
+                samples: vec![0.0f32; SAMPLES_PER_FRAME],
+                timestamp_ms: idx * 30,
+            };
+            if let Some(burst) = chunker.push_frame(&frame, false) {
+                emitted = Some(burst);
+                break;
+            }
+        }
+
+        let burst = emitted.expect("expected burst emission after 900 ms hangover");
+        // Pre-roll kept last 10 of 12 silence frames -> starts at frame 2 (ts = 60 ms).
+        assert_eq!(burst.start_ms, 60);
+        assert_eq!(burst.end_ms, 112 * 30);
+        // Total frames = 10 (pre-roll) + 50 (speech) + 10 (inter-word pause) + 40 (speech) + 30 (hangover) = 140 frames
+        // plus 180 ms trailing zero padding (2880 samples).
+        let expected_samples = 140 * SAMPLES_PER_FRAME + (16_000 * 180) / 1000;
+        assert_eq!(burst.samples.len(), expected_samples);
+        // Verify first pre-roll sample came from frame 2 (val = 0.0003).
+        assert!((burst.samples[0] - 0.0003).abs() < 1e-6);
+        // Verify inter-word micro-pause at frame offset 60 (10 pre-roll + 50 speech) was preserved.
+        let pause_offset = 60 * SAMPLES_PER_FRAME;
+        assert!((burst.samples[pause_offset] - 0.0005).abs() < 1e-6);
+        // Verify trailing 180 ms padding is zero.
+        assert!(burst.samples[burst.samples.len() - 2880..]
+            .iter()
+            .all(|&s| s == 0.0));
     }
 }

@@ -2,7 +2,9 @@ use std::str::FromStr;
 
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::db::Database;
 use crate::domain::{
@@ -13,6 +15,17 @@ use crate::error::{HelpyError, HelpyResult};
 
 const INTERRUPTED_SHUTDOWN_ERROR: &str = "Interrupted by unexpected application shutdown";
 
+/// Persisted contact directory entry stored in SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedContactRow {
+    pub id: String,
+    pub display_name: String,
+    pub email: String,
+    pub organization: Option<String>,
+    pub source: String,
+    pub updated_at: i64,
+}
+
 /// Repository encapsulating all SQLite persistence and FTS5 indexing operations.
 #[derive(Clone, Debug)]
 pub struct MeetingRepository {
@@ -21,7 +34,11 @@ pub struct MeetingRepository {
 
 impl MeetingRepository {
     pub fn new(db: &Database) -> Self {
-        Self { db: db.clone() }
+        let repo = Self { db: db.clone() };
+        if let Ok(conn) = repo.db.lock_conn() {
+            let _ = ensure_contacts_table_conn(&conn);
+        }
+        repo
     }
 
     /// Creates a new meeting in `IDLE` status and indexes it in `meetings_fts`.
@@ -716,9 +733,215 @@ impl MeetingRepository {
         tx.execute("DELETE FROM connectors", [])?;
         tx.execute("DELETE FROM app_settings", [])?;
         tx.execute("DELETE FROM meetings_fts", [])?;
+        ensure_contacts_table_conn(&tx)?;
+        tx.execute("DELETE FROM contacts", [])?;
         tx.commit()?;
         Ok(())
     }
+
+    /// Inserts or updates a contact row keyed deduplicated by lowercase email.
+    pub fn upsert_contact(
+        &self,
+        display_name: &str,
+        email: &str,
+        organization: Option<&str>,
+        source: &str,
+    ) -> HelpyResult<()> {
+        let email_clean = email.trim().to_ascii_lowercase();
+        if email_clean.is_empty() || !email_clean.contains('@') {
+            return Err(HelpyError::Validation(
+                "contact email must be a valid non-empty address".to_string(),
+            ));
+        }
+
+        let name_clean = {
+            let trimmed = display_name.trim();
+            if trimmed.is_empty() {
+                email_clean.clone()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let org_clean = organization
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let source_clean = {
+            let trimmed = source.trim();
+            if trimmed.is_empty() {
+                "manual".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let now_ts = Utc::now().timestamp();
+
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        ensure_contacts_table_conn(&tx)?;
+
+        let existing_id: Option<String> = tx
+            .query_row(
+                "SELECT id FROM contacts WHERE LOWER(email) = LOWER(?1) LIMIT 1",
+                params![&email_clean],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let contact_id = existing_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+        tx.execute(
+            "INSERT INTO contacts (id, display_name, email, organization, source, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                 display_name = excluded.display_name,
+                 email = excluded.email,
+                 organization = COALESCE(excluded.organization, contacts.organization),
+                 source = excluded.source,
+                 updated_at = excluded.updated_at",
+            params![
+                contact_id,
+                name_clean,
+                email_clean,
+                org_clean,
+                source_clean,
+                now_ts
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Searches persisted SQLite contacts by display name, email, or organization.
+    pub fn search_saved_contacts(&self, query: &str) -> HelpyResult<Vec<SavedContactRow>> {
+        let conn = self.db.lock_conn()?;
+        ensure_contacts_table_conn(&conn)?;
+
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            let mut stmt = conn.prepare(
+                "SELECT id, display_name, email, organization, source, updated_at
+                 FROM contacts
+                 ORDER BY updated_at DESC, display_name ASC
+                 LIMIT 25",
+            )?;
+            let rows = stmt.query_map([], map_contact_row)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            return Ok(out);
+        }
+
+        let tokens: Vec<String> = trimmed
+            .split_whitespace()
+            .map(|t| t.to_ascii_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let primary_like = format!("%{}%", escape_sql_like(&tokens[0]));
+
+        let mut stmt = conn.prepare(
+            "SELECT id, display_name, email, organization, source, updated_at
+             FROM contacts
+             WHERE LOWER(display_name) LIKE ?1 ESCAPE '\\'
+                OR LOWER(email) LIKE ?1 ESCAPE '\\'
+                OR LOWER(COALESCE(organization, '')) LIKE ?1 ESCAPE '\\'
+             ORDER BY updated_at DESC, display_name ASC
+             LIMIT 100",
+        )?;
+        let rows = stmt.query_map(params![primary_like], map_contact_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let contact = row?;
+            if tokens.len() <= 1 {
+                out.push(contact);
+            } else {
+                let haystack = format!(
+                    "{} {} {}",
+                    contact.display_name.to_ascii_lowercase(),
+                    contact.email.to_ascii_lowercase(),
+                    contact
+                        .organization
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                );
+                if tokens.iter().all(|tok| haystack.contains(tok.as_str())) {
+                    out.push(contact);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Lists up to `limit` distinct known contact display names ordered by most recently updated.
+    pub fn list_known_contact_names(&self, limit: usize) -> HelpyResult<Vec<String>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.db.lock_conn()?;
+        ensure_contacts_table_conn(&conn)?;
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut stmt = conn.prepare(
+            "SELECT display_name, email
+             FROM contacts
+             ORDER BY updated_at DESC, display_name ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit_i64], |row| {
+            let name: String = row.get(0)?;
+            let email: String = row.get(1)?;
+            Ok((name, email))
+        })?;
+        let mut names = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for row in rows {
+            let (name, email) = row?;
+            let candidate = {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    email.trim().to_string()
+                } else {
+                    trimmed.to_string()
+                }
+            };
+            if !candidate.is_empty() && seen.insert(candidate.to_ascii_lowercase()) {
+                names.push(candidate);
+            }
+        }
+        Ok(names)
+    }
+}
+
+fn ensure_contacts_table_conn(conn: &Connection) -> HelpyResult<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS contacts (
+            id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            email TEXT NOT NULL,
+            organization TEXT,
+            source TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_contacts_email ON contacts(email);",
+    )?;
+    Ok(())
+}
+
+fn escape_sql_like(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+fn map_contact_row(row: &Row<'_>) -> rusqlite::Result<SavedContactRow> {
+    Ok(SavedContactRow {
+        id: row.get(0)?,
+        display_name: row.get(1)?,
+        email: row.get(2)?,
+        organization: row.get(3)?,
+        source: row.get(4)?,
+        updated_at: row.get(5)?,
+    })
 }
 
 fn fetch_meeting_conn(conn: &Connection, id: &str) -> HelpyResult<Meeting> {
@@ -1207,5 +1430,54 @@ mod tests {
             repo.get_meeting("m-done").unwrap().status,
             MeetingStatus::Completed
         );
+    }
+
+    #[test]
+    fn contacts_directory_upserts_searches_and_lists_known_names() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+
+        repo.upsert_contact(
+            "Noelia Garcia",
+            "Noelia.Garcia@Example.com",
+            Some("Acme"),
+            "manual",
+        )
+        .unwrap();
+        repo.upsert_contact(
+            "Carlos Ruiz",
+            "carlos@example.com",
+            Some("Helpy"),
+            "calendar",
+        )
+        .unwrap();
+        // Upserting same email updates display_name without duplicating rows
+        repo.upsert_contact(
+            "Noelia Garcia-Lopez",
+            "noelia.garcia@example.com",
+            None,
+            "manual",
+        )
+        .unwrap();
+
+        let noelia_hits = repo.search_saved_contacts("noelia").unwrap();
+        assert_eq!(noelia_hits.len(), 1);
+        assert_eq!(noelia_hits[0].display_name, "Noelia Garcia-Lopez");
+        assert_eq!(noelia_hits[0].email, "noelia.garcia@example.com");
+        assert_eq!(noelia_hits[0].organization.as_deref(), Some("Acme"));
+
+        let org_hits = repo.search_saved_contacts("helpy").unwrap();
+        assert_eq!(org_hits.len(), 1);
+        assert_eq!(org_hits[0].display_name, "Carlos Ruiz");
+
+        let known_names = repo.list_known_contact_names(10).unwrap();
+        assert_eq!(known_names.len(), 2);
+        assert!(known_names.contains(&"Noelia Garcia-Lopez".to_string()));
+        assert!(known_names.contains(&"Carlos Ruiz".to_string()));
+
+        assert!(repo.upsert_contact("Bad", "not-an-email", None, "manual").is_err());
+
+        repo.reset_all_data().unwrap();
+        assert!(repo.list_known_contact_names(10).unwrap().is_empty());
     }
 }

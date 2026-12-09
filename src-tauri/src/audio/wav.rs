@@ -29,7 +29,11 @@ pub fn downmix_to_mono(interleaved: &[f32], channels: usize) -> Vec<f32> {
     mono
 }
 
-/// Resamples mono PCM audio from `from_rate` to `to_rate` using linear interpolation.
+/// Resamples mono PCM audio from `from_rate` to `to_rate`.
+///
+/// When downsampling (`from_rate > to_rate`), applies a Hann-windowed sinc low-pass
+/// anti-aliasing filter so high-frequency content (e.g. Spanish sibilants) does not
+/// alias into the speech band. When upsampling, uses linear interpolation.
 pub fn resample_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
     if samples.is_empty() || from_rate == 0 || to_rate == 0 {
         return Vec::new();
@@ -41,6 +45,46 @@ pub fn resample_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32
     let mut out = Vec::with_capacity(out_len);
     let ratio = f64::from(from_rate) / f64::from(to_rate);
     let last_idx = samples.len() - 1;
+
+    if from_rate > to_rate {
+        let fc = 0.45 / ratio;
+        let radius = (4.0 * ratio).ceil().clamp(4.0, 24.0) as isize;
+        let pi = std::f64::consts::PI;
+        let max_idx = last_idx as isize;
+
+        for i in 0..out_len {
+            let src_pos = (i as f64) * ratio;
+            let center = src_pos.round() as isize;
+            let mut acc = 0.0f64;
+            let mut w_sum = 0.0f64;
+
+            for k in (center - radius)..=(center + radius) {
+                let x = k as f64 - src_pos;
+                let u = x / radius as f64;
+                if u.abs() >= 1.0 {
+                    continue;
+                }
+                let window = 0.5 * (1.0 + (pi * u).cos());
+                let sinc = if x.abs() < 1e-9 {
+                    2.0 * fc
+                } else {
+                    (2.0 * pi * fc * x).sin() / (pi * x)
+                };
+                let weight = window * sinc;
+                let clamped_k = k.clamp(0, max_idx) as usize;
+                acc += weight * f64::from(samples[clamped_k]);
+                w_sum += weight;
+            }
+
+            if w_sum.abs() > 1e-9 {
+                out.push((acc / w_sum) as f32);
+            } else {
+                let idx = (src_pos.floor() as usize).min(last_idx);
+                out.push(samples[idx]);
+            }
+        }
+        return out;
+    }
 
     for i in 0..out_len {
         let src_pos = (i as f64) * ratio;
@@ -291,5 +335,50 @@ impl AudioCapturer for WavFileAudioCapturer {
 impl Drop for WavFileAudioCapturer {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::PI;
+
+    #[test]
+    fn anti_aliased_downsampling_preserves_speech_and_attenuates_aliasing() {
+        // 1. 1 kHz tone at 48 kHz -> 16 kHz must preserve amplitude accurately.
+        let sr_in = 48_000usize;
+        let duration_samples = sr_in / 2; // 0.5 s
+        let speech_tone: Vec<f32> = (0..duration_samples)
+            .map(|i| 0.5 * (2.0 * PI * 1_000.0 * (i as f32) / sr_in as f32).sin())
+            .collect();
+        let down_speech = resample_linear(&speech_tone, 48_000, 16_000);
+        assert_eq!(down_speech.len(), 8_000);
+        // Trim edges to measure steady-state RMS.
+        let in_rms = compute_rms(&speech_tone[1200..speech_tone.len() - 1200]);
+        let out_rms = compute_rms(&down_speech[400..down_speech.len() - 400]);
+        assert!(
+            (out_rms - in_rms).abs() < 0.03,
+            "1 kHz tone RMS distorted: in={in_rms}, out={out_rms}"
+        );
+
+        // 2. 14 kHz tone at 48 kHz (above 8 kHz Nyquist for 16 kHz output) must be strongly attenuated.
+        let alias_tone: Vec<f32> = (0..duration_samples)
+            .map(|i| 0.5 * (2.0 * PI * 14_000.0 * (i as f32) / sr_in as f32).sin())
+            .collect();
+        let down_alias = resample_linear(&alias_tone, 48_000, 16_000);
+        let alias_out_rms = compute_rms(&down_alias[400..down_alias.len() - 400]);
+        assert!(
+            alias_out_rms < 0.02,
+            "expected >= 25 dB attenuation for 14 kHz tone, got rms={alias_out_rms}"
+        );
+    }
+
+    #[test]
+    fn downmix_to_mono_averages_stereo_channels_cleanly() {
+        let stereo = vec![0.4f32, -0.2f32, 0.8f32, 0.2f32];
+        let mono = downmix_to_mono(&stereo, 2);
+        assert_eq!(mono.len(), 2);
+        assert!((mono[0] - 0.1).abs() < 1e-6);
+        assert!((mono[1] - 0.5).abs() < 1e-6);
     }
 }

@@ -27,6 +27,57 @@ pub struct WhisperModelSpec {
     pub min_valid_bytes: u64,
 }
 
+/// Returns the curated local Whisper GGML model catalog ordered from highest quality to fallback.
+pub fn whisper_model_catalog() -> Vec<WhisperModelSpec> {
+    vec![
+        WhisperModelSpec {
+            model_alias: "whisper-large-v3-turbo-q5_0".to_string(),
+            filename: "ggml-large-v3-turbo-q5_0.bin".to_string(),
+            download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin".to_string(),
+            approx_size_mb: 574,
+            min_valid_bytes: 450 * 1024 * 1024,
+        },
+        WhisperModelSpec {
+            model_alias: "whisper-small-q5_1".to_string(),
+            filename: "ggml-small-q5_1.bin".to_string(),
+            download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin".to_string(),
+            approx_size_mb: 190,
+            min_valid_bytes: 150 * 1024 * 1024,
+        },
+        WhisperModelSpec {
+            model_alias: "whisper-base-q5_1".to_string(),
+            filename: DEFAULT_WHISPER_MODEL_FILENAME.to_string(),
+            download_url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin"
+                .to_string(),
+            approx_size_mb: 60,
+            min_valid_bytes: 50 * 1024 * 1024,
+        },
+    ]
+}
+
+/// Selects the optimal Whisper GGML model spec for host RAM or an explicit `stt_model` preference.
+pub fn select_whisper_spec_for_hardware(total_ram_gb: u64, stt_model: &str) -> WhisperModelSpec {
+    let catalog = whisper_model_catalog();
+    let trimmed = stt_model.trim().to_ascii_lowercase();
+    if !trimmed.is_empty() && trimmed != "auto" {
+        if trimmed.contains("large") || trimmed.contains("turbo") {
+            return catalog[0].clone();
+        }
+        if trimmed.contains("small") {
+            return catalog[1].clone();
+        }
+        if trimmed.contains("base") {
+            return catalog[2].clone();
+        }
+    }
+
+    if total_ram_gb >= 12 {
+        catalog[0].clone()
+    } else {
+        catalog[1].clone()
+    }
+}
+
 /// Returns the default multilingual Whisper GGML model (`base-q5_1`, ~60 MB, EN+ES).
 pub fn default_whisper_model_spec() -> WhisperModelSpec {
     WhisperModelSpec {
@@ -184,27 +235,30 @@ pub fn resolve_whisper_cli_binary(
     None
 }
 
-/// Finds a verified Whisper GGML `.bin` model under `<runtime_root>/models/`.
+/// Finds the highest-quality verified Whisper GGML `.bin` model under `<runtime_root>/models/`.
 pub fn resolve_whisper_model_path(runtime_root: &Path) -> Option<PathBuf> {
-    let spec = default_whisper_model_spec();
-    let candidate = runtime_root.join("models").join(&spec.filename);
-    if is_valid_gguf_file(&candidate, spec.min_valid_bytes) {
-        Some(candidate)
-    } else {
-        None
+    let models_dir = runtime_root.join("models");
+    for spec in whisper_model_catalog() {
+        let candidate = models_dir.join(&spec.filename);
+        if is_valid_gguf_file(&candidate, spec.min_valid_bytes) {
+            return Some(candidate);
+        }
     }
+    None
 }
 
-/// Finds a verified `.gguf` file under `<runtime_root>/models/` matching `pack_id` (or any valid pack).
+/// Finds a verified `.gguf` file under `<runtime_root>/models/` matching `pack_id` (or highest-quality valid pack).
 pub fn resolve_gguf_model_path(runtime_root: &Path, pack_id: &str) -> Option<(GgufModelSpec, PathBuf)> {
     let models_dir = runtime_root.join("models");
-    let preferred = spec_for_pack_id(pack_id);
-    let preferred_path = models_dir.join(&preferred.filename);
-    if is_valid_gguf_file(&preferred_path, preferred.min_valid_bytes) {
-        return Some((preferred, preferred_path));
+    let catalog = gguf_model_catalog();
+    if let Some(preferred) = catalog.iter().find(|spec| spec.pack_id == pack_id).cloned() {
+        let preferred_path = models_dir.join(&preferred.filename);
+        if is_valid_gguf_file(&preferred_path, preferred.min_valid_bytes) {
+            return Some((preferred, preferred_path));
+        }
     }
 
-    for spec in gguf_model_catalog() {
+    for spec in catalog.into_iter().rev() {
         let candidate = models_dir.join(&spec.filename);
         if is_valid_gguf_file(&candidate, spec.min_valid_bytes) {
             return Some((spec, candidate));
@@ -567,6 +621,8 @@ impl ManagedLlamaServer {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
 
+        let (log_path, stderr_stdio) = open_llama_stderr_log(model_path);
+
         let mut cmd = Command::new(binary_path);
         cmd.arg("--model")
             .arg(model_path)
@@ -577,14 +633,14 @@ impl ManagedLlamaServer {
             .arg("--port")
             .arg(MANAGED_LLAMA_PORT.to_string())
             .arg("--ctx-size")
-            .arg("4096")
+            .arg("8192")
             .arg("--threads")
             .arg(threads.max(1).to_string())
             .arg("--n-gpu-layers")
             .arg("99")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(stderr_stdio);
 
         if !lib_dir.is_empty() {
             cmd.env("DYLD_LIBRARY_PATH", &lib_dir);
@@ -598,11 +654,17 @@ impl ManagedLlamaServer {
             ))
         })?;
 
-        let deadline = Instant::now() + Duration::from_secs(35);
+        let deadline = Instant::now() + Duration::from_secs(55);
         while Instant::now() < deadline {
             if let Ok(Some(exit_status)) = child.try_wait() {
+                let log_tail = read_log_tail(&log_path, 1500);
                 return Err(HelpyError::Llm(format!(
-                    "llama-server exited prematurely with status {exit_status}"
+                    "llama-server exited prematurely with status {exit_status}{}",
+                    if log_tail.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {log_tail}")
+                    }
                 )));
             }
             if check_llama_health(MANAGED_LLAMA_PORT) {
@@ -619,9 +681,15 @@ impl ManagedLlamaServer {
 
         let _ = child.kill();
         let _ = child.wait();
-        Err(HelpyError::Llm(
-            "timed out waiting for local llama-server /health check".to_string(),
-        ))
+        let log_tail = read_log_tail(&log_path, 1500);
+        Err(HelpyError::Llm(format!(
+            "timed out waiting for local llama-server /health check{}",
+            if log_tail.is_empty() {
+                String::new()
+            } else {
+                format!(": {log_tail}")
+            }
+        )))
     }
 
     /// Stops any managed `llama-server` process so active calls run with 0 MB LLM RAM.
@@ -655,4 +723,104 @@ fn check_llama_health(port: u16) -> bool {
         .send()
         .map(|resp| resp.status().is_success())
         .unwrap_or(false)
+}
+
+fn open_llama_stderr_log(model_path: &Path) -> (PathBuf, Stdio) {
+    let preferred_dir = model_path
+        .parent()
+        .and_then(|p| p.parent())
+        .or_else(|| model_path.parent());
+    if let Some(dir) = preferred_dir {
+        let candidate = dir.join("llama-server.log");
+        if let Ok(file) = File::create(&candidate) {
+            return (candidate, Stdio::from(file));
+        }
+    }
+    let fallback = std::env::temp_dir().join("helpy-llama-server.log");
+    match File::create(&fallback) {
+        Ok(file) => (fallback, Stdio::from(file)),
+        Err(_) => (fallback, Stdio::null()),
+    }
+}
+
+fn read_log_tail(path: &Path, max_bytes: usize) -> String {
+    let Ok(bytes) = fs::read(path) else {
+        return String::new();
+    };
+    let start = bytes.len().saturating_sub(max_bytes);
+    String::from_utf8_lossy(&bytes[start..]).trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn whisper_catalog_selection_and_best_first_resolution() {
+        let catalog = whisper_model_catalog();
+        assert_eq!(catalog.len(), 3);
+        assert_eq!(catalog[0].model_alias, "whisper-large-v3-turbo-q5_0");
+        assert_eq!(catalog[1].model_alias, "whisper-small-q5_1");
+        assert_eq!(catalog[2].model_alias, "whisper-base-q5_1");
+
+        assert_eq!(
+            select_whisper_spec_for_hardware(16, "auto").model_alias,
+            "whisper-large-v3-turbo-q5_0"
+        );
+        assert_eq!(
+            select_whisper_spec_for_hardware(12, "").model_alias,
+            "whisper-large-v3-turbo-q5_0"
+        );
+        assert_eq!(
+            select_whisper_spec_for_hardware(8, "auto").model_alias,
+            "whisper-small-q5_1"
+        );
+        assert_eq!(
+            select_whisper_spec_for_hardware(8, "whisper-base-q5_1").model_alias,
+            "whisper-base-q5_1"
+        );
+
+        let dir = tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        fs::create_dir_all(&models_dir).unwrap();
+
+        let base_file = File::create(models_dir.join(&catalog[2].filename)).unwrap();
+        base_file.set_len(catalog[2].min_valid_bytes).unwrap();
+        assert_eq!(
+            resolve_whisper_model_path(dir.path()).unwrap(),
+            models_dir.join(&catalog[2].filename)
+        );
+
+        let small_file = File::create(models_dir.join(&catalog[1].filename)).unwrap();
+        small_file.set_len(catalog[1].min_valid_bytes).unwrap();
+        assert_eq!(
+            resolve_whisper_model_path(dir.path()).unwrap(),
+            models_dir.join(&catalog[1].filename)
+        );
+
+        let turbo_file = File::create(models_dir.join(&catalog[0].filename)).unwrap();
+        turbo_file.set_len(catalog[0].min_valid_bytes).unwrap();
+        assert_eq!(
+            resolve_whisper_model_path(dir.path()).unwrap(),
+            models_dir.join(&catalog[0].filename)
+        );
+    }
+
+    #[test]
+    fn resolve_gguf_model_path_falls_back_best_first() {
+        let dir = tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        fs::create_dir_all(&models_dir).unwrap();
+
+        let catalog = gguf_model_catalog();
+        for spec in &catalog {
+            let f = File::create(models_dir.join(&spec.filename)).unwrap();
+            f.set_len(spec.min_valid_bytes).unwrap();
+        }
+
+        // Asking for an unknown pack falls back best-first (7B -> 3B -> 1.5B).
+        let (spec, _) = resolve_gguf_model_path(dir.path(), "nonexistent-pack").unwrap();
+        assert_eq!(spec.pack_id, PACK_ULTRA_ID);
+    }
 }

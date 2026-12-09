@@ -74,6 +74,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: "light",
   custom_vocabulary: null,
   ui_language: "en",
+  stt_language: "auto",
   local_runtime_pack: "auto",
   sync_api_url: "http://127.0.0.1:8787",
   low_impact_mode: true,
@@ -212,6 +213,7 @@ export function App({ client: injectedClient }: AppProps) {
       ...DEFAULT_SETTINGS,
       ...snap.settings,
       ui_language: snap.settings.ui_language ?? "en",
+      stt_language: snap.settings.stt_language ?? "auto",
       local_runtime_pack: snap.settings.local_runtime_pack ?? "auto",
       sync_api_url:
         snap.settings.sync_api_url !== undefined
@@ -1097,6 +1099,22 @@ export function App({ client: injectedClient }: AppProps) {
                       client.publishShareableSummary(meetingId)
                     }
                     onExecuteActionCard={handleExecuteActionCard}
+                    onSearchContacts={(query) => client.searchContacts(query)}
+                    onSaveContact={(displayName, email, organization) =>
+                      client.saveContact(displayName, email, organization)
+                    }
+                    onExecuteEmailAction={async (request) => {
+                      const receipt = await client.executeEmailAction(request);
+                      if (receipt.mode === "connector" && request.meeting_id) {
+                        const detail = await client.getMeetingDetail(request.meeting_id);
+                        setActiveDetail(detail);
+                      }
+                      return receipt;
+                    }}
+                    onExecuteCalendarAction={(request) =>
+                      client.executeCalendarAction(request)
+                    }
+                    onOpenOnboarding={() => setOnboardingOpen(true)}
                     onSetMeetingProject={handleSetMeetingProject}
                     onBackToNotes={() => setActiveTab("meeting")}
                     onGenerateNoteInsights={(id) => void handleGenerateNoteInsights(id)}
