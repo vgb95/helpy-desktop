@@ -696,7 +696,9 @@ export function HistorySettingsView({
                   <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
                   {bundleBusy
                     ? t("history.preparingBundle")
-                    : t("history.prepareLocalBundle")}
+                    : activeRuntime?.bundle_ready
+                      ? t("onboarding.upgradeLocalBundle")
+                      : t("history.prepareLocalBundle")}
                 </button>
               )}
             </div>
@@ -840,6 +842,31 @@ export function HistorySettingsView({
 
             <div>
               <label
+                htmlFor="stt-language-select"
+                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+              >
+                {t("history.sttLanguage")}
+              </label>
+              <select
+                id="stt-language-select"
+                aria-label={t("history.sttLanguage")}
+                value={settingsDraft.stt_language ?? "auto"}
+                onChange={(e) =>
+                  setSettingsDraft({
+                    ...settingsDraft,
+                    stt_language: e.target.value,
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+              >
+                <option value="auto">{t("history.sttLangAuto")}</option>
+                <option value="es">{t("history.sttLangEs")}</option>
+                <option value="en">{t("history.sttLangEn")}</option>
+              </select>
+            </div>
+
+            <div>
+              <label
                 htmlFor="local-runtime-pack-select"
                 className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
               >
@@ -859,10 +886,13 @@ export function HistorySettingsView({
                 <option value="auto">{t("history.packAuto")}</option>
                 {(activeRuntime?.available_packs ?? []).map((pack) => (
                   <option key={pack.id} value={pack.id}>
-                    {pack.name}
+                    {pack.name} ({pack.stt_component} + {pack.llm_component})
                   </option>
                 ))}
               </select>
+              <p className="mt-1 text-[10px] text-stone-500 dark:text-zinc-400">
+                {t("onboarding.packTiersSummary")}
+              </p>
             </div>
 
             <div>

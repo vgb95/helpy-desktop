@@ -331,6 +331,7 @@ pub fn build_simulated_insights(
             open_questions: vec![
                 "Does Acme Corp prefer local Ollama inference or OpenRouter enterprise endpoints for the pilot?".to_string(),
             ],
+            ..Default::default()
         },
         SimulationScenario::ProductSprint => MeetingInsights {
             title: scenario.title().to_string(),
@@ -369,6 +370,7 @@ pub fn build_simulated_insights(
             open_questions: vec![
                 "Which default tracker keywords should be pre-pinned in the Team Admin view?".to_string(),
             ],
+            ..Default::default()
         },
     };
 

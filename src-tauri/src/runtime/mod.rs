@@ -172,7 +172,12 @@ pub fn detect_hardware_profile() -> HardwareProfile {
 
 fn detect_total_ram_gb(os: &str) -> u64 {
     if os == "macos" {
-        if let Ok(output) = Command::new("sysctl").args(["-n", "hw.memsize"]).output() {
+        let output_opt = Command::new("/usr/sbin/sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()
+            .or_else(|| Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok());
+        if let Some(output) = output_opt {
             if output.status.success() {
                 if let Ok(raw) = String::from_utf8(output.stdout) {
                     if let Ok(bytes) = raw.trim().parse::<u64>() {
@@ -231,10 +236,12 @@ pub fn select_pack_for_hardware(
     hw: &HardwareProfile,
     preferred_pack_id: Option<&str>,
 ) -> LocalModelPack {
-    let auto_pack = if hw.total_ram_gb < 12 {
-        compact_local_pack()
-    } else {
+    let auto_pack = if hw.total_ram_gb >= 16 && hw.is_apple_silicon {
+        ultra_local_pack()
+    } else if hw.total_ram_gb >= 12 {
         pro_local_pack()
+    } else {
+        compact_local_pack()
     };
 
     let Some(raw) = preferred_pack_id.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -635,6 +642,13 @@ mod tests {
             total_ram_gb: 8,
             is_apple_silicon: true,
         };
+        let mid_ram_hw = HardwareProfile {
+            os: "macos".to_string(),
+            arch: "aarch64".to_string(),
+            cpu_cores: 8,
+            total_ram_gb: 12,
+            is_apple_silicon: true,
+        };
         let high_ram_hw = HardwareProfile {
             os: "macos".to_string(),
             arch: "aarch64".to_string(),
@@ -649,11 +663,15 @@ mod tests {
         assert_eq!(compact.peak_ram_mb, 1450);
         assert_eq!(compact.recommended_min_ram_gb, 8);
 
-        let pro = select_pack_for_hardware(&high_ram_hw, None);
+        let pro = select_pack_for_hardware(&mid_ram_hw, None);
         assert_eq!(pro.id, PACK_PRO_ID);
         assert_eq!(pro.disk_mb, 5400);
         assert_eq!(pro.peak_ram_mb, 1650);
         assert_eq!(pro.recommended_min_ram_gb, 12);
+
+        let ultra = select_pack_for_hardware(&high_ram_hw, None);
+        assert_eq!(ultra.id, PACK_ULTRA_ID);
+        assert_eq!(ultra.recommended_min_ram_gb, 16);
 
         let explicit = select_pack_for_hardware(&high_ram_hw, Some(PACK_COMPACT_ID));
         assert_eq!(explicit.id, PACK_COMPACT_ID);

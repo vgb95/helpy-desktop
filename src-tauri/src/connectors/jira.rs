@@ -257,6 +257,7 @@ mod tests {
                 }],
                 follow_up_suggestions: vec![],
                 open_questions: vec![],
+                ..Default::default()
             },
             rendered_override: None,
             dry_run: false,

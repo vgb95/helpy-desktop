@@ -680,6 +680,7 @@ mod tests {
                 },
             ],
             open_questions: vec![],
+            ..Default::default()
         };
         repo.set_insights_json("mtg-ana-1", &serde_json::to_string(&insights).unwrap())
             .unwrap();

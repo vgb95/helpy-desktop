@@ -13,6 +13,7 @@ export type Speaker = "me" | "others";
 export type DispatchStatus = "PENDING" | "SENT" | "FAILED";
 
 export type MeetingLanguage = "es" | "en" | "auto";
+export type SttLanguageOption = "auto" | "es" | "en";
 export type ActionOwner = "me" | "other" | "unassigned";
 export type ActionPriority = "high" | "medium" | "low";
 export type SuggestionType =
@@ -34,6 +35,62 @@ export interface FollowUpSuggestion {
   suggested_content: string;
 }
 
+export interface EmailDraftAction {
+  recipient_name: string;
+  recipient_email?: string | null;
+  subject: string;
+  body: string;
+  context_reason?: string | null;
+}
+
+export interface CalendarEventAction {
+  title: string;
+  start_iso: string;
+  end_iso: string;
+  duration_minutes: number;
+  attendees: string[];
+  attendee_emails: string[];
+  location?: string | null;
+  notes?: string | null;
+}
+
+export interface ResolvedContact {
+  display_name: string;
+  email: string;
+  organization?: string | null;
+  source: string;
+}
+
+export type EmailActionTarget = "apple_mail" | "gmail" | "outlook" | "smtp" | "copy";
+
+export interface EmailActionRequest {
+  meeting_id?: string | null;
+  target: EmailActionTarget;
+  to_name: string;
+  to_email: string;
+  subject: string;
+  body: string;
+}
+
+export type CalendarActionTarget =
+  | "apple_calendar"
+  | "google_calendar"
+  | "outlook_calendar"
+  | "ics";
+
+export interface CalendarActionRequest {
+  meeting_id?: string | null;
+  target: CalendarActionTarget;
+  title: string;
+  start_iso: string;
+  end_iso: string;
+  duration_minutes?: number;
+  attendees?: string[];
+  attendee_emails?: string[];
+  location?: string | null;
+  notes?: string | null;
+}
+
 export interface MeetingInsights {
   title: string;
   language: MeetingLanguage;
@@ -42,6 +99,9 @@ export interface MeetingInsights {
   action_items: ActionItem[];
   follow_up_suggestions: FollowUpSuggestion[];
   open_questions: string[];
+  email_drafts?: EmailDraftAction[];
+  calendar_events?: CalendarEventAction[];
+  generation_source?: string | null;
 }
 
 export interface Meeting {
@@ -298,6 +358,7 @@ export interface ActionCardExecutionReceipt {
   summary: string;
   launch_url: string | null;
   external_id: string | null;
+  clipboard_text?: string | null;
 }
 
 export interface WorkspaceAnalytics {
@@ -335,6 +396,7 @@ export interface AppSettings {
   theme: ThemeOption;
   custom_vocabulary: string | null;
   ui_language: UiLanguage;
+  stt_language?: string | null; // "auto" | "es" | "en"
   local_runtime_pack: string;
   sync_api_url: string | null;
   low_impact_mode: boolean;

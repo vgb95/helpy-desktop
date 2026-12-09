@@ -341,6 +341,7 @@ mod tests {
             ],
             follow_up_suggestions: vec![],
             open_questions: vec![],
+            ..Default::default()
         };
         repo.set_insights_json("mtg-past-1", &serde_json::to_string(&past_ins).unwrap())
             .unwrap();
@@ -391,6 +392,7 @@ mod tests {
             }],
             follow_up_suggestions: vec![],
             open_questions: vec![],
+            ..Default::default()
         };
         repo.set_insights_json("mtg-prior", &serde_json::to_string(&prior_ins).unwrap())
             .unwrap();

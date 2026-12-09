@@ -12,5 +12,7 @@
   <string>Helpy reads upcoming calendar events locally to prepare pre-meeting briefs.</string>
   <key>NSCalendarsFullAccessUsageDescription</key>
   <string>Helpy reads upcoming calendar events locally to prepare pre-meeting briefs.</string>
+  <key>NSContactsUsageDescription</key>
+  <string>Helpy resolves contact names mentioned in your voice notes to prepare accurate email drafts locally.</string>
 </dict>
 </plist>

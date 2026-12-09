@@ -26,6 +26,10 @@ static int helpy_run_speech_request(
     SFSpeechURLRecognitionRequest *request =
         [[SFSpeechURLRecognitionRequest alloc] initWithURL:audioUrl];
     request.shouldReportPartialResults = NO;
+    request.taskHint = SFSpeechRecognitionTaskHintDictation;
+    if (@available(macOS 13.0, *)) {
+        request.addsPunctuation = YES;
+    }
     if (@available(macOS 10.15, *)) {
         if (onDeviceOnly && recognizer.supportsOnDeviceRecognition) {
             request.requiresOnDeviceRecognition = YES;

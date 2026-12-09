@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Cpu,
   Link2,
   Mail,
   MessageSquare,
@@ -18,18 +19,22 @@ import type {
   ActionCardExecutionReceipt,
   ActionOwner,
   ActionPriority,
+  CalendarActionRequest,
   Connector,
   DispatchLog,
   DispatchReceipt,
+  EmailActionRequest,
   FollowUpSuggestion,
   Meeting,
   MeetingInsights,
   MemoryRecallResponse,
+  ResolvedContact,
   ShareLinkReceipt,
   SuggestionType,
   TranscriptSegment,
 } from "../types";
 import { HelpyMascot } from "./HelpyMascot";
+import { SmartActionCards } from "./SmartActionCards";
 
 const ACTION_CARD_TARGETS = [
   { id: "slack", labelKey: "insights.execSlack" },
@@ -69,6 +74,19 @@ interface PostMeetingViewProps {
     body: string;
     priority?: string | null;
   }) => Promise<ActionCardExecutionReceipt>;
+  onSearchContacts?: (query: string) => Promise<ResolvedContact[]>;
+  onSaveContact?: (
+    displayName: string,
+    email: string,
+    organization?: string | null
+  ) => Promise<ResolvedContact>;
+  onExecuteEmailAction?: (
+    request: EmailActionRequest
+  ) => Promise<ActionCardExecutionReceipt>;
+  onExecuteCalendarAction?: (
+    request: CalendarActionRequest
+  ) => Promise<ActionCardExecutionReceipt>;
+  onOpenOnboarding?: () => void;
   onSetMeetingProject?: (meetingId: string, projectName: string) => Promise<string>;
   onBackToNotes?: () => void;
   onGenerateNoteInsights?: (meetingId: string) => void;
@@ -116,6 +134,11 @@ export function PostMeetingView({
   onDispatchMeeting,
   onPublishShareLink,
   onExecuteActionCard,
+  onSearchContacts,
+  onSaveContact,
+  onExecuteEmailAction,
+  onExecuteCalendarAction,
+  onOpenOnboarding,
   onSetMeetingProject,
   onBackToNotes,
   onGenerateNoteInsights,
@@ -394,7 +417,24 @@ export function PostMeetingView({
 
   const keyDecisionsList = insightsDraft?.key_decisions ?? [];
   const actionItemsList = insightsDraft?.action_items ?? [];
+  const emailDraftsList = insightsDraft?.email_drafts ?? [];
+  const calendarEventsList = insightsDraft?.calendar_events ?? [];
+  const generationSource = insightsDraft?.generation_source ?? null;
+  const isLocalLlmSource = Boolean(generationSource?.startsWith("local_llm:"));
+  const isCloudLlmSource = Boolean(generationSource?.startsWith("cloud_llm:"));
+  const llmSourceModel = isLocalLlmSource
+    ? generationSource!.slice("local_llm:".length)
+    : isCloudLlmSource
+      ? generationSource!.slice("cloud_llm:".length)
+      : "";
+  const hasSmtpConnector = enabledConnectors.some(
+    (c) => c.connector_type.toLowerCase() === "smtp"
+  );
   const suggestionsList = insightsDraft?.follow_up_suggestions ?? [];
+  const visibleSuggestionsList =
+    emailDraftsList.length > 0
+      ? suggestionsList.filter((s) => s.type !== "email_draft")
+      : suggestionsList;
   const openQuestionsList = insightsDraft?.open_questions ?? [];
   const totalActionCount = actionItemsList.length;
   const completedActionCount = safeChecks
@@ -619,9 +659,41 @@ export function PostMeetingView({
             )}
 
             <div className="mt-4">
-              <h3 className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
-                {t("insights.executiveSummary")}
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
+                  {t("insights.executiveSummary")}
+                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    data-testid="ai-engine-pill"
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                      isLocalLlmSource
+                        ? "border-teal-500/35 bg-teal-500/10 text-teal-700 dark:text-teal-300"
+                        : isCloudLlmSource
+                          ? "border-indigo-500/35 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300"
+                          : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                    }`}
+                  >
+                    <Cpu className="h-3 w-3" aria-hidden="true" />
+                    {isLocalLlmSource
+                      ? t("insights.engineLocalAi", { model: llmSourceModel })
+                      : isCloudLlmSource
+                        ? t("insights.engineCloudAi", { model: llmSourceModel })
+                        : t("insights.engineOfflineStructured")}
+                  </span>
+                  {!isLocalLlmSource && !isCloudLlmSource && onOpenOnboarding && (
+                    <button
+                      type="button"
+                      data-testid="upgrade-local-ai-button"
+                      onClick={onOpenOnboarding}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#0A66FF]/35 bg-[#0A66FF]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#0A66FF] transition hover:bg-[#0A66FF]/15 dark:text-sky-300"
+                    >
+                      <Sparkles className="h-3 w-3" aria-hidden="true" />
+                      {t("insights.upgradeLocalAi")}
+                    </button>
+                  )}
+                </div>
+              </div>
               {editingSummary ? (
                 <div className="mt-2 space-y-2">
                   <textarea
@@ -852,6 +924,28 @@ export function PostMeetingView({
             )}
           </section>
 
+          {(emailDraftsList.length > 0 || calendarEventsList.length > 0) &&
+            onSearchContacts &&
+            onSaveContact &&
+            onExecuteEmailAction &&
+            onExecuteCalendarAction && (
+              <SmartActionCards
+                meetingId={meeting.id}
+                emailDrafts={emailDraftsList}
+                calendarEvents={calendarEventsList}
+                hasSmtpConnector={hasSmtpConnector}
+                onSearchContacts={onSearchContacts}
+                onSaveContact={onSaveContact}
+                onExecuteEmailAction={onExecuteEmailAction}
+                onExecuteCalendarAction={onExecuteCalendarAction}
+              />
+            )}
+
+          {(visibleSuggestionsList.length > 0 ||
+            openQuestionsList.length > 0 ||
+            Boolean(actionReceipt) ||
+            Boolean(actionError) ||
+            (emailDraftsList.length === 0 && calendarEventsList.length === 0)) && (
           <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
             <h3 className="text-sm font-semibold text-[#181613] dark:text-zinc-100">
               {t("insights.actionInbox")}
@@ -884,13 +978,16 @@ export function PostMeetingView({
                 {actionError}
               </p>
             )}
-            {suggestionsList.length === 0 ? (
-              <p className="mt-2 text-sm text-stone-500 dark:text-zinc-400">
-                {t("insights.noSuggestions")}
-              </p>
+            {visibleSuggestionsList.length === 0 ? (
+              emailDraftsList.length === 0 &&
+              calendarEventsList.length === 0 && (
+                <p className="mt-2 text-sm text-stone-500 dark:text-zinc-400">
+                  {t("insights.noSuggestions")}
+                </p>
+              )
             ) : (
               <div className="mt-3 grid gap-4 sm:grid-cols-2">
-                {suggestionsList.map((suggestion, idx) => {
+                {visibleSuggestionsList.map((suggestion, idx) => {
                   const meta = SUGGESTION_STYLE[suggestion.type];
                   const isCopied = copiedDraftIdx === idx;
                   return (
@@ -992,6 +1089,7 @@ export function PostMeetingView({
               </div>
             )}
           </section>
+          )}
 
           <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
             <div className="flex flex-wrap items-center justify-between gap-2">

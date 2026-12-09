@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, Utc};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,24 +16,32 @@ use crate::analytics::{
     WorkspaceAnalytics,
 };
 use crate::audio::wav::{read_wav_as_16khz_mono, WavFileAudioCapturer};
-use crate::audio::{compute_rms, AudioCapturer, AudioLevels, PlatformAudioCapturer};
+use crate::audio::{compute_rms, AudioCapturer, AudioFrame, AudioLevels, PlatformAudioCapturer};
 use crate::auth::{
     derive_display_name_from_email, derive_organization_from_email, validate_email_input,
     AccountPlan, AccountRole, AuthProvider, AuthSession, LocalAuthProvider, SignInRequest,
     SubscriptionStatus, AUTH_TOKEN_SECRET_KEY, LICENSE_KEY_SECRET_KEY,
 };
 use crate::calendar::{
-    build_pre_meeting_brief, CalendarEvent, CalendarProvider, CalendarQueryResponse,
-    MacOsEventKitProvider, PreMeetingBrief,
+    build_google_calendar_url, build_outlook_calendar_url, build_pre_meeting_brief,
+    create_apple_calendar_event, write_ics_file, CalendarEvent, CalendarProvider,
+    CalendarQueryResponse, MacOsEventKitProvider, PreMeetingBrief,
+};
+use crate::connectors::email::{
+    build_mailto_uri, write_unsent_eml_draft, EmailConnector, SmtpConfig,
 };
 use crate::connectors::{
     ConnectorFactory, DispatchManager, DispatchReceipt, MeetingExportPayload,
+};
+use crate::contacts::{
+    enrich_insights_with_contacts, search_contacts as search_contacts_core, ResolvedContact,
 };
 use crate::db::repository::MeetingRepository;
 use crate::db::Database;
 use crate::detector::{CallDetector, DetectedCallEvent, ProcessProbe, SystemProcessProbe};
 use crate::domain::{
-    Connector, DispatchLog, Meeting, MeetingSearchResult, MeetingStatus, TranscriptSegment,
+    Connector, DispatchLog, Meeting, MeetingSearchResult, MeetingStatus, Speaker,
+    TranscriptSegment,
 };
 use crate::error::{HelpyError, HelpyResult};
 use crate::inference::{
@@ -42,19 +50,19 @@ use crate::inference::{
     DEFAULT_GROQ_STT_MODEL, DEFAULT_GROQ_STT_URL, DEFAULT_OPENAI_STT_MODEL, DEFAULT_OPENAI_STT_URL,
 };
 use crate::llm::schema::{
-    validate_insights, ActionItem, ActionOwner, ActionPriority, FollowUpSuggestion,
-    MeetingInsights, MeetingLanguage, SuggestionType,
+    validate_insights, ActionItem, ActionOwner, ActionPriority, CalendarEventAction,
+    EmailDraftAction, FollowUpSuggestion, MeetingInsights, MeetingLanguage, SuggestionType,
 };
 use crate::llm::{
-    build_insights_messages, parse_and_validate_insights, ChatMessage, InsightsEngine, LlmBackend,
-    LlmConfig, LlmProvider, OpenAiCompatibleLlmClient, DEFAULT_OLLAMA_BASE_URL,
-    DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, GEMMA3_4B_MODEL, OPENROUTER_FREE_MODEL,
+    ChatMessage, InsightsEngine, LlmBackend, LlmConfig, LlmProvider, OpenAiCompatibleLlmClient,
+    DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, GEMMA3_4B_MODEL,
+    OPENROUTER_FREE_MODEL,
 };
 use crate::memory::{recall_related_memories, MemoryRecallResponse};
 use crate::runtime::llama_server::{
-    default_whisper_model_spec, download_file_resumable_with_range, ensure_llama_server_binary,
-    resolve_gguf_model_path, resolve_llama_server_binary, resolve_whisper_cli_binary,
-    resolve_whisper_model_path, spec_for_pack_id, ManagedLlamaServer, MANAGED_LLAMA_BASE_URL,
+    download_file_resumable_with_range, ensure_llama_server_binary, resolve_gguf_model_path,
+    resolve_llama_server_binary, resolve_whisper_cli_binary, resolve_whisper_model_path,
+    select_whisper_spec_for_hardware, spec_for_pack_id, ManagedLlamaServer, MANAGED_LLAMA_BASE_URL,
 };
 use crate::runtime::{LocalRuntimeManager, LocalRuntimeStatus};
 use crate::secrets::{redact_known_secrets, SecretStore};
@@ -185,6 +193,8 @@ pub struct AppSettings {
     pub calendar_sync_enabled: bool,
     pub theme: ThemeOption,
     pub custom_vocabulary: Option<String>,
+    #[serde(default)]
+    pub stt_language: Option<String>,
     pub ui_language: UiLanguage,
     pub local_runtime_pack: String,
     pub sync_api_url: Option<String>,
@@ -214,6 +224,7 @@ impl Default for AppSettings {
             calendar_sync_enabled: true,
             theme: ThemeOption::Dark,
             custom_vocabulary: None,
+            stt_language: None,
             ui_language: UiLanguage::En,
             local_runtime_pack: "auto".to_string(),
             sync_api_url: Some("http://127.0.0.1:8787".to_string()),
@@ -269,6 +280,47 @@ impl AppSettings {
 /// Builds an `LlmConfig` from persisted non-sensitive `AppSettings`.
 pub fn build_llm_config(settings: &AppSettings) -> LlmConfig {
     settings.to_llm_config()
+}
+
+/// Resolves the effective Whisper/Apple Speech language (`"es"`, `"en"`, or `"auto"`).
+pub fn effective_stt_language(settings: &AppSettings) -> String {
+    if let Some(raw) = settings.stt_language.as_deref() {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        if matches!(trimmed.as_str(), "es" | "en" | "auto") {
+            return trimmed;
+        }
+    }
+    if settings.ui_language == UiLanguage::Es {
+        "es".to_string()
+    } else {
+        "auto".to_string()
+    }
+}
+
+/// Structured request payload for executing a targeted email action card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailActionRequest {
+    pub meeting_id: Option<String>,
+    pub target: String,
+    pub to_name: String,
+    pub to_email: String,
+    pub subject: String,
+    pub body: String,
+}
+
+/// Structured request payload for executing a calendar event action card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarActionRequest {
+    pub meeting_id: Option<String>,
+    pub target: String,
+    pub title: String,
+    pub start_iso: String,
+    pub end_iso: String,
+    pub duration_minutes: Option<u32>,
+    pub attendees: Option<Vec<String>>,
+    pub attendee_emails: Option<Vec<String>>,
+    pub location: Option<String>,
+    pub notes: Option<String>,
 }
 
 /// Complete meeting view returned to the UI.
@@ -762,11 +814,12 @@ pub async fn test_llm_connection(state: State<'_, AppState>) -> HelpyResult<Stri
     let db_path = state.db_path.clone();
     let resource_dir = state.resource_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(cfg) = resolve_and_start_managed_local_llm(
+        if let Some(cfg) = resolve_and_start_managed_local_llm_with_secrets(
             &repo,
             &db_path,
             resource_dir.as_deref(),
             &managed_llm,
+            Some(&secrets),
         ) {
             let client = OpenAiCompatibleLlmClient::new(cfg, Arc::clone(&secrets));
             return client.test_connection();
@@ -1200,6 +1253,61 @@ pub async fn set_meeting_project(
 ) -> HelpyResult<String> {
     let repo = state.repo()?;
     set_meeting_project_setting(&repo, &meeting_id, &project_name)
+}
+
+/// Searches contacts across local SQLite, Apple Contacts, and Calendar attendees.
+#[tauri::command]
+pub async fn search_contacts(
+    state: State<'_, AppState>,
+    query: String,
+) -> HelpyResult<Vec<ResolvedContact>> {
+    let repo = state.repo()?;
+    tauri::async_runtime::spawn_blocking(move || search_contacts_core(&query, &repo))
+        .await
+        .map_err(|e| HelpyError::Inference(format!("search_contacts worker failed: {e}")))
+}
+
+/// Validates and persists a contact into Helpy's local SQLite directory.
+#[tauri::command]
+pub async fn save_contact(
+    state: State<'_, AppState>,
+    display_name: String,
+    email: String,
+    organization: Option<String>,
+) -> HelpyResult<ResolvedContact> {
+    let repo = state.repo()?;
+    save_contact_sync(&repo, &display_name, &email, organization.as_deref())
+}
+
+/// Executes a structured email action card (Apple Mail .eml, Gmail, Outlook, SMTP, or Copy).
+#[tauri::command]
+pub async fn execute_email_action(
+    state: State<'_, AppState>,
+    request: EmailActionRequest,
+) -> HelpyResult<ActionCardExecutionReceipt> {
+    let repo = state.repo()?;
+    let secrets = Arc::clone(&state.secrets);
+    let db_path = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_email_action_sync(&repo, &secrets, &db_path, request, true)
+    })
+    .await
+    .map_err(|e| HelpyError::Connector(format!("execute_email_action worker failed: {e}")))?
+}
+
+/// Executes a structured calendar action card (Apple Calendar, Google Calendar, Outlook, or .ics export).
+#[tauri::command]
+pub async fn execute_calendar_action(
+    state: State<'_, AppState>,
+    request: CalendarActionRequest,
+) -> HelpyResult<ActionCardExecutionReceipt> {
+    let repo = state.repo()?;
+    let db_path = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_calendar_action_sync(&repo, &db_path, request, true)
+    })
+    .await
+    .map_err(|e| HelpyError::Connector(format!("execute_calendar_action worker failed: {e}")))?
 }
 
 /// Helper invoked by the system tray `Start Meeting` menu item.
@@ -1794,7 +1902,13 @@ fn run_post_stop_insights_and_auto_dispatch_with_runtime(
     let settings = load_settings_from_repo(repo)?;
     let llm_config = managed_llm_ctx
         .and_then(|(managed, db_path, res_dir)| {
-            resolve_and_start_managed_local_llm(repo, db_path, res_dir, managed)
+            resolve_and_start_managed_local_llm_with_secrets(
+                repo,
+                db_path,
+                res_dir,
+                managed,
+                Some(secrets),
+            )
         })
         .unwrap_or_else(|| build_llm_config(&settings));
 
@@ -1804,14 +1918,27 @@ fn run_post_stop_insights_and_auto_dispatch_with_runtime(
         emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &generating);
     }
 
-    let engine = InsightsEngine::new(llm_config);
-    match engine.generate_for_meeting_with_store(
+    let engine = InsightsEngine::new(llm_config.clone());
+    let client = OpenAiCompatibleLlmClient::new(llm_config, Arc::clone(secrets));
+    let ui_lang = match settings.ui_language {
+        UiLanguage::Es => "es",
+        UiLanguage::En => "en",
+    };
+    let known_contacts = repo.list_known_contact_names(25).unwrap_or_default();
+
+    match engine.generate_for_meeting_with_context(
         repo,
         meeting_id,
-        Arc::clone(secrets),
+        &client,
         stt_is_loaded,
+        ui_lang,
+        &known_contacts,
     ) {
-        Ok(_insights) => {
+        Ok(mut insights) => {
+            enrich_insights_with_contacts(&mut insights, repo);
+            if let Ok(enriched_json) = serde_json::to_string(&insights) {
+                let _ = repo.set_insights_json(meeting_id, &enriched_json);
+            }
             let ready = repo.get_meeting(meeting_id)?;
             emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &ready);
 
@@ -1834,11 +1961,12 @@ fn run_post_stop_insights_and_auto_dispatch_with_runtime(
                         let segments = repo
                             .list_transcript_segments(meeting_id)
                             .unwrap_or_default();
-                        let fallback = build_local_extractive_insights(
+                        let mut fallback = build_local_extractive_insights(
                             &current,
                             &segments,
                             settings.ui_language,
                         );
+                        enrich_insights_with_contacts(&mut fallback, repo);
                         if validate_insights(&fallback).is_ok() {
                             if let Ok(insights_json) = serde_json::to_string(&fallback) {
                                 let _ = repo.set_insights_json(meeting_id, &insights_json);
@@ -1980,6 +2108,7 @@ fn sample_preview_payload() -> MeetingExportPayload {
             action_items: vec![],
             follow_up_suggestions: vec![],
             open_questions: vec![],
+            ..Default::default()
         },
         rendered_override: None,
         dry_run: true,
@@ -2695,21 +2824,49 @@ pub fn get_local_runtime_status_with_runtime(
     ))
 }
 
+#[allow(dead_code)]
 fn resolve_and_start_managed_local_llm(
     repo: &MeetingRepository,
     db_path: &Path,
     resource_dir: Option<&Path>,
     managed_llm: &Arc<ManagedLlamaServer>,
 ) -> Option<LlmConfig> {
+    resolve_and_start_managed_local_llm_with_secrets(repo, db_path, resource_dir, managed_llm, None)
+}
+
+fn resolve_and_start_managed_local_llm_with_secrets(
+    repo: &MeetingRepository,
+    db_path: &Path,
+    resource_dir: Option<&Path>,
+    managed_llm: &Arc<ManagedLlamaServer>,
+    secrets: Option<&Arc<dyn SecretStore>>,
+) -> Option<LlmConfig> {
     let settings = load_settings_from_repo(repo).ok()?;
-    if settings.execution_mode != ExecutionMode::Local {
-        return None;
+    match settings.execution_mode {
+        ExecutionMode::Cloud => return None,
+        ExecutionMode::Hybrid => {
+            let is_cloud_backend = matches!(
+                settings.llm_backend,
+                LlmBackendOption::OpenRouter | LlmBackendOption::Remote
+            );
+            let has_cloud_secret = is_cloud_backend
+                && secrets
+                    .and_then(|s| {
+                        settings
+                            .byok_secret_key
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|k| !k.is_empty())
+                            .and_then(|k| s.get_secret(k).ok().flatten())
+                    })
+                    .is_some_and(|v| !v.trim().is_empty());
+            if has_cloud_secret {
+                return None;
+            }
+        }
+        ExecutionMode::Local => {}
     }
-    if settings.llm_backend != LlmBackendOption::LlamaServer
-        && is_llm_endpoint_reachable_fast(&settings.llm_base_url)
-    {
-        return None;
-    }
+
     let base_dir = resolve_runtime_base_dir(db_path);
     let (runtime_root, _) = LocalRuntimeManager::resolve_runtime_root(base_dir);
     let status = LocalRuntimeManager::status_with_runtime(
@@ -2719,18 +2876,90 @@ fn resolve_and_start_managed_local_llm(
         settings.low_impact_mode,
         false,
     );
-    let bin = resolve_llama_server_binary(resource_dir, &runtime_root)?;
-    let (spec, model_path) = resolve_gguf_model_path(&runtime_root, &status.selected_pack.id)?;
-    let endpoint = managed_llm
-        .ensure_running(&bin, &model_path, status.policy.recommended_threads, &spec.model_alias)
-        .ok()?;
-    Some(LlmConfig {
-        backend: LlmBackend::LlamaServer,
-        base_url: endpoint,
-        model: spec.model_alias,
-        byok_secret_key: None,
-        max_retries: 2,
-        timeout_secs: 120,
+
+    let gguf_ready = resolve_gguf_model_path(&runtime_root, &status.selected_pack.id);
+    let llama_bin = resolve_llama_server_binary(resource_dir, &runtime_root);
+
+    if settings.llm_backend != LlmBackendOption::LlamaServer {
+        let prefer_llama = if gguf_ready.is_some() && llama_bin.is_some() {
+            if settings.llm_backend == LlmBackendOption::Ollama {
+                !ollama_has_model_fast(&settings.llm_base_url, &settings.llm_model)
+            } else {
+                !is_llm_endpoint_reachable_fast(&settings.llm_base_url)
+            }
+        } else {
+            false
+        };
+        if !prefer_llama {
+            return None;
+        }
+    }
+
+    let bin = llama_bin?;
+    let (spec, model_path) = gguf_ready?;
+    match managed_llm.ensure_running(
+        &bin,
+        &model_path,
+        status.policy.recommended_threads,
+        &spec.model_alias,
+    ) {
+        Ok(endpoint) => Some(LlmConfig {
+            backend: LlmBackend::LlamaServer,
+            base_url: endpoint,
+            model: spec.model_alias,
+            byok_secret_key: None,
+            max_retries: 2,
+            timeout_secs: 120,
+        }),
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                model = %spec.model_alias,
+                "failed to start managed llama-server"
+            );
+            None
+        }
+    }
+}
+
+fn ollama_has_model_fast(base_url: &str, requested_model: &str) -> bool {
+    if !is_llm_endpoint_reachable_fast(base_url) {
+        return false;
+    }
+    let trimmed_base = base_url.trim().trim_end_matches('/');
+    let models_url = if trimmed_base.ends_with("/v1") {
+        format!("{trimmed_base}/models")
+    } else {
+        format!("{trimmed_base}/v1/models")
+    };
+    let Ok(client) = Client::builder().timeout(Duration::from_millis(450)).build() else {
+        return false;
+    };
+    let Ok(resp) = client.get(&models_url).send() else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let Ok(json) = resp.json::<serde_json::Value>() else {
+        return false;
+    };
+    let want = requested_model.trim().to_ascii_lowercase();
+    let Some(items) = json.get("data").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    if want.is_empty() {
+        return !items.is_empty();
+    }
+    let want_base = want.split(':').next().unwrap_or(&want);
+    items.iter().any(|item| {
+        item.get("id")
+            .and_then(|v| v.as_str())
+            .map(|id| {
+                let lower = id.trim().to_ascii_lowercase();
+                lower == want || lower.split(':').next().unwrap_or(&lower) == want_base
+            })
+            .unwrap_or(false)
     })
 }
 
@@ -2806,9 +3035,17 @@ pub fn install_real_local_bundle_sync(
 
     let (runtime_root, _) = LocalRuntimeManager::resolve_runtime_root(base_dir);
 
-    let whisper_spec = default_whisper_model_spec();
+    let stt_model_str = match settings.stt_model {
+        SttModelOption::LargeV3TurboQ5 => "large-v3-turbo-q5",
+        SttModelOption::SmallQ5 => "small-q5",
+    };
+    let whisper_spec =
+        select_whisper_spec_for_hardware(initial.hardware.total_ram_gb, stt_model_str);
     let whisper_dest = runtime_root.join("models").join(&whisper_spec.filename);
-    if resolve_whisper_model_path(&runtime_root).is_none() {
+    let whisper_already_valid = std::fs::metadata(&whisper_dest)
+        .map(|meta| meta.is_file() && meta.len() >= whisper_spec.min_valid_bytes)
+        .unwrap_or(false);
+    if !whisper_already_valid {
         emit_event(
             app_handle,
             EVENT_RUNTIME_PROGRESS,
@@ -3175,14 +3412,19 @@ pub fn build_stt_engine_with_runtime(
     runtime_root: Option<&Path>,
 ) -> HelpyResult<Box<dyn SttEngine>> {
     let variant: WhisperModelVariant = settings.stt_model.into();
+    let stt_lang = effective_stt_language(settings);
     let effective_rt = runtime_root
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
     match settings.stt_backend {
         SttBackendOption::BundledLocal => {
-            let locale = match settings.ui_language {
-                UiLanguage::Es => "es-ES",
-                UiLanguage::En => "en-US",
+            let locale = match stt_lang.as_str() {
+                "es" => "es-ES",
+                "en" => "en-US",
+                _ => match settings.ui_language {
+                    UiLanguage::Es => "es-ES",
+                    UiLanguage::En => "en-US",
+                },
             };
             let explicit_bin = resolve_binary_path(
                 settings.whisper_binary_path.as_deref(),
@@ -3218,10 +3460,15 @@ pub fn build_stt_engine_with_runtime(
                         bin,
                         Some(model),
                     )
-                    .with_language("auto"),
+                    .with_language(stt_lang.clone())
+                    .with_custom_vocabulary(settings.custom_vocabulary.clone()),
                 )
             });
-            Ok(Box::new(BundledLocalStt::new(whisper, locale)))
+            Ok(Box::new(
+                BundledLocalStt::new(whisper, locale)
+                    .with_language(stt_lang)
+                    .with_custom_vocabulary(settings.custom_vocabulary.clone()),
+            ))
         }
         SttBackendOption::Mock => Ok(Box::new(DeterministicMockStt::new(variant))),
         SttBackendOption::GroqWhisper => {
@@ -3286,12 +3533,16 @@ pub fn build_stt_engine_with_runtime(
                 .as_deref()
                 .map(PathBuf::from)
                 .filter(|p| p.exists());
-            Ok(Box::new(WhisperLocalStt::new(
-                variant,
-                WhisperBackend::WhisperCpp,
-                binary,
-                model_path,
-            )))
+            Ok(Box::new(
+                WhisperLocalStt::new(
+                    variant,
+                    WhisperBackend::WhisperCpp,
+                    binary,
+                    model_path,
+                )
+                .with_language(stt_lang)
+                .with_custom_vocabulary(settings.custom_vocabulary.clone()),
+            ))
         }
         SttBackendOption::MlxWhisper => {
             let binary =
@@ -3307,12 +3558,16 @@ pub fn build_stt_engine_with_runtime(
                 .as_deref()
                 .map(PathBuf::from)
                 .filter(|p| p.exists());
-            Ok(Box::new(WhisperLocalStt::new(
-                variant,
-                WhisperBackend::MlxWhisper,
-                binary,
-                model_path,
-            )))
+            Ok(Box::new(
+                WhisperLocalStt::new(
+                    variant,
+                    WhisperBackend::MlxWhisper,
+                    binary,
+                    model_path,
+                )
+                .with_language(stt_lang)
+                .with_custom_vocabulary(settings.custom_vocabulary.clone()),
+            ))
         }
     }
 }
@@ -3334,6 +3589,63 @@ fn resolve_binary_path(explicit: Option<&str>, candidates: &[&str]) -> Option<Pa
         }
     }
     None
+}
+
+struct MicOnlyAudioCapturer {
+    inner: Box<dyn AudioCapturer>,
+    forward_thread: Option<JoinHandle<()>>,
+}
+
+impl MicOnlyAudioCapturer {
+    fn new(inner: Box<dyn AudioCapturer>) -> Self {
+        Self {
+            inner,
+            forward_thread: None,
+        }
+    }
+}
+
+impl AudioCapturer for MicOnlyAudioCapturer {
+    fn start(&mut self, frame_tx: std::sync::mpsc::Sender<AudioFrame>) -> HelpyResult<()> {
+        let (raw_tx, raw_rx) = std::sync::mpsc::channel::<AudioFrame>();
+        self.inner.start(raw_tx)?;
+        let handle = thread::Builder::new()
+            .name("helpy-mic-only-filter".to_string())
+            .spawn(move || {
+                while let Ok(frame) = raw_rx.recv() {
+                    if frame.speaker == Speaker::Me && frame_tx.send(frame).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| {
+                HelpyError::Audio(format!("failed to spawn mic-only filter thread: {e}"))
+            })?;
+        self.forward_thread = Some(handle);
+        Ok(())
+    }
+
+    fn stop(&mut self) -> HelpyResult<()> {
+        let res = self.inner.stop();
+        if let Some(handle) = self.forward_thread.take() {
+            let _ = handle.join();
+        }
+        res
+    }
+
+    fn levels(&self) -> AudioLevels {
+        let mut lv = self.inner.levels();
+        lv.system_rms = 0.0;
+        lv
+    }
+
+    fn is_running(&self) -> bool {
+        self.inner.is_running()
+    }
+
+    fn is_exhausted(&self) -> bool {
+        self.inner.is_exhausted()
+    }
 }
 
 fn build_audio_capturer(use_fixture_audio: bool) -> HelpyResult<Box<dyn AudioCapturer>> {
@@ -3499,22 +3811,29 @@ fn push_unique_clean(dest: &mut Vec<String>, candidate: &str) {
 }
 
 /// Synthesizes strictly valid Section 4 `MeetingInsights` directly on-device when no local
-/// LLM daemon (Ollama / llama-server) is running, outputting clean human prose and ready-to-send drafts.
+/// LLM daemon (Ollama / llama-server) is running, filtering mic-test noise and extracting
+/// structured email drafts and calendar events with `generation_source = "offline_structured"`.
 pub fn build_local_extractive_insights(
     meeting: &Meeting,
     segments: &[TranscriptSegment],
     ui_language: UiLanguage,
 ) -> MeetingInsights {
-    let mut note_highlights = Vec::new();
-    let mut decisions = Vec::new();
-    let mut action_items = Vec::new();
-    let mut open_questions = Vec::new();
+    build_local_extractive_insights_at(meeting, segments, ui_language, Local::now())
+}
 
+fn build_local_extractive_insights_at(
+    meeting: &Meeting,
+    segments: &[TranscriptSegment],
+    ui_language: UiLanguage,
+    now: chrono::DateTime<Local>,
+) -> MeetingInsights {
+    let mut raw_sentences: Vec<(String, bool, bool)> = Vec::new();
     for raw_line in meeting.manual_notes.lines() {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
+        let is_checkbox = trimmed.starts_with("- [");
         let cleaned = trimmed
             .trim_start_matches("- [ ] ")
             .trim_start_matches("- [x] ")
@@ -3522,53 +3841,141 @@ pub fn build_local_extractive_insights(
             .trim_start_matches("- ")
             .trim_start_matches("* ")
             .trim();
-        if cleaned.is_empty() {
-            continue;
+        if !cleaned.is_empty() {
+            raw_sentences.push((cleaned.to_string(), is_checkbox, true));
         }
-        classify_extractive_sentence(
-            cleaned,
-            trimmed.starts_with("- ["),
-            &mut note_highlights,
-            &mut decisions,
-            &mut action_items,
-            &mut open_questions,
-        );
     }
 
-    let mut spoken_highlights = Vec::new();
     for seg in segments {
         let seg_clean = seg.text.trim();
         if seg_clean.is_empty() {
             continue;
         }
-        push_unique_clean(&mut spoken_highlights, seg_clean);
-        for sentence in seg_clean.split(['.', '\n', ';']) {
-            let s_trim = sentence.trim();
-            if s_trim.len() >= 6 {
+        for sentence in split_extractive_sentences(seg_clean) {
+            if !sentence.is_empty() {
+                raw_sentences.push((sentence, false, false));
+            }
+        }
+    }
+
+    let combined_raw = format!(
+        "{}\n{}\n{}",
+        meeting.title.as_deref().unwrap_or(""),
+        meeting.manual_notes,
+        raw_sentences
+            .iter()
+            .map(|(s, _, _)| s.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let is_spanish = detect_spanish_content(&combined_raw, ui_language);
+    let language = if is_spanish {
+        MeetingLanguage::Es
+    } else {
+        MeetingLanguage::En
+    };
+
+    let mut email_drafts: Vec<EmailDraftAction> = Vec::new();
+    let mut calendar_events: Vec<CalendarEventAction> = Vec::new();
+    let mut note_highlights = Vec::new();
+    let mut spoken_highlights = Vec::new();
+    let mut decisions = Vec::new();
+    let mut manual_action_items = Vec::new();
+    let mut spoken_action_items = Vec::new();
+    let mut open_questions = Vec::new();
+    let mut noise_filtered_count = 0usize;
+
+    for (sentence, is_checkbox, from_manual) in &raw_sentences {
+        // Extract structured email/calendar intents before filtering noise prefixes.
+        for draft in extract_email_drafts_from_sentence(sentence, is_spanish) {
+            push_unique_email_draft(&mut email_drafts, draft);
+        }
+        for event in extract_calendar_events_from_sentence(sentence, now, is_spanish) {
+            push_unique_calendar_event(&mut calendar_events, event);
+        }
+
+        if !*from_manual && is_mic_test_noise(sentence) {
+            noise_filtered_count += 1;
+            continue;
+        }
+
+        if *from_manual {
+            classify_extractive_sentence(
+                sentence,
+                *is_checkbox,
+                &mut note_highlights,
+                &mut decisions,
+                &mut manual_action_items,
+                &mut open_questions,
+            );
+        } else {
+            push_unique_clean(&mut spoken_highlights, sentence);
+            if sentence.len() >= 6 {
                 classify_extractive_sentence(
-                    s_trim,
+                    sentence,
                     false,
                     &mut Vec::new(),
                     &mut decisions,
-                    &mut action_items,
+                    &mut spoken_action_items,
                     &mut open_questions,
                 );
             }
         }
     }
 
-    let combined_text = format!(
-        "{}\n{}\n{}",
-        meeting.title.as_deref().unwrap_or(""),
-        meeting.manual_notes,
-        spoken_highlights.join(" ")
-    );
-    let is_spanish = detect_spanish_content(&combined_text, ui_language);
-    let language = if is_spanish {
-        MeetingLanguage::Es
+    let mut action_items: Vec<ActionItem> = manual_action_items;
+    let has_structured_intents = !email_drafts.is_empty() || !calendar_events.is_empty();
+    if has_structured_intents {
+        for draft in &email_drafts {
+            if action_items.len() >= 10 {
+                break;
+            }
+            let task = if is_spanish {
+                format!("\u{0045}nviar correo a {}: {}", draft.recipient_name, draft.subject)
+            } else {
+                format!("Send email to {}: {}", draft.recipient_name, draft.subject)
+            };
+            action_items.push(ActionItem {
+                task,
+                owner: ActionOwner::Me,
+                due_hint: Some(if is_spanish {
+                    "Hoy".to_string()
+                } else {
+                    "Today".to_string()
+                }),
+                priority: ActionPriority::High,
+            });
+        }
+        for ev in &calendar_events {
+            if action_items.len() >= 10 {
+                break;
+            }
+            let when_label = ev.start_iso.replace('T', " ");
+            let when_short = when_label.get(..16).unwrap_or(&when_label);
+            let task = if is_spanish {
+                format!("Agendar {} ({when_short})", ev.title)
+            } else {
+                format!("Schedule {} ({when_short})", ev.title)
+            };
+            action_items.push(ActionItem {
+                task,
+                owner: ActionOwner::Me,
+                due_hint: ev
+                    .start_iso
+                    .split('T')
+                    .next()
+                    .map(ToString::to_string),
+                priority: ActionPriority::High,
+            });
+        }
     } else {
-        MeetingLanguage::En
-    };
+        for item in spoken_action_items {
+            if action_items.len() >= 10 {
+                break;
+            }
+            action_items.push(item);
+        }
+    }
 
     let clean_title = meeting
         .title
@@ -3583,39 +3990,52 @@ pub fn build_local_extractive_insights(
         })
         .map(ToString::to_string)
         .unwrap_or_else(|| {
-            if is_spanish {
-                "Apuntes de sesi\u{00f3}n".to_string()
-            } else {
-                "Meeting Summary".to_string()
-            }
+            derive_extractive_title(
+                is_spanish,
+                &email_drafts,
+                &calendar_events,
+                &decisions,
+                &action_items,
+            )
         });
 
     if decisions.is_empty() && !note_highlights.is_empty() {
         decisions.push(note_highlights[0].clone());
     }
 
-    let mut summary_sentences = Vec::new();
-    for item in note_highlights.iter().take(3) {
-        let sentence = ensure_sentence_period(item);
-        if !sentence.is_empty() && summary_sentences.len() < 4 {
-            push_unique_clean(&mut summary_sentences, &sentence);
-        }
-    }
-    for seg in spoken_highlights.iter().take(4) {
-        let sentence = ensure_sentence_period(seg);
-        if !sentence.is_empty() && summary_sentences.len() < 4 {
-            push_unique_clean(&mut summary_sentences, &sentence);
-        }
-    }
-
-    let executive_summary = if summary_sentences.is_empty() {
-        if is_spanish {
-            "Grabaci\u{00f3}n guardada en tu equipo. A\u{00f1}ade apuntes o activa la IA para ampliar el detalle.".to_string()
-        } else {
-            "Recording saved on your Mac. Add notes or enable AI synthesis for deeper detail.".to_string()
-        }
+    let executive_summary = if noise_filtered_count > 0 && has_structured_intents {
+        synthesize_structured_summary(is_spanish, &email_drafts, &calendar_events, &note_highlights)
     } else {
-        summary_sentences.join(" ")
+        let mut summary_sentences = Vec::new();
+        for item in note_highlights.iter().take(3) {
+            let sentence = ensure_sentence_period(item);
+            if !sentence.is_empty() && summary_sentences.len() < 4 {
+                push_unique_clean(&mut summary_sentences, &sentence);
+            }
+        }
+        for seg in spoken_highlights.iter().take(4) {
+            let sentence = ensure_sentence_period(seg);
+            if !sentence.is_empty() && summary_sentences.len() < 4 {
+                push_unique_clean(&mut summary_sentences, &sentence);
+            }
+        }
+
+        if summary_sentences.is_empty() {
+            if has_structured_intents {
+                synthesize_structured_summary(
+                    is_spanish,
+                    &email_drafts,
+                    &calendar_events,
+                    &note_highlights,
+                )
+            } else if is_spanish {
+                "Grabaci\u{00f3}n guardada en tu equipo. A\u{00f1}ade apuntes o activa la IA para ampliar el detalle.".to_string()
+            } else {
+                "Recording saved on your Mac. Add notes or enable AI synthesis for deeper detail.".to_string()
+            }
+        } else {
+            summary_sentences.join(" ")
+        }
     };
 
     if action_items.is_empty() {
@@ -3635,7 +4055,7 @@ pub fn build_local_extractive_insights(
         });
     }
 
-    let folded = fold_to_ascii_lower(&combined_text);
+    let folded = fold_to_ascii_lower(&combined_raw);
     let wants_email = folded.contains("email")
         || folded.contains("e-mail")
         || folded.contains("correo")
@@ -3663,7 +4083,22 @@ pub fn build_local_extractive_insights(
         .collect();
 
     let mut follow_up_suggestions = Vec::new();
-    if wants_email || (!wants_chat && !wants_ticket) {
+    if let Some(first_draft) = email_drafts.first() {
+        let content = if is_spanish {
+            format!("Asunto: {}\n\n{}", first_draft.subject, first_draft.body)
+        } else {
+            format!("Subject: {}\n\n{}", first_draft.subject, first_draft.body)
+        };
+        follow_up_suggestions.push(FollowUpSuggestion {
+            kind: SuggestionType::EmailDraft,
+            title: if is_spanish {
+                format!("Correo para {}: {}", first_draft.recipient_name, first_draft.subject)
+            } else {
+                format!("Email to {}: {}", first_draft.recipient_name, first_draft.subject)
+            },
+            suggested_content: content,
+        });
+    } else if wants_email || (!wants_chat && !wants_ticket) {
         let email_body = if is_spanish {
             let intro = if decisions.is_empty() {
                 executive_summary.clone()
@@ -3766,6 +4201,855 @@ pub fn build_local_extractive_insights(
         action_items,
         follow_up_suggestions,
         open_questions,
+        email_drafts,
+        calendar_events,
+        generation_source: Some("offline_structured".to_string()),
+    }
+}
+
+struct ExtractiveToken<'a> {
+    trimmed: &'a str,
+    folded: String,
+    stops_clause_after: bool,
+}
+
+fn tokenize_extractive(sentence: &str) -> Vec<ExtractiveToken<'_>> {
+    sentence
+        .split_whitespace()
+        .filter_map(|raw| {
+            let stops_clause_after = raw.ends_with(',') || raw.ends_with(';') || raw.ends_with('.');
+            let trimmed = raw.trim_matches(|c: char| {
+                matches!(
+                    c,
+                    ',' | '.' | ';' | '!' | '?' | '"' | '\'' | '(' | ')' | '[' | ']'
+                )
+            });
+            if trimmed.is_empty() {
+                return None;
+            }
+            let folded = fold_to_ascii_lower(trimmed.trim_end_matches(':'));
+            Some(ExtractiveToken {
+                trimmed,
+                folded,
+                stops_clause_after,
+            })
+        })
+        .collect()
+}
+
+fn split_extractive_sentences(text: &str) -> Vec<String> {
+    let mut sentences = Vec::new();
+    let mut current = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    for (idx, &ch) in chars.iter().enumerate() {
+        if ch == '\n' || ch == ';' {
+            let t = current.trim();
+            if !t.is_empty() {
+                sentences.push(t.to_string());
+            }
+            current.clear();
+            continue;
+        }
+        if ch == '.' {
+            let next_is_boundary = chars
+                .get(idx + 1)
+                .map(|c| c.is_whitespace())
+                .unwrap_or(true);
+            let prev_is_space_or_none = idx == 0 || chars[idx - 1].is_whitespace();
+            if next_is_boundary && !prev_is_space_or_none {
+                let t = current.trim();
+                if !t.is_empty() {
+                    sentences.push(t.to_string());
+                }
+                current.clear();
+                continue;
+            }
+        }
+        current.push(ch);
+    }
+    let tail = current.trim();
+    if !tail.is_empty() {
+        sentences.push(tail.to_string());
+    }
+    sentences
+}
+
+fn is_mic_test_noise(sentence: &str) -> bool {
+    let folded = fold_to_ascii_lower(sentence);
+    let trimmed = folded.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    const NOISE_PHRASES: &[&str] = &[
+        "123",
+        "1 2 3",
+        "one two three",
+        "uno dos tres",
+        "a ver transcribe",
+        "queremos agua",
+        "prueba numero",
+        "prueba de audio",
+        "prueba de micro",
+        "prueba de voz",
+        "captura de notas de voz",
+        "nota personal numero",
+        "nota acceso",
+        "hola hola",
+        "mic check",
+        "check 1 2",
+        "testing 1",
+        "testing mic",
+        "testing audio",
+        "probando 1",
+        "probando mic",
+        "probando audio",
+    ];
+    if NOISE_PHRASES.iter().any(|p| trimmed.contains(p)) {
+        return true;
+    }
+    matches!(trimmed, "testing" | "probando" | "prueba" | "hola")
+}
+
+fn capitalize_first(input: &str) -> String {
+    let trimmed = input.trim();
+    let mut chars = trimmed.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn is_email_verb(word: &str) -> bool {
+    matches!(
+        word,
+        "enviar" | "mandar" | "escribir" | "redactar" | "send" | "write" | "draft"
+    )
+}
+
+fn is_email_noun(word: &str) -> bool {
+    matches!(word, "email" | "e-mail" | "correo" | "mail")
+}
+
+fn is_calendar_verb(word: &str) -> bool {
+    matches!(
+        word,
+        "agendar"
+            | "programar"
+            | "reservar"
+            | "crear"
+            | "poner"
+            | "anotar"
+            | "schedule"
+            | "book"
+            | "create"
+            | "add"
+            | "set"
+    )
+}
+
+fn is_calendar_noun(word: &str) -> bool {
+    matches!(
+        word,
+        "cita"
+            | "reunion"
+            | "llamada"
+            | "evento"
+            | "sesion"
+            | "meeting"
+            | "call"
+            | "appointment"
+            | "event"
+            | "sync"
+    )
+}
+
+fn extract_email_drafts_from_sentence(sentence: &str, is_spanish: bool) -> Vec<EmailDraftAction> {
+    let tokens = tokenize_extractive(sentence);
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    let mut drafts = Vec::new();
+    let mut i = 0usize;
+
+    while i < tokens.len() {
+        let mut noun_idx = None;
+        if is_email_verb(&tokens[i].folded) {
+            for offset in 1..=3 {
+                if let Some(tok) = tokens.get(i + offset) {
+                    if is_email_noun(&tok.folded) {
+                        noun_idx = Some(i + offset);
+                        break;
+                    }
+                    if !matches!(
+                        tok.folded.as_str(),
+                        "un" | "una" | "el" | "a" | "an" | "the" | "quick" | "follow-up" | "followup"
+                    ) {
+                        break;
+                    }
+                }
+            }
+        } else if is_email_noun(&tokens[i].folded)
+            && tokens
+                .get(i + 1)
+                .is_some_and(|t| matches!(t.folded.as_str(), "a" | "para" | "to"))
+        {
+            noun_idx = Some(i);
+        }
+
+        let Some(n_idx) = noun_idx else {
+            i += 1;
+            continue;
+        };
+
+        let Some(prep_tok) = tokens.get(n_idx + 1) else {
+            i += 1;
+            continue;
+        };
+        if !matches!(prep_tok.folded.as_str(), "a" | "para" | "to") {
+            i += 1;
+            continue;
+        }
+
+        let mut cursor = n_idx + 2;
+        let mut recipient_parts: Vec<String> = Vec::new();
+        let mut recipient_email: Option<String> = None;
+
+        while cursor < tokens.len() && recipient_parts.len() < 4 {
+            let tok = &tokens[cursor];
+            if matches!(
+                tok.folded.as_str(),
+                "con"
+                    | "sobre"
+                    | "about"
+                    | "regarding"
+                    | "subject"
+                    | "asunto"
+                    | "para"
+                    | "por"
+                    | "ademas"
+                    | "tambien"
+                    | "with"
+            ) {
+                break;
+            }
+            if tok.folded == "y"
+                && tokens
+                    .get(cursor + 1)
+                    .is_some_and(|next| is_calendar_verb(&next.folded) || is_email_verb(&next.folded))
+            {
+                break;
+            }
+            if tok.trimmed.contains('@') {
+                recipient_email = Some(tok.trimmed.trim_end_matches(':').to_string());
+                cursor += 1;
+                if tok.stops_clause_after {
+                    break;
+                }
+                continue;
+            }
+            let clean_part = tok.trimmed.trim_end_matches(':');
+            if !clean_part.is_empty() {
+                recipient_parts.push(clean_part.to_string());
+            }
+            cursor += 1;
+            if tok.stops_clause_after {
+                break;
+            }
+        }
+
+        let recipient_name = if recipient_parts.is_empty() {
+            recipient_email
+                .as_deref()
+                .and_then(|e| e.split('@').next())
+                .map(capitalize_first)
+                .unwrap_or_default()
+        } else {
+            recipient_parts.join(" ")
+        };
+
+        if recipient_name.is_empty() && recipient_email.is_none() {
+            i = n_idx + 1;
+            continue;
+        }
+
+        let mut subject_parts: Vec<String> = Vec::new();
+        if cursor < tokens.len() {
+            let cur_word = tokens[cursor].folded.as_str();
+            let has_explicit_intro = if matches!(cur_word, "con" | "with") {
+                cursor += 1;
+                if tokens
+                    .get(cursor)
+                    .is_some_and(|t| matches!(t.folded.as_str(), "el" | "la" | "los" | "las" | "the"))
+                {
+                    cursor += 1;
+                }
+                if tokens
+                    .get(cursor)
+                    .is_some_and(|t| matches!(t.folded.as_str(), "asunto" | "subject" | "tema"))
+                {
+                    cursor += 1;
+                    if tokens
+                        .get(cursor)
+                        .is_some_and(|t| matches!(t.folded.as_str(), "de" | "es" | "is"))
+                    {
+                        cursor += 1;
+                    }
+                }
+                true
+            } else if matches!(
+                cur_word,
+                "asunto" | "subject" | "sobre" | "about" | "regarding"
+            ) {
+                cursor += 1;
+                true
+            } else {
+                false
+            };
+
+            if has_explicit_intro {
+                while cursor < tokens.len() && subject_parts.len() < 12 {
+                    let tok = &tokens[cursor];
+                    if matches!(tok.folded.as_str(), "ademas" | "tambien" | "also" | "luego") {
+                        break;
+                    }
+                    if tok.folded == "y"
+                        && tokens.get(cursor + 1).is_some_and(|next| {
+                            is_calendar_verb(&next.folded) || is_email_verb(&next.folded)
+                        })
+                    {
+                        break;
+                    }
+                    if tok.folded == "antes"
+                        && tokens
+                            .get(cursor + 1)
+                            .is_some_and(|next| matches!(next.folded.as_str(), "de" | "del"))
+                    {
+                        break;
+                    }
+                    if tok.folded == "para"
+                        && tokens.get(cursor + 1).is_some_and(|next| {
+                            matches!(
+                                next.folded.as_str(),
+                                "el" | "la" | "hoy" | "manana" | "tomorrow"
+                            ) || next.trimmed.chars().all(|c| c.is_ascii_digit())
+                        })
+                    {
+                        break;
+                    }
+                    if tok.folded == "a"
+                        && tokens
+                            .get(cursor + 1)
+                            .is_some_and(|next| next.folded == "las")
+                    {
+                        break;
+                    }
+                    subject_parts.push(tok.trimmed.to_string());
+                    cursor += 1;
+                    if tok.stops_clause_after {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let subject_raw = subject_parts.join(" ");
+        let subject = if subject_raw.trim().is_empty() {
+            if is_spanish {
+                "Seguimiento".to_string()
+            } else {
+                "Follow-up".to_string()
+            }
+        } else {
+            capitalize_first(&subject_raw)
+        };
+
+        let subject_for_prose = subject.to_ascii_lowercase();
+        let body = if is_spanish {
+            format!(
+                "Hola {recipient_name},\n\nTe escribo en relaci\u{00f3}n con {subject_for_prose}.\n\nQuedo atento a tus comentarios.\n\nUn saludo,"
+            )
+        } else {
+            format!(
+                "Hi {recipient_name},\n\nI am writing regarding {subject_for_prose}.\n\nPlease let me know your thoughts.\n\nBest regards,"
+            )
+        };
+
+        drafts.push(EmailDraftAction {
+            recipient_name,
+            recipient_email,
+            subject,
+            body,
+            context_reason: Some(if is_spanish {
+                "Solicitado en la nota".to_string()
+            } else {
+                "Requested in note".to_string()
+            }),
+        });
+        i = cursor.max(n_idx + 1);
+    }
+
+    drafts
+}
+
+fn extract_calendar_events_from_sentence(
+    sentence: &str,
+    now: chrono::DateTime<Local>,
+    is_spanish: bool,
+) -> Vec<CalendarEventAction> {
+    let tokens = tokenize_extractive(sentence);
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    let mut events = Vec::new();
+    let mut i = 0usize;
+
+    while i < tokens.len() {
+        let mut noun_idx = None;
+        if is_calendar_verb(&tokens[i].folded) {
+            for offset in 1..=3 {
+                if let Some(tok) = tokens.get(i + offset) {
+                    if is_calendar_noun(&tok.folded) {
+                        noun_idx = Some(i + offset);
+                        break;
+                    }
+                    if !matches!(
+                        tok.folded.as_str(),
+                        "un" | "una" | "el" | "la" | "a" | "an" | "the" | "up"
+                    ) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let Some(n_idx) = noun_idx else {
+            i += 1;
+            continue;
+        };
+
+        let mut end_idx = tokens.len();
+        for k in (n_idx + 1)..tokens.len() {
+            if matches!(tokens[k].folded.as_str(), "ademas" | "tambien")
+                && tokens.get(k + 1).is_some_and(|next| is_email_verb(&next.folded))
+            {
+                end_idx = k;
+                break;
+            }
+        }
+        let clause = &tokens[n_idx..end_idx];
+
+        let base_title = match tokens[n_idx].folded.as_str() {
+            "cita" => "Cita",
+            "reunion" => "Reuni\u{00f3}n",
+            "llamada" => "Llamada",
+            "evento" => "Evento",
+            "sesion" => "Sesi\u{00f3}n",
+            "meeting" => "Meeting",
+            "call" => "Call",
+            "appointment" => "Appointment",
+            "event" => "Event",
+            "sync" => "Sync",
+            _ => {
+                if is_spanish {
+                    "Reuni\u{00f3}n"
+                } else {
+                    "Meeting"
+                }
+            }
+        };
+
+        let mut attendees = Vec::new();
+        let mut title = base_title.to_string();
+        if clause.len() >= 3 && matches!(clause[1].folded.as_str(), "con" | "with") {
+            let mut person_parts = Vec::new();
+            for tok in &clause[2..] {
+                if matches!(
+                    tok.folded.as_str(),
+                    "para" | "el" | "hoy" | "manana" | "tomorrow" | "a" | "at" | "on"
+                ) || tok.trimmed.chars().any(|c| c.is_ascii_digit())
+                {
+                    break;
+                }
+                person_parts.push(tok.trimmed.to_string());
+                if person_parts.len() >= 3 || tok.stops_clause_after {
+                    break;
+                }
+            }
+            if !person_parts.is_empty() {
+                let person = person_parts.join(" ");
+                title = if matches!(clause[1].folded.as_str(), "con") {
+                    format!("{base_title} con {person}")
+                } else {
+                    format!("{base_title} with {person}")
+                };
+                attendees.push(person);
+            }
+        }
+
+        let today = now.date_naive();
+        let date = resolve_date_from_tokens(clause, today).unwrap_or_else(|| today + ChronoDuration::days(1));
+        let (hour, minute) = resolve_time_from_tokens(clause).unwrap_or((9, 0));
+        let duration_minutes = 30u32;
+
+        let start_naive = date
+            .and_hms_opt(hour, minute, 0)
+            .unwrap_or_else(|| date.and_hms_opt(9, 0, 0).expect("valid fallback time"));
+        let end_naive = start_naive + ChronoDuration::minutes(i64::from(duration_minutes));
+
+        events.push(CalendarEventAction {
+            title,
+            start_iso: start_naive.format("%Y-%m-%dT%H:%M:%S").to_string(),
+            end_iso: end_naive.format("%Y-%m-%dT%H:%M:%S").to_string(),
+            duration_minutes,
+            attendees,
+            attendee_emails: Vec::new(),
+            location: None,
+            notes: None,
+        });
+        i = end_idx;
+    }
+
+    events
+}
+
+fn resolve_date_from_tokens(tokens: &[ExtractiveToken<'_>], today: NaiveDate) -> Option<NaiveDate> {
+    for idx in 0..tokens.len() {
+        let word = tokens[idx].folded.as_str();
+        if word == "pasado" && tokens.get(idx + 1).is_some_and(|t| t.folded == "manana") {
+            return Some(today + ChronoDuration::days(2));
+        }
+        if word == "hoy" || word == "today" {
+            return Some(today);
+        }
+        if word == "tomorrow" {
+            return Some(today + ChronoDuration::days(1));
+        }
+        if word == "manana" {
+            let preceded_by_de_la = idx >= 2
+                && matches!(tokens[idx - 2].folded.as_str(), "de" | "por" | "en")
+                && tokens[idx - 1].folded == "la";
+            if !preceded_by_de_la {
+                return Some(today + ChronoDuration::days(1));
+            }
+        }
+
+        if let Some(target_wd) = parse_weekday(&tokens[idx].folded) {
+            let today_wd = today.weekday().num_days_from_monday();
+            let target_num = target_wd.num_days_from_monday();
+            let delta = if target_num > today_wd {
+                target_num - today_wd
+            } else {
+                7 - (today_wd - target_num)
+            };
+            let days = if delta == 0 { 7 } else { delta };
+            return Some(today + ChronoDuration::days(i64::from(days)));
+        }
+
+        // Single token DD/MM(/YYYY) or DD-MM(-YYYY)
+        if tokens[idx].trimmed.contains('/') || tokens[idx].trimmed.contains('-') {
+            let sep = if tokens[idx].trimmed.contains('/') { '/' } else { '-' };
+            let parts: Vec<&str> = tokens[idx].trimmed.split(sep).collect();
+            if parts.len() == 2 || parts.len() == 3 {
+                if let (Ok(p1), Ok(p2)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) {
+                    let year = parts
+                        .get(2)
+                        .and_then(|y| y.parse::<i32>().ok())
+                        .map(|y| if y < 100 { 2000 + y } else { y });
+                    if let Some(d) = resolve_day_month_year(p1, p2, year, today) {
+                        return Some(d);
+                    }
+                }
+            }
+        }
+
+        // Adjacent numeric tokens like "10 10" (not preceded by "a las")
+        if let (Ok(d_num), Some(next_tok)) = (tokens[idx].trimmed.parse::<u32>(), tokens.get(idx + 1)) {
+            if let Ok(m_num) = next_tok.trimmed.parse::<u32>() {
+                let preceded_by_time = idx >= 2
+                    && tokens[idx - 2].folded == "a"
+                    && tokens[idx - 1].folded == "las";
+                if !preceded_by_time {
+                    if let Some(d) = resolve_day_month_year(d_num, m_num, None, today) {
+                        return Some(d);
+                    }
+                }
+            }
+        }
+
+        // "DD de <month>"
+        if let Ok(day) = tokens[idx].trimmed.parse::<u32>() {
+            if tokens.get(idx + 1).is_some_and(|t| t.folded == "de") {
+                if let Some(month_tok) = tokens.get(idx + 2) {
+                    if let Some(month) = parse_month_name(&month_tok.folded) {
+                        if let Some(d) = resolve_day_month_year(day, month, None, today) {
+                            return Some(d);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_day_month_year(
+    day: u32,
+    month: u32,
+    explicit_year: Option<i32>,
+    today: NaiveDate,
+) -> Option<NaiveDate> {
+    if !(1..=31).contains(&day) || !(1..=12).contains(&month) {
+        return None;
+    }
+    if let Some(year) = explicit_year {
+        return NaiveDate::from_ymd_opt(year, month, day);
+    }
+    let current_year_date = NaiveDate::from_ymd_opt(today.year(), month, day);
+    match current_year_date {
+        Some(d) if d >= today => Some(d),
+        _ => NaiveDate::from_ymd_opt(today.year() + 1, month, day),
+    }
+}
+
+fn parse_weekday(word: &str) -> Option<chrono::Weekday> {
+    match word {
+        "lunes" | "monday" => Some(chrono::Weekday::Mon),
+        "martes" | "tuesday" => Some(chrono::Weekday::Tue),
+        "miercoles" | "wednesday" => Some(chrono::Weekday::Wed),
+        "jueves" | "thursday" => Some(chrono::Weekday::Thu),
+        "viernes" | "friday" => Some(chrono::Weekday::Fri),
+        "sabado" | "saturday" => Some(chrono::Weekday::Sat),
+        "domingo" | "sunday" => Some(chrono::Weekday::Sun),
+        _ => None,
+    }
+}
+
+fn parse_month_name(word: &str) -> Option<u32> {
+    match word {
+        "enero" | "january" | "jan" => Some(1),
+        "febrero" | "february" | "feb" => Some(2),
+        "marzo" | "march" | "mar" => Some(3),
+        "abril" | "april" | "apr" => Some(4),
+        "mayo" | "may" => Some(5),
+        "junio" | "june" | "jun" => Some(6),
+        "julio" | "july" | "jul" => Some(7),
+        "agosto" | "august" | "aug" => Some(8),
+        "septiembre" | "setiembre" | "september" | "sep" => Some(9),
+        "octubre" | "october" | "oct" => Some(10),
+        "noviembre" | "november" | "nov" => Some(11),
+        "diciembre" | "december" | "dec" => Some(12),
+        _ => None,
+    }
+}
+
+fn resolve_time_from_tokens(tokens: &[ExtractiveToken<'_>]) -> Option<(u32, u32)> {
+    for idx in 0..tokens.len() {
+        let tok = &tokens[idx];
+        let lower_raw = tok.trimmed.to_ascii_lowercase();
+        let stripped = lower_raw
+            .strip_suffix("am")
+            .or_else(|| lower_raw.strip_suffix("pm"))
+            .unwrap_or(&lower_raw);
+        let inline_pm = lower_raw.ends_with("pm");
+
+        if let Some((h_str, m_str)) = stripped.split_once(':') {
+            if let (Ok(mut hour), Ok(minute)) = (h_str.parse::<u32>(), m_str.parse::<u32>()) {
+                if hour <= 23 && minute <= 59 {
+                    let is_afternoon = inline_pm || has_afternoon_modifier(tokens, idx);
+                    if is_afternoon && hour < 12 {
+                        hour += 12;
+                    }
+                    return Some((hour, minute));
+                }
+            }
+        }
+    }
+
+    for idx in 0..tokens.len() {
+        let is_time_prefix = (tokens[idx].folded == "a"
+            && tokens.get(idx + 1).is_some_and(|t| t.folded == "las"))
+            || tokens[idx].folded == "at";
+        if is_time_prefix {
+            let num_idx = if tokens[idx].folded == "at" { idx + 1 } else { idx + 2 };
+            if let Some(num_tok) = tokens.get(num_idx) {
+                let lower = num_tok.trimmed.to_ascii_lowercase();
+                let inline_pm = lower.ends_with("pm");
+                let digits = lower
+                    .strip_suffix("am")
+                    .or_else(|| lower.strip_suffix("pm"))
+                    .unwrap_or(&lower);
+                if let Ok(mut hour) = digits.parse::<u32>() {
+                    if hour <= 23 {
+                        if (inline_pm || has_afternoon_modifier(tokens, num_idx)) && hour < 12 {
+                            hour += 12;
+                        }
+                        return Some((hour, 0));
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn has_afternoon_modifier(tokens: &[ExtractiveToken<'_>], time_idx: usize) -> bool {
+    for offset in 1..=3 {
+        if let Some(tok) = tokens.get(time_idx + offset) {
+            if matches!(tok.folded.as_str(), "pm" | "tarde" | "noche") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn push_unique_email_draft(dest: &mut Vec<EmailDraftAction>, candidate: EmailDraftAction) {
+    let key = (
+        fold_to_ascii_lower(&candidate.recipient_name),
+        fold_to_ascii_lower(&candidate.subject),
+    );
+    if !dest.iter().any(|existing| {
+        (
+            fold_to_ascii_lower(&existing.recipient_name),
+            fold_to_ascii_lower(&existing.subject),
+        ) == key
+    }) {
+        dest.push(candidate);
+    }
+}
+
+fn push_unique_calendar_event(dest: &mut Vec<CalendarEventAction>, candidate: CalendarEventAction) {
+    let key = (
+        fold_to_ascii_lower(&candidate.title),
+        candidate.start_iso.clone(),
+    );
+    if !dest.iter().any(|existing| {
+        (
+            fold_to_ascii_lower(&existing.title),
+            existing.start_iso.clone(),
+        ) == key
+    }) {
+        dest.push(candidate);
+    }
+}
+
+fn derive_extractive_title(
+    is_spanish: bool,
+    email_drafts: &[EmailDraftAction],
+    calendar_events: &[CalendarEventAction],
+    decisions: &[String],
+    action_items: &[ActionItem],
+) -> String {
+    if !email_drafts.is_empty() && !calendar_events.is_empty() {
+        return if is_spanish {
+            format!(
+                "Correo a {} y {}",
+                email_drafts[0].recipient_name, calendar_events[0].title
+            )
+        } else {
+            format!(
+                "Email to {} & {}",
+                email_drafts[0].recipient_name, calendar_events[0].title
+            )
+        };
+    }
+    if let Some(draft) = email_drafts.first() {
+        return if is_spanish {
+            format!("Correo a {}: {}", draft.recipient_name, draft.subject)
+        } else {
+            format!("Email to {}: {}", draft.recipient_name, draft.subject)
+        };
+    }
+    if let Some(ev) = calendar_events.first() {
+        return ev.title.clone();
+    }
+    if let Some(dec) = decisions.first() {
+        let short: String = dec.chars().take(48).collect();
+        if !short.trim().is_empty() {
+            return short.trim().to_string();
+        }
+    }
+    if !action_items.is_empty() {
+        return if is_spanish {
+            "Borrador de acciones".to_string()
+        } else {
+            "Action Drafts".to_string()
+        };
+    }
+    if is_spanish {
+        "\u{0052}esumen de nota".to_string()
+    } else {
+        "Meeting Summary".to_string()
+    }
+}
+
+fn synthesize_structured_summary(
+    is_spanish: bool,
+    email_drafts: &[EmailDraftAction],
+    calendar_events: &[CalendarEventAction],
+    note_highlights: &[String],
+) -> String {
+    let mut parts = Vec::new();
+    for draft in email_drafts.iter().take(2) {
+        if is_spanish {
+            parts.push(format!(
+                "preparar un correo para {} (asunto: {})",
+                draft.recipient_name, draft.subject
+            ));
+        } else {
+            parts.push(format!(
+                "prepare an email to {} (subject: {})",
+                draft.recipient_name, draft.subject
+            ));
+        }
+    }
+    for ev in calendar_events.iter().take(2) {
+        let date_part = ev.start_iso.split('T').next().unwrap_or(&ev.start_iso);
+        let time_part = ev
+            .start_iso
+            .split('T')
+            .nth(1)
+            .and_then(|t| t.get(..5))
+            .unwrap_or("09:00");
+        if is_spanish {
+            parts.push(format!(
+                "agendar {} para el {} a las {}",
+                ev.title, date_part, time_part
+            ));
+        } else {
+            parts.push(format!(
+                "schedule {} for {} at {}",
+                ev.title, date_part, time_part
+            ));
+        }
+    }
+
+    let mut summary = if parts.is_empty() {
+        String::new()
+    } else if is_spanish {
+        format!("Acciones identificadas: {}.", parts.join(" y "))
+    } else {
+        format!("Identified actions: {}.", parts.join(" and "))
+    };
+
+    if let Some(first_note) = note_highlights.first() {
+        let note_sentence = ensure_sentence_period(first_note);
+        if summary.is_empty() {
+            summary = note_sentence;
+        } else {
+            summary = format!("{note_sentence} {summary}");
+        }
+    }
+
+    if summary.is_empty() {
+        if is_spanish {
+            "\u{0052}esumen de nota listo para revisi\u{00f3}n.".to_string()
+        } else {
+            "Note summary ready for review.".to_string()
+        }
+    } else {
+        summary
     }
 }
 
@@ -3940,13 +5224,14 @@ pub fn start_note_dictation_sync_with_runtime(
             return Err(err);
         }
     };
-    let capturer = match build_audio_capturer(use_fixture_audio) {
+    let raw_capturer = match build_audio_capturer(use_fixture_audio) {
         Ok(cap) => cap,
         Err(err) => {
             let _ = repo.finish_note_dictation(meeting_id, restore_status);
             return Err(err);
         }
     };
+    let capturer: Box<dyn AudioCapturer> = Box::new(MicOnlyAudioCapturer::new(raw_capturer));
 
     let mut pipeline = AudioInferencePipeline::new(
         repo.clone(),
@@ -4154,26 +5439,55 @@ pub fn generate_note_insights_sync_with_runtime(
     let settings = load_settings_from_repo(repo)?;
     let llm_config = managed_llm_ctx
         .and_then(|(managed, db_path, res_dir)| {
-            resolve_and_start_managed_local_llm(repo, db_path, res_dir, managed)
+            resolve_and_start_managed_local_llm_with_secrets(
+                repo,
+                db_path,
+                res_dir,
+                managed,
+                Some(secrets),
+            )
         })
         .unwrap_or_else(|| build_llm_config(&settings));
 
-    let client = OpenAiCompatibleLlmClient::new(llm_config, Arc::clone(secrets));
-    let schema = crate::llm::insights_json_schema();
-    let messages = build_insights_messages(&meeting.manual_notes, &segments, None);
+    let client = OpenAiCompatibleLlmClient::new(llm_config.clone(), Arc::clone(secrets));
+    let engine = InsightsEngine::new(llm_config);
+    let ui_lang = match settings.ui_language {
+        UiLanguage::Es => "es",
+        UiLanguage::En => "en",
+    };
+    let known_contacts = repo.list_known_contact_names(25).unwrap_or_default();
 
-    let generated = match client.generate_raw(&messages, &schema) {
-        Ok(raw) => parse_and_validate_insights(&raw.content).or_else(|err| {
-            if settings.execution_mode != ExecutionMode::Cloud {
-                Ok(build_local_extractive_insights(
-                    &meeting,
-                    &segments,
-                    settings.ui_language,
-                ))
-            } else {
-                Err(err)
-            }
-        })?,
+    let scratch_db = Database::open_in_memory()?;
+    let scratch_repo = scratch_db.repository();
+    scratch_repo.create_meeting(
+        &meeting.id,
+        meeting.title.as_deref(),
+        meeting.started_at,
+    )?;
+    if !meeting.manual_notes.is_empty() {
+        scratch_repo.update_manual_notes(&meeting.id, &meeting.manual_notes)?;
+    }
+    for seg in &segments {
+        scratch_repo.append_transcript_segment(
+            &meeting.id,
+            seg.speaker,
+            seg.start_ms,
+            seg.end_ms,
+            &seg.text,
+        )?;
+    }
+    scratch_repo.transition_meeting_status(&meeting.id, MeetingStatus::Recording)?;
+    scratch_repo.transition_meeting_status(&meeting.id, MeetingStatus::FinalizingTranscript)?;
+
+    let mut generated = match engine.generate_for_meeting_with_context(
+        &scratch_repo,
+        &meeting.id,
+        &client,
+        false,
+        ui_lang,
+        &known_contacts,
+    ) {
+        Ok(insights) => insights,
         Err(err) => {
             if settings.execution_mode != ExecutionMode::Cloud {
                 build_local_extractive_insights(&meeting, &segments, settings.ui_language)
@@ -4182,6 +5496,8 @@ pub fn generate_note_insights_sync_with_runtime(
             }
         }
     };
+
+    enrich_insights_with_contacts(&mut generated, repo);
 
     let insights_json = serde_json::to_string(&generated)
         .map_err(|e| HelpyError::Llm(format!("failed to serialize insights JSON: {e}")))?;
@@ -4337,19 +5653,24 @@ pub fn execute_action_card_sync(
 
     let enc_title = urlencoding::encode(clean_title);
     let enc_body = urlencoding::encode(clean_body);
+    let extracted_to = extract_to_email_from_action_body(clean_body);
+    let to_param = extracted_to
+        .as_deref()
+        .map(|addr| format!("&to={}", urlencoding::encode(addr)))
+        .unwrap_or_default();
     let whatsapp_raw = format!("{clean_title}\n{clean_body}");
     let whatsapp_msg = urlencoding::encode(&whatsapp_raw);
 
     let (launch_url, summary) = match clean_target.as_str() {
         "gmail" => (
             Some(format!(
-                "https://mail.google.com/mail/?view=cm&fs=1&su={enc_title}&body={enc_body}"
+                "https://mail.google.com/mail/?view=cm&fs=1{to_param}&su={enc_title}&body={enc_body}"
             )),
             "Opened pre-filled Gmail compose draft.".to_string(),
         ),
         "outlook" => (
             Some(format!(
-                "https://outlook.office.com/mail/deeplink/compose?subject={enc_title}&body={enc_body}"
+                "https://outlook.office.com/mail/deeplink/compose?subject={enc_title}&body={enc_body}{to_param}"
             )),
             "Opened pre-filled Outlook Web compose draft.".to_string(),
         ),
@@ -4384,11 +5705,8 @@ pub fn execute_action_card_sync(
 
     if open_in_browser {
         if let Some(ref url) = launch_url {
-            if url.starts_with("https://") {
-                #[cfg(target_os = "macos")]
-                let _ = std::process::Command::new("/usr/bin/open")
-                    .arg(url)
-                    .spawn();
+            if is_safe_open_target(url) {
+                open_with_system_handler(url);
             }
         }
     }
@@ -4407,6 +5725,369 @@ pub fn execute_action_card_sync(
     })
 }
 
+/// Validates and persists a contact into SQLite `contacts` with `"helpy_directory"` source.
+pub fn save_contact_sync(
+    repo: &MeetingRepository,
+    display_name: &str,
+    email: &str,
+    organization: Option<&str>,
+) -> HelpyResult<ResolvedContact> {
+    let clean_email = email.trim().to_ascii_lowercase();
+    if clean_email.is_empty() || !clean_email.contains('@') {
+        return Err(HelpyError::Validation(
+            "contact email must be a non-empty address containing '@'".to_string(),
+        ));
+    }
+    let clean_name = {
+        let trimmed = display_name.trim();
+        if trimmed.is_empty() {
+            clean_email.clone()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    let clean_org = organization
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    repo.upsert_contact(
+        &clean_name,
+        &clean_email,
+        clean_org.as_deref(),
+        "helpy_directory",
+    )?;
+
+    Ok(ResolvedContact {
+        display_name: clean_name,
+        email: clean_email,
+        organization: clean_org,
+        source: "helpy_directory".to_string(),
+    })
+}
+
+/// Executes an `EmailActionRequest` across Apple Mail (`.eml`), Gmail, Outlook, SMTP, or Copy.
+pub fn execute_email_action_sync(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    db_path: &Path,
+    request: EmailActionRequest,
+    open_externally: bool,
+) -> HelpyResult<ActionCardExecutionReceipt> {
+    let clean_target = request.target.trim().to_ascii_lowercase();
+    let to_name = request.to_name.trim();
+    let to_email = request.to_email.trim();
+    let subject = if request.subject.trim().is_empty() {
+        "Follow-up"
+    } else {
+        request.subject.trim()
+    };
+    let body = request.body.trim();
+
+    if to_email.contains('@') && !to_name.is_empty() {
+        let _ = repo.upsert_contact(to_name, to_email, None, "helpy_directory");
+    }
+
+    let clipboard_text = format!("To: {to_email}\nSubject: {subject}\n\n{body}");
+    let exports_dir = resolve_runtime_base_dir(db_path).join("exports");
+
+    match clean_target.as_str() {
+        "apple_mail" => {
+            let eml_path =
+                write_unsent_eml_draft(&exports_dir, None, to_name, to_email, subject, body)?;
+            let eml_str = eml_path.to_string_lossy().to_string();
+            let to_vec = if to_email.is_empty() {
+                Vec::new()
+            } else {
+                vec![to_email.to_string()]
+            };
+            let mailto = build_mailto_uri(&to_vec, &[], subject, body);
+
+            if open_externally {
+                if !open_with_system_handler(&eml_str) {
+                    let _ = open_with_system_handler(&mailto);
+                }
+            }
+
+            Ok(ActionCardExecutionReceipt {
+                target: clean_target,
+                mode: "eml_draft".to_string(),
+                summary: format!("Opened email draft in Apple Mail ({eml_str})."),
+                launch_url: Some(eml_str.clone()),
+                clipboard_text,
+                external_id: Some(eml_str),
+            })
+        }
+        "gmail" => {
+            let to_param = if to_email.is_empty() {
+                String::new()
+            } else {
+                format!("&to={}", urlencoding::encode(to_email))
+            };
+            let url = format!(
+                "https://mail.google.com/mail/?view=cm&fs=1{to_param}&su={}&body={}",
+                urlencoding::encode(subject),
+                urlencoding::encode(body)
+            );
+            if open_externally {
+                let _ = open_with_system_handler(&url);
+            }
+            Ok(ActionCardExecutionReceipt {
+                target: clean_target,
+                mode: "deeplink".to_string(),
+                summary: "Opened pre-filled Gmail compose draft.".to_string(),
+                launch_url: Some(url),
+                clipboard_text,
+                external_id: None,
+            })
+        }
+        "outlook" => {
+            let to_param = if to_email.is_empty() {
+                String::new()
+            } else {
+                format!("to={}&", urlencoding::encode(to_email))
+            };
+            let url = format!(
+                "https://outlook.office.com/mail/deeplink/compose?{to_param}subject={}&body={}",
+                urlencoding::encode(subject),
+                urlencoding::encode(body)
+            );
+            if open_externally {
+                let _ = open_with_system_handler(&url);
+            }
+            Ok(ActionCardExecutionReceipt {
+                target: clean_target,
+                mode: "deeplink".to_string(),
+                summary: "Opened pre-filled Outlook Web compose draft.".to_string(),
+                launch_url: Some(url),
+                clipboard_text,
+                external_id: None,
+            })
+        }
+        "smtp" => {
+            if to_email.is_empty() || !to_email.contains('@') {
+                return Err(HelpyError::Validation(
+                    "a valid recipient email address is required for direct SMTP delivery"
+                        .to_string(),
+                ));
+            }
+            let connectors = repo.list_connectors()?;
+            let smtp_conn = connectors
+                .into_iter()
+                .find(|c| c.enabled && c.connector_type == "smtp")
+                .ok_or_else(|| {
+                    HelpyError::Validation(
+                        "SMTP connector is not configured or enabled; add SMTP in Settings or open in Apple Mail / Gmail"
+                            .to_string(),
+                    )
+                })?;
+            let smtp_cfg: SmtpConfig =
+                serde_json::from_str(&smtp_conn.config_json).map_err(|e| {
+                    HelpyError::Validation(format!("invalid SMTP connector config: {e}"))
+                })?;
+            let connector =
+                EmailConnector::smtp(smtp_conn.id.clone(), smtp_cfg, Arc::clone(secrets));
+            let summary = connector.send_with_recipient_override(to_email, subject, body)?;
+            Ok(ActionCardExecutionReceipt {
+                target: clean_target,
+                mode: "smtp".to_string(),
+                summary,
+                launch_url: None,
+                clipboard_text,
+                external_id: Some(smtp_conn.id),
+            })
+        }
+        "copy" => Ok(ActionCardExecutionReceipt {
+            target: clean_target,
+            mode: "copied".to_string(),
+            summary: "Copied email draft to clipboard.".to_string(),
+            launch_url: None,
+            clipboard_text,
+            external_id: None,
+        }),
+        _ => Err(HelpyError::Validation(format!(
+            "unsupported email action target '{clean_target}'"
+        ))),
+    }
+}
+
+/// Executes a `CalendarActionRequest` across Apple Calendar, Google Calendar, Outlook Calendar, or `.ics`.
+pub fn execute_calendar_action_sync(
+    _repo: &MeetingRepository,
+    db_path: &Path,
+    request: CalendarActionRequest,
+    open_externally: bool,
+) -> HelpyResult<ActionCardExecutionReceipt> {
+    let clean_target = request.target.trim().to_ascii_lowercase();
+    let title = request.title.trim();
+    if title.is_empty() {
+        return Err(HelpyError::Validation(
+            "calendar event title cannot be empty".to_string(),
+        ));
+    }
+    if request.start_iso.trim().is_empty() {
+        return Err(HelpyError::Validation(
+            "calendar event start_iso cannot be empty".to_string(),
+        ));
+    }
+
+    let event = CalendarEventAction {
+        title: title.to_string(),
+        start_iso: request.start_iso.trim().to_string(),
+        end_iso: request.end_iso.trim().to_string(),
+        duration_minutes: request.duration_minutes.unwrap_or(30).max(1),
+        attendees: request.attendees.unwrap_or_default(),
+        attendee_emails: request.attendee_emails.unwrap_or_default(),
+        location: request
+            .location
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        notes: request
+            .notes
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+    };
+    let exports_dir = resolve_runtime_base_dir(db_path).join("exports");
+
+    match clean_target.as_str() {
+        "apple_calendar" => {
+            if open_externally {
+                if let Ok(event_id) = create_apple_calendar_event(&event) {
+                    return Ok(ActionCardExecutionReceipt {
+                        target: clean_target,
+                        mode: "sent".to_string(),
+                        summary: "Added directly to Apple Calendar".to_string(),
+                        launch_url: None,
+                        clipboard_text: format!("{} ({})", event.title, event.start_iso),
+                        external_id: Some(event_id),
+                    });
+                }
+            }
+            let ics_path = write_ics_file(&exports_dir, &event)?;
+            let path_str = ics_path.to_string_lossy().to_string();
+            if open_externally {
+                let _ = open_with_system_handler(&path_str);
+            }
+            Ok(ActionCardExecutionReceipt {
+                target: clean_target,
+                mode: "ics_open".to_string(),
+                summary: format!("Opened calendar invite in Apple Calendar ({path_str})."),
+                launch_url: Some(path_str.clone()),
+                clipboard_text: path_str.clone(),
+                external_id: Some(path_str),
+            })
+        }
+        "google_calendar" => {
+            let url = build_google_calendar_url(&event);
+            if open_externally {
+                let _ = open_with_system_handler(&url);
+            }
+            Ok(ActionCardExecutionReceipt {
+                target: clean_target,
+                mode: "deeplink".to_string(),
+                summary: "Opened Google Calendar event composer.".to_string(),
+                launch_url: Some(url),
+                clipboard_text: format!("{} ({})", event.title, event.start_iso),
+                external_id: None,
+            })
+        }
+        "outlook_calendar" => {
+            let url = build_outlook_calendar_url(&event);
+            if open_externally {
+                let _ = open_with_system_handler(&url);
+            }
+            Ok(ActionCardExecutionReceipt {
+                target: clean_target,
+                mode: "deeplink".to_string(),
+                summary: "Opened Outlook Calendar event composer.".to_string(),
+                launch_url: Some(url),
+                clipboard_text: format!("{} ({})", event.title, event.start_iso),
+                external_id: None,
+            })
+        }
+        "ics" => {
+            let ics_path = write_ics_file(&exports_dir, &event)?;
+            let path_str = ics_path.to_string_lossy().to_string();
+            if open_externally {
+                #[cfg(target_os = "macos")]
+                let _ = std::process::Command::new("/usr/bin/open")
+                    .arg("-R")
+                    .arg(&path_str)
+                    .spawn();
+            }
+            Ok(ActionCardExecutionReceipt {
+                target: clean_target,
+                mode: "ics".to_string(),
+                summary: format!("Saved calendar invite to {path_str}"),
+                launch_url: Some(path_str.clone()),
+                clipboard_text: path_str.clone(),
+                external_id: Some(path_str),
+            })
+        }
+        _ => Err(HelpyError::Validation(format!(
+            "unsupported calendar action target '{clean_target}'"
+        ))),
+    }
+}
+
+fn extract_to_email_from_action_body(body: &str) -> Option<String> {
+    for line in body.lines().take(4) {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let rest = lower
+            .strip_prefix("to:")
+            .or_else(|| lower.strip_prefix("para:"))
+            .map(|_| trimmed.split_once(':').map(|(_, rhs)| rhs.trim()).unwrap_or(""));
+        if let Some(candidate) = rest {
+            if candidate.contains('@') && !candidate.contains(char::is_whitespace) {
+                return Some(candidate.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn is_safe_open_target(target: &str) -> bool {
+    let trimmed = target.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("mailto:") {
+        return true;
+    }
+    let path = Path::new(trimmed);
+    let valid_ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("eml") || e.eq_ignore_ascii_case("ics"));
+    let inside_exports = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == "exports");
+    valid_ext && inside_exports && path.is_file()
+}
+
+fn open_with_system_handler(target: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if !is_safe_open_target(target) {
+            return false;
+        }
+        return std::process::Command::new("/usr/bin/open")
+            .arg(target)
+            .spawn()
+            .is_ok();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = target;
+        false
+    }
+}
+
+#[allow(dead_code)]
 trait PriorityLabelExt {
     fn priority_as_label(&self) -> &'static str;
 }
@@ -4639,7 +6320,13 @@ pub fn ask_helpy_companion_with_runtime(
 
     // Attempt live LLM answer via managed local llama-server, Ollama, or configured Cloud key.
     let managed_cfg = managed_llm.and_then(|managed| {
-        resolve_and_start_managed_local_llm(repo, db_path, resource_dir, managed)
+        resolve_and_start_managed_local_llm_with_secrets(
+            repo,
+            db_path,
+            resource_dir,
+            managed,
+            Some(secrets),
+        )
     });
     let cloud_key_ready = settings.execution_mode != ExecutionMode::Local
         && settings
@@ -4855,6 +6542,7 @@ mod tests {
                 suggested_content: "Attached summary.".to_string(),
             }],
             open_questions: vec![],
+            ..Default::default()
         };
 
         let detail = update_insights_sync(&repo, "mtg-cmd-1", insights, Some(vec![true])).unwrap();
@@ -5046,6 +6734,7 @@ mod tests {
             }],
             follow_up_suggestions: vec![],
             open_questions: vec![],
+            ..Default::default()
         };
         update_insights_sync(&repo, "mtg-v02-p3", insights, Some(vec![true])).unwrap();
 
@@ -5879,6 +7568,7 @@ mod tests {
                 action_items: vec![],
                 follow_up_suggestions: vec![],
                 open_questions: vec![],
+                ..Default::default()
             })
             .unwrap(),
         )
@@ -6185,5 +7875,278 @@ mod tests {
         assert_eq!(secrets.get_secret(LICENSE_KEY_SECRET_KEY).unwrap(), None);
 
         server_handle.join().unwrap();
+    }
+
+    #[test]
+    fn v13_offline_intent_extracts_noelia_email_calendar_and_filters_mic_noise() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v13_offline_intent.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+
+        let meeting = repo
+            .create_meeting("mtg-v13-offline", None, 1_700_000_000)
+            .unwrap();
+        let segs = vec![TranscriptSegment {
+            id: 1,
+            meeting_id: meeting.id.clone(),
+            speaker: Speaker::Me,
+            start_ms: 0,
+            end_ms: 14_000,
+            text: "Queremos agua o no s\u{00ed} a ver transcribe 123. Nota personal n\u{00fa}mero uno nota acceso 123. Prueba n\u{00fa}mero uno de que la captura de notas de voz es correcta y adecuada si es as\u{00ed} deber\u{00ed}as generar. \u{0045}nviar un e-mail a Noelia con el asunto prueba exitosa adem\u{00e1}s agendar cita para el 10 10 a las 12:00 de la ma\u{00f1}ana.".to_string(),
+        }];
+
+        let insights = build_local_extractive_insights(&meeting, &segs, UiLanguage::Es);
+        assert_eq!(
+            insights.generation_source.as_deref(),
+            Some("offline_structured")
+        );
+        assert_eq!(insights.language, MeetingLanguage::Es);
+        assert!(!insights.executive_summary.contains("Queremos agua"));
+        assert!(!insights.executive_summary.contains("123"));
+
+        assert!(
+            !insights.email_drafts.is_empty(),
+            "expected at least one extracted email draft"
+        );
+        let email = &insights.email_drafts[0];
+        assert_eq!(email.recipient_name, "Noelia");
+        assert!(email.subject.contains("Prueba exitosa"));
+        assert!(!email.body.contains("Queremos agua"));
+        assert!(!email.body.contains("123"));
+
+        assert!(
+            !insights.calendar_events.is_empty(),
+            "expected at least one extracted calendar event"
+        );
+        let cal = &insights.calendar_events[0];
+        assert!(
+            cal.start_iso.contains("-10-10T12:00"),
+            "unexpected start_iso: {}",
+            cal.start_iso
+        );
+        assert_eq!(cal.duration_minutes, 30);
+    }
+
+    #[test]
+    fn v13_ready_solo_note_routes_through_insights_engine_retry_and_resolves_contacts() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = std::thread::spawn(move || {
+            for attempt in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf);
+                let assistant_content = if attempt == 0 {
+                    "{invalid json response"
+                } else {
+                    r#"{"title":"Correo a Noelia","language":"es","executive_summary":"Preparar correo para Noelia sobre la prueba exitosa.","key_decisions":[],"action_items":[{"task":"Preparar correo para Noelia","owner":"me","due_hint":"Hoy","priority":"high"}],"follow_up_suggestions":[],"open_questions":[],"email_drafts":[{"recipient_name":"Noelia","recipient_email":null,"subject":"Prueba exitosa","body":"Hola Noelia,\n\nTe escribo sobre la prueba exitosa.\n\nUn saludo,","context_reason":"Solicitado en la nota"}],"calendar_events":[]}"#
+                };
+                let completion = serde_json::json!({
+                    "id": "chatcmpl-test",
+                    "object": "chat.completion",
+                    "choices": [{
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": assistant_content
+                        },
+                        "finish_reason": "stop"
+                    }]
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    completion.len(),
+                    completion
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+                stream.flush().unwrap();
+            }
+        });
+
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v13_ready_retry.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+
+        let mut settings = AppSettings::default();
+        settings.execution_mode = ExecutionMode::Local;
+        settings.llm_backend = LlmBackendOption::LlamaServer;
+        settings.llm_base_url = format!("http://{addr}/v1");
+        settings.llm_model = "qwen2.5-7b-instruct".to_string();
+        settings.ui_language = UiLanguage::Es;
+        save_settings_to_repo(&repo, &settings).unwrap();
+
+        let saved_contact = save_contact_sync(
+            &repo,
+            "Noelia Garcia",
+            "noelia@acme.com",
+            Some("Acme"),
+        )
+        .unwrap();
+        assert_eq!(saved_contact.email, "noelia@acme.com");
+        assert_eq!(saved_contact.source, "helpy_directory");
+
+        let note = create_solo_note_sync(&repo, None, None).unwrap();
+        repo.update_manual_notes(&note.meeting.id, "\u{0045}nviar correo a Noelia con asunto prueba exitosa")
+            .unwrap();
+        repo.transition_meeting_status(&note.meeting.id, MeetingStatus::Recording)
+            .unwrap();
+        repo.transition_meeting_status(&note.meeting.id, MeetingStatus::FinalizingTranscript)
+            .unwrap();
+        repo.transition_meeting_status(&note.meeting.id, MeetingStatus::GeneratingInsights)
+            .unwrap();
+        repo.transition_meeting_status(&note.meeting.id, MeetingStatus::ReadyForReview)
+            .unwrap();
+
+        let refreshed = generate_note_insights_sync_with_runtime(
+            &repo,
+            &secrets,
+            None,
+            &note.meeting.id,
+            None,
+        )
+        .unwrap();
+        assert_eq!(refreshed.meeting.status, MeetingStatus::ReadyForReview);
+        let parsed: MeetingInsights =
+            serde_json::from_str(refreshed.meeting.insights_json.as_deref().unwrap()).unwrap();
+        assert_eq!(parsed.email_drafts.len(), 1);
+        assert_eq!(
+            parsed.email_drafts[0].recipient_email.as_deref(),
+            Some("noelia@acme.com")
+        );
+        assert_eq!(
+            parsed.generation_source.as_deref(),
+            Some("llama_server:qwen2.5-7b-instruct")
+        );
+
+        server_handle.join().unwrap();
+    }
+
+    #[test]
+    fn v13_contacts_email_and_calendar_action_executors() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v13_actions.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+
+        assert!(save_contact_sync(&repo, "Bad", "invalid-email", None).is_err());
+
+        let apple_mail = execute_email_action_sync(
+            &repo,
+            &secrets,
+            &db_path,
+            EmailActionRequest {
+                meeting_id: None,
+                target: "apple_mail".to_string(),
+                to_name: "Noelia".to_string(),
+                to_email: "noelia@acme.com".to_string(),
+                subject: "Prueba exitosa".to_string(),
+                body: "Hola Noelia, todo listo.".to_string(),
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(apple_mail.mode, "eml_draft");
+        let eml_path = PathBuf::from(apple_mail.launch_url.unwrap());
+        assert!(eml_path.exists());
+        let eml_raw = std::fs::read_to_string(&eml_path).unwrap();
+        assert!(eml_raw.contains("X-Unsent: 1"));
+        assert!(eml_raw.contains("noelia@acme.com"));
+
+        // Upsert contact side effect from email execution
+        let saved = repo.search_saved_contacts("Noelia").unwrap();
+        assert!(saved.iter().any(|c| c.email == "noelia@acme.com"));
+
+        let copy_res = execute_email_action_sync(
+            &repo,
+            &secrets,
+            &db_path,
+            EmailActionRequest {
+                meeting_id: None,
+                target: "copy".to_string(),
+                to_name: "Noelia".to_string(),
+                to_email: "noelia@acme.com".to_string(),
+                subject: "Prueba exitosa".to_string(),
+                body: "Hola Noelia".to_string(),
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(copy_res.mode, "copied");
+        assert!(copy_res.clipboard_text.contains("To: noelia@acme.com"));
+
+        // SMTP without configured connector must return explicit error (no fake success)
+        let smtp_err = execute_email_action_sync(
+            &repo,
+            &secrets,
+            &db_path,
+            EmailActionRequest {
+                meeting_id: None,
+                target: "smtp".to_string(),
+                to_name: "Noelia".to_string(),
+                to_email: "noelia@acme.com".to_string(),
+                subject: "Prueba exitosa".to_string(),
+                body: "Hola".to_string(),
+            },
+            false,
+        );
+        assert!(smtp_err.is_err());
+
+        let ics_res = execute_calendar_action_sync(
+            &repo,
+            &db_path,
+            CalendarActionRequest {
+                meeting_id: None,
+                target: "ics".to_string(),
+                title: "Cita con Noelia".to_string(),
+                start_iso: "2027-10-10T12:00:00".to_string(),
+                end_iso: "2027-10-10T12:30:00".to_string(),
+                duration_minutes: Some(30),
+                attendees: Some(vec!["Noelia".to_string()]),
+                attendee_emails: Some(vec!["noelia@acme.com".to_string()]),
+                location: None,
+                notes: None,
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(ics_res.mode, "ics");
+        assert!(PathBuf::from(ics_res.clipboard_text).exists());
+
+        let gcal = execute_calendar_action_sync(
+            &repo,
+            &db_path,
+            CalendarActionRequest {
+                meeting_id: None,
+                target: "google_calendar".to_string(),
+                title: "Cita".to_string(),
+                start_iso: "2027-10-10T12:00:00".to_string(),
+                end_iso: "2027-10-10T12:30:00".to_string(),
+                duration_minutes: Some(30),
+                attendees: None,
+                attendee_emails: None,
+                location: None,
+                notes: None,
+            },
+            false,
+        )
+        .unwrap();
+        assert!(gcal
+            .launch_url
+            .unwrap()
+            .starts_with("https://calendar.google.com/calendar/render?"));
+
+        let mut settings = AppSettings::default();
+        settings.ui_language = UiLanguage::Es;
+        assert_eq!(effective_stt_language(&settings), "es");
+        settings.stt_language = Some("en".to_string());
+        assert_eq!(effective_stt_language(&settings), "en");
     }
 }

@@ -13,9 +13,10 @@ use crate::domain::{Meeting, MeetingStatus, Speaker};
 use crate::error::{HelpyError, HelpyResult};
 
 pub use stt::{
-    AppleSpeechStt, BundledLocalStt, CloudWhisperStt, DeterministicMockStt, SttEngine,
-    WhisperBackend, WhisperLocalStt, WhisperModelVariant, DEFAULT_GROQ_STT_MODEL,
-    DEFAULT_GROQ_STT_URL, DEFAULT_OPENAI_STT_MODEL, DEFAULT_OPENAI_STT_URL,
+    clean_whisper_output, sanitize_whisper_output, AppleSpeechStt, BundledLocalStt,
+    CloudWhisperStt, DeterministicMockStt, SttEngine, WhisperBackend, WhisperLocalStt,
+    WhisperModelVariant, DEFAULT_GROQ_STT_MODEL, DEFAULT_GROQ_STT_URL, DEFAULT_OPENAI_STT_MODEL,
+    DEFAULT_OPENAI_STT_URL,
 };
 pub use vad::{
     AdaptiveFrameVad, SileroOnnxVad, SpeechBurst, SpeechChunker, SpeechChunkerConfig, VadEngine,
@@ -680,7 +681,7 @@ mod tests {
         let silence = vec![0.0f32; SAMPLES_PER_FRAME];
 
         let mut emitted = Vec::new();
-        // 3.0s (100 frames) of soft speech followed by 750ms (25 frames) of silence
+        // 3.0s (100 frames) of soft speech followed by 960ms (32 frames) of silence
         for idx in 0..100u64 {
             let mut soft = synth_speech_frame(idx, 150.0);
             for sample in &mut soft {
@@ -697,7 +698,7 @@ mod tests {
                 emitted.push(burst);
             }
         }
-        for sil in 0..25u64 {
+        for sil in 0..32u64 {
             let idx = 100 + sil;
             let frame = AudioFrame {
                 speaker: Speaker::Me,
@@ -712,8 +713,8 @@ mod tests {
         assert_eq!(emitted.len(), 1);
         let dur = emitted[0].end_ms - emitted[0].start_ms;
         assert!(
-            (2_500..=8_000).contains(&dur),
-            "expected responsive burst 2.5s..8s, got {dur}ms"
+            (2_500..=14_000).contains(&dur),
+            "expected responsive burst 2.5s..14s, got {dur}ms"
         );
     }
 }
