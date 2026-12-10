@@ -1094,6 +1094,13 @@ export function App({ client: injectedClient }: AppProps) {
     return updated;
   };
 
+  const handleUninstallLocalRuntime = async () => {
+    const receipt = await client.uninstallLocalAiRuntime();
+    setRuntimeStatus(receipt.runtime_status);
+    setSettings((prev) => ({ ...prev, local_runtime_pack: "auto" }));
+    return receipt;
+  };
+
   const handleToggleTheme = () => {
     const nextTheme = isDarkTheme ? "light" : "dark";
     persistThemePreference(nextTheme);
@@ -1364,6 +1371,9 @@ export function App({ client: injectedClient }: AppProps) {
                     onExecuteCalendarAction={(request) =>
                       client.executeCalendarAction(request)
                     }
+                    onExecuteReminderAction={(request) =>
+                      client.executeReminderAction(request)
+                    }
                     onOpenOnboarding={() => setOnboardingOpen(true)}
                     onSetMeetingProject={handleSetMeetingProject}
                     onBackToNotes={() => setActiveTab("meeting")}
@@ -1455,6 +1465,7 @@ export function App({ client: injectedClient }: AppProps) {
                     onTestAudio={() => client.testAudioCapture()}
                     onTestLlm={() => client.testLlmConnection()}
                     onProvisionLocalRuntime={handleProvisionLocalRuntime}
+                    onUninstallLocalRuntime={handleUninstallLocalRuntime}
                     onFactoryReset={handleFactoryReset}
                     onDeleteMeeting={handleDeleteMeeting}
                     permissionsStatus={permissionsStatus}

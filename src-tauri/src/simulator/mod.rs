@@ -625,48 +625,7 @@ pub fn build_team_admin_overview(
         tracker_keyword_counts: user_tracker_counts,
     };
 
-    let peer_benchmarks = vec![
-        build_peer_benchmark(
-            "seat-2",
-            "Enterprise Account Exec",
-            14,
-            342.5,
-            0.46,
-            0.89,
-            Some(95.0),
-            12,
-            tracker_keywords,
-            4,
-        ),
-        build_peer_benchmark(
-            "seat-3",
-            "Solutions Architect",
-            11,
-            278.0,
-            0.52,
-            0.93,
-            Some(140.0),
-            10,
-            tracker_keywords,
-            3,
-        ),
-        build_peer_benchmark(
-            "seat-4",
-            "Customer Success Lead",
-            18,
-            415.0,
-            0.39,
-            0.95,
-            Some(72.0),
-            16,
-            tracker_keywords,
-            5,
-        ),
-    ];
-
-    let mut members = Vec::with_capacity(4);
-    members.push(seat_1);
-    members.extend(peer_benchmarks);
+    let members = vec![seat_1];
 
     let team_total_meetings: usize = members.iter().map(|m| m.total_meetings).sum();
     let team_total_call_minutes: f64 = members.iter().map(|m| m.total_call_minutes).sum();
@@ -723,7 +682,7 @@ pub fn build_team_admin_overview(
     // Ensure consistent ordering when duplicate-case keywords exist by deduplicating cleanly.
     team_tracker_hits.dedup_by(|a, b| a.keyword.eq_ignore_ascii_case(&b.keyword));
 
-    Ok(TeamAdminOverview {
+        Ok(TeamAdminOverview {
         organization,
         plan,
         privacy_tier: EDGE_TELEMETRY_PRIVACY_TIER.to_string(),
@@ -735,51 +694,6 @@ pub fn build_team_admin_overview(
         team_tracker_hits,
         members,
     })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_peer_benchmark(
-    seat_id: &str,
-    role_label: &str,
-    total_meetings: usize,
-    total_call_minutes: f64,
-    avg_talk_to_listen_ratio: f64,
-    action_completion_rate: f64,
-    avg_speed_to_follow_up_seconds: Option<f64>,
-    total_dispatches_sent: usize,
-    tracker_keywords: &[String],
-    base_tracker_weight: usize,
-) -> TeamMemberTelemetry {
-    let tracker_keyword_counts = tracker_keywords
-        .iter()
-        .map(|kw| kw.trim())
-        .filter(|kw| !kw.is_empty())
-        .enumerate()
-        .map(|(idx, kw)| {
-            let multiplier = match kw.to_ascii_lowercase().as_str() {
-                "pricing" | "security" => 2,
-                "timeline" | "competitor" => 1,
-                _ => 1,
-            };
-            TrackerKeywordCount {
-                keyword: kw.to_string(),
-                match_count: (base_tracker_weight + (idx % 3)) * multiplier,
-            }
-        })
-        .collect();
-
-    TeamMemberTelemetry {
-        seat_id: seat_id.to_string(),
-        role_label: role_label.to_string(),
-        is_current_user: false,
-        total_meetings,
-        total_call_minutes,
-        avg_talk_to_listen_ratio,
-        action_completion_rate,
-        avg_speed_to_follow_up_seconds,
-        total_dispatches_sent,
-        tracker_keyword_counts,
-    }
 }
 
 fn emit_sim_event<T: Serialize>(app_handle: Option<&AppHandle>, event: &str, payload: &T) {
@@ -891,7 +805,7 @@ mod tests {
         assert_eq!(overview.organization, "Acme Corp");
         assert_eq!(overview.plan, AccountPlan::Enterprise);
         assert_eq!(overview.privacy_tier, EDGE_TELEMETRY_PRIVACY_TIER);
-        assert_eq!(overview.members.len(), 4);
+        assert_eq!(overview.members.len(), 1);
 
         let current_seat = overview
             .members
@@ -900,26 +814,8 @@ mod tests {
             .expect("Seat 1 current user missing");
         assert_eq!(current_seat.total_meetings, 1);
         assert!(current_seat.total_call_minutes >= 2.0);
-
-        for expected_role in [
-            "Enterprise Account Exec",
-            "Solutions Architect",
-            "Customer Success Lead",
-        ] {
-            assert!(
-                overview
-                    .members
-                    .iter()
-                    .any(|m| !m.is_current_user && m.role_label == expected_role),
-                "missing peer role {expected_role}"
-            );
-        }
-
-        assert_eq!(overview.team_total_meetings, 1 + 14 + 11 + 18);
-        assert!(overview
-            .team_tracker_hits
-            .iter()
-            .all(|h| h.match_count > 0));
+        assert!(!overview.members.iter().any(|m| !m.is_current_user));
+        assert_eq!(overview.team_total_meetings, 1);
 
         let serialized = serde_json::to_string(&overview).unwrap();
         assert!(!serialized.contains("Alice Private"));

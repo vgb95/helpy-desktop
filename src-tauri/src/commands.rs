@@ -51,7 +51,8 @@ use crate::inference::{
 };
 use crate::llm::schema::{
     validate_insights, ActionItem, ActionOwner, ActionPriority, CalendarEventAction,
-    EmailDraftAction, FollowUpSuggestion, MeetingInsights, MeetingLanguage, SuggestionType,
+    EmailDraftAction, FollowUpSuggestion, MeetingInsights, MeetingLanguage, MessageDraftAction,
+    ProposalDraftAction, ReminderTaskAction, SuggestionType,
 };
 use crate::llm::{
     ChatMessage, InsightsEngine, LlmBackend, LlmConfig, LlmProvider, OpenAiCompatibleLlmClient,
@@ -64,7 +65,10 @@ use crate::runtime::llama_server::{
     resolve_llama_server_binary, resolve_whisper_cli_binary, resolve_whisper_model_path,
     select_whisper_spec_for_hardware, spec_for_pack_id, ManagedLlamaServer, MANAGED_LLAMA_BASE_URL,
 };
-use crate::runtime::{LocalRuntimeManager, LocalRuntimeStatus};
+use crate::runtime::{
+    remove_local_runtime_artifacts, LocalRuntimeManager, LocalRuntimeStatus,
+    UninstallRuntimeReceipt,
+};
 use crate::secrets::{redact_known_secrets, SecretStore};
 use crate::simulator::{
     build_team_admin_overview, parse_scenario, run_instant_simulation, start_live_simulation,
@@ -320,6 +324,17 @@ pub struct CalendarActionRequest {
     pub attendees: Option<Vec<String>>,
     pub attendee_emails: Option<Vec<String>>,
     pub location: Option<String>,
+    pub notes: Option<String>,
+}
+
+/// Structured request payload for executing a reminder or tracker ticket action card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReminderActionRequest {
+    pub meeting_id: Option<String>,
+    pub target: String,
+    pub title: String,
+    pub due_iso: Option<String>,
+    pub priority: Option<String>,
     pub notes: Option<String>,
 }
 
@@ -1124,6 +1139,23 @@ pub async fn provision_local_runtime(
     .map_err(|e| HelpyError::Inference(format!("provision_local_runtime worker failed: {e}")))?
 }
 
+/// Stops any managed Local AI runtime and removes downloaded Whisper/GGUF/llama-server files
+/// without touching the user's SQLite meetings, notes, or contacts.
+#[tauri::command]
+pub async fn uninstall_local_ai_runtime(
+    state: State<'_, AppState>,
+) -> HelpyResult<UninstallRuntimeReceipt> {
+    let repo = state.repo()?;
+    let db_path = state.db_path.clone();
+    let resource_dir = state.resource_dir.clone();
+    let managed_llm = Arc::clone(&state.managed_llm);
+    tauri::async_runtime::spawn_blocking(move || {
+        uninstall_local_ai_runtime_sync(&repo, &db_path, resource_dir.as_deref(), &managed_llm)
+    })
+    .await
+    .map_err(|e| HelpyError::Inference(format!("uninstall_local_ai_runtime worker failed: {e}")))?
+}
+
 /// Syncs strictly aggregate Tier 1 Edge Telemetry (never audio/transcripts) to the configured web API.
 #[tauri::command]
 pub async fn sync_telemetry_to_webapp(
@@ -1390,6 +1422,21 @@ pub async fn execute_calendar_action(
     })
     .await
     .map_err(|e| HelpyError::Connector(format!("execute_calendar_action worker failed: {e}")))?
+}
+
+/// Executes a reminder or task action card (Apple Reminders, Linear, Jira, or Notion).
+#[tauri::command]
+pub async fn execute_reminder_action(
+    state: State<'_, AppState>,
+    request: ReminderActionRequest,
+) -> HelpyResult<ActionCardExecutionReceipt> {
+    let repo = state.repo()?;
+    let secrets = Arc::clone(&state.secrets);
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_reminder_action_sync(&repo, &secrets, request, true)
+    })
+    .await
+    .map_err(|e| HelpyError::Connector(format!("execute_reminder_action worker failed: {e}")))?
 }
 
 /// Helper invoked by the system tray `Start Meeting` menu item.
@@ -3434,6 +3481,39 @@ pub fn install_real_local_bundle_sync(
     ))
 }
 
+/// Stops any active `llama-server` process and deletes downloaded Local AI models and binaries
+/// from `<runtime_root>` while leaving SQLite user notes and meetings intact.
+pub fn uninstall_local_ai_runtime_sync(
+    repo: &MeetingRepository,
+    db_path: &Path,
+    resource_dir: Option<&Path>,
+    managed_llm: &Arc<ManagedLlamaServer>,
+) -> HelpyResult<UninstallRuntimeReceipt> {
+    managed_llm.stop();
+
+    let base_dir = resolve_runtime_base_dir(db_path);
+    let (runtime_root, _) = LocalRuntimeManager::resolve_runtime_root(base_dir);
+    let (freed_mb, removed_files) = remove_local_runtime_artifacts(&runtime_root)?;
+
+    let mut settings = load_settings_from_repo(repo)?;
+    settings.local_runtime_pack = "auto".to_string();
+    let saved = save_settings_to_repo(repo, &settings)?;
+
+    let runtime_status = LocalRuntimeManager::status_with_runtime(
+        base_dir,
+        resource_dir,
+        Some(&saved.local_runtime_pack),
+        saved.low_impact_mode,
+        managed_llm.is_healthy(),
+    );
+
+    Ok(UninstallRuntimeReceipt {
+        freed_mb,
+        removed_files,
+        runtime_status,
+    })
+}
+
 pub fn sync_telemetry_to_webapp_sync(
     repo: &MeetingRepository,
     tracker_keywords: &[String],
@@ -4157,6 +4237,10 @@ fn build_local_extractive_insights_at(
 
     let mut email_drafts: Vec<EmailDraftAction> = Vec::new();
     let mut calendar_events: Vec<CalendarEventAction> = Vec::new();
+    let mut message_drafts: Vec<MessageDraftAction> = Vec::new();
+    let mut proposal_drafts: Vec<ProposalDraftAction> = Vec::new();
+    let mut reminder_tasks: Vec<ReminderTaskAction> = Vec::new();
+    let mut email_sentences: Vec<String> = Vec::new();
     let mut note_highlights = Vec::new();
     let mut spoken_highlights = Vec::new();
     let mut decisions = Vec::new();
@@ -4166,13 +4250,20 @@ fn build_local_extractive_insights_at(
     let mut noise_filtered_count = 0usize;
 
     for (sentence, is_checkbox, from_manual) in &raw_sentences {
-        // Extract structured email/calendar intents before filtering noise prefixes.
-        for draft in extract_email_drafts_from_sentence(sentence, is_spanish) {
-            push_unique_email_draft(&mut email_drafts, draft);
-        }
         for event in extract_calendar_events_from_sentence(sentence, now, is_spanish) {
             push_unique_calendar_event(&mut calendar_events, event);
         }
+        for prop in extract_proposal_drafts_from_sentence(sentence, is_spanish) {
+            push_unique_proposal_draft(&mut proposal_drafts, prop);
+        }
+        for msg in extract_message_drafts_from_sentence(sentence, is_spanish) {
+            push_unique_message_draft(&mut message_drafts, msg);
+        }
+        for rem in extract_reminder_tasks_from_sentence(sentence, now, is_spanish) {
+            push_unique_reminder_task(&mut reminder_tasks, rem);
+        }
+
+        email_sentences.push(sentence.clone());
 
         if !*from_manual && is_mic_test_noise(sentence) {
             noise_filtered_count += 1;
@@ -4203,8 +4294,25 @@ fn build_local_extractive_insights_at(
         }
     }
 
+    for sentence in &email_sentences {
+        for draft in extract_email_drafts_from_sentence(
+            sentence,
+            is_spanish,
+            &proposal_drafts,
+            &calendar_events,
+            &spoken_highlights,
+            &note_highlights,
+        ) {
+            push_unique_email_draft(&mut email_drafts, draft);
+        }
+    }
+
     let mut action_items: Vec<ActionItem> = manual_action_items;
-    let has_structured_intents = !email_drafts.is_empty() || !calendar_events.is_empty();
+    let has_structured_intents = !email_drafts.is_empty()
+        || !calendar_events.is_empty()
+        || !proposal_drafts.is_empty()
+        || !message_drafts.is_empty()
+        || !reminder_tasks.is_empty();
     if has_structured_intents {
         for draft in &email_drafts {
             if action_items.len() >= 10 {
@@ -4283,39 +4391,43 @@ fn build_local_extractive_insights_at(
         decisions.push(note_highlights[0].clone());
     }
 
-    let executive_summary = if noise_filtered_count > 0 && has_structured_intents {
-        synthesize_structured_summary(is_spanish, &email_drafts, &calendar_events, &note_highlights)
-    } else {
-        let mut summary_sentences = Vec::new();
-        for item in note_highlights.iter().take(3) {
-            let sentence = ensure_sentence_period(item);
-            if !sentence.is_empty() && summary_sentences.len() < 4 {
-                push_unique_clean(&mut summary_sentences, &sentence);
-            }
-        }
-        for seg in spoken_highlights.iter().take(4) {
-            let sentence = ensure_sentence_period(seg);
-            if !sentence.is_empty() && summary_sentences.len() < 4 {
-                push_unique_clean(&mut summary_sentences, &sentence);
-            }
-        }
+    let single_clean_utterance = noise_filtered_count == 0
+        && spoken_highlights.len() == 1
+        && note_highlights.is_empty()
+        && proposal_drafts.is_empty()
+        && calendar_events.is_empty()
+        && message_drafts.is_empty()
+        && reminder_tasks.is_empty();
 
-        if summary_sentences.is_empty() {
-            if has_structured_intents {
-                synthesize_structured_summary(
-                    is_spanish,
-                    &email_drafts,
-                    &calendar_events,
-                    &note_highlights,
-                )
-            } else if is_spanish {
-                "Grabaci\u{00f3}n guardada en tu equipo. A\u{00f1}ade apuntes o activa la IA para ampliar el detalle.".to_string()
-            } else {
-                "Recording saved on your Mac. Add notes or enable AI synthesis for deeper detail.".to_string()
-            }
+    let executive_summary = if has_structured_intents && !single_clean_utterance {
+        synthesize_structured_summary(
+            is_spanish,
+            &email_drafts,
+            &calendar_events,
+            &proposal_drafts,
+            &message_drafts,
+            &reminder_tasks,
+            &note_highlights,
+            &spoken_highlights,
+        )
+    } else if single_clean_utterance {
+        let sentence = ensure_sentence_period(&spoken_highlights[0]);
+        if is_spanish {
+            format!("En esta sesi\u{00f3}n se trat\u{00f3} lo siguiente: {sentence}")
         } else {
-            summary_sentences.join(" ")
+            format!("Key discussion point: {sentence}")
         }
+    } else {
+        synthesize_structured_summary(
+            is_spanish,
+            &email_drafts,
+            &calendar_events,
+            &proposal_drafts,
+            &message_drafts,
+            &reminder_tasks,
+            &note_highlights,
+            &spoken_highlights,
+        )
     };
 
     if action_items.is_empty() {
@@ -4483,6 +4595,9 @@ fn build_local_extractive_insights_at(
         open_questions,
         email_drafts,
         calendar_events,
+        message_drafts,
+        proposal_drafts,
+        reminder_tasks,
         generation_source: Some("offline_structured".to_string()),
     }
 }
@@ -4643,7 +4758,14 @@ fn is_calendar_noun(word: &str) -> bool {
     )
 }
 
-fn extract_email_drafts_from_sentence(sentence: &str, is_spanish: bool) -> Vec<EmailDraftAction> {
+fn extract_email_drafts_from_sentence(
+    sentence: &str,
+    is_spanish: bool,
+    proposal_drafts: &[ProposalDraftAction],
+    calendar_events: &[CalendarEventAction],
+    spoken_highlights: &[String],
+    note_highlights: &[String],
+) -> Vec<EmailDraftAction> {
     let tokens = tokenize_extractive(sentence);
     if tokens.is_empty() {
         return Vec::new();
@@ -4833,26 +4955,25 @@ fn extract_email_drafts_from_sentence(sentence: &str, is_spanish: bool) -> Vec<E
         }
 
         let subject_raw = subject_parts.join(" ");
-        let subject = if subject_raw.trim().is_empty() {
-            if is_spanish {
-                "Seguimiento".to_string()
-            } else {
-                "Follow-up".to_string()
-            }
-        } else {
+        let subject = if !subject_raw.trim().is_empty() {
             capitalize_first(&subject_raw)
+        } else if let Some(prop) = proposal_drafts.first() {
+            prop.title.clone()
+        } else if is_spanish {
+            format!("Propuesta y pr\u{00f3}ximos pasos — {recipient_name}")
+        } else {
+            format!("Next steps & follow-up — {recipient_name}")
         };
 
-        let subject_for_prose = subject.to_ascii_lowercase();
-        let body = if is_spanish {
-            format!(
-                "Hola {recipient_name},\n\nTe escribo en relaci\u{00f3}n con {subject_for_prose}.\n\nQuedo atento a tus comentarios.\n\nUn saludo,"
-            )
-        } else {
-            format!(
-                "Hi {recipient_name},\n\nI am writing regarding {subject_for_prose}.\n\nPlease let me know your thoughts.\n\nBest regards,"
-            )
-        };
+        let body = compose_bespoke_email_body(
+            &recipient_name,
+            &subject,
+            is_spanish,
+            proposal_drafts,
+            calendar_events,
+            spoken_highlights,
+            note_highlights,
+        );
 
         drafts.push(EmailDraftAction {
             recipient_name,
@@ -5056,6 +5177,17 @@ fn resolve_date_from_tokens(tokens: &[ExtractiveToken<'_>], today: NaiveDate) ->
             }
         }
 
+        // "el dia 12" / "dia 12" / "day 12"
+        if matches!(tokens[idx].folded.as_str(), "dia" | "day") {
+            if let Some(day_tok) = tokens.get(idx + 1) {
+                if let Ok(day) = day_tok.trimmed.parse::<u32>() {
+                    if let Some(d) = resolve_next_day_of_month(day, today) {
+                        return Some(d);
+                    }
+                }
+            }
+        }
+
         // "DD de <month>"
         if let Ok(day) = tokens[idx].trimmed.parse::<u32>() {
             if tokens.get(idx + 1).is_some_and(|t| t.folded == "de") {
@@ -5070,6 +5202,23 @@ fn resolve_date_from_tokens(tokens: &[ExtractiveToken<'_>], today: NaiveDate) ->
         }
     }
     None
+}
+
+fn resolve_next_day_of_month(day: u32, today: NaiveDate) -> Option<NaiveDate> {
+    if !(1..=31).contains(&day) {
+        return None;
+    }
+    if let Some(candidate) = NaiveDate::from_ymd_opt(today.year(), today.month(), day) {
+        if candidate >= today {
+            return Some(candidate);
+        }
+    }
+    let (next_year, next_month) = if today.month() == 12 {
+        (today.year() + 1, 1)
+    } else {
+        (today.year(), today.month() + 1)
+    };
+    NaiveDate::from_ymd_opt(next_year, next_month, day)
 }
 
 fn resolve_day_month_year(
@@ -5268,22 +5417,64 @@ fn synthesize_structured_summary(
     is_spanish: bool,
     email_drafts: &[EmailDraftAction],
     calendar_events: &[CalendarEventAction],
+    proposal_drafts: &[ProposalDraftAction],
+    message_drafts: &[MessageDraftAction],
+    reminder_tasks: &[ReminderTaskAction],
     note_highlights: &[String],
+    spoken_highlights: &[String],
 ) -> String {
-    let mut parts = Vec::new();
-    for draft in email_drafts.iter().take(2) {
+    let mut sentences: Vec<String> = Vec::new();
+
+    if let Some(prop) = proposal_drafts.first() {
         if is_spanish {
-            parts.push(format!(
-                "preparar un correo para {} (asunto: {})",
-                draft.recipient_name, draft.subject
+            sentences.push(format!(
+                "En esta sesi\u{00f3}n se trat\u{00f3} la preparaci\u{00f3}n de {} ({}).",
+                prop.title, prop.scope_summary
             ));
         } else {
-            parts.push(format!(
-                "prepare an email to {} (subject: {})",
-                draft.recipient_name, draft.subject
+            sentences.push(format!(
+                "This session covered preparing {} ({}).",
+                prop.title, prop.scope_summary
             ));
         }
+    } else if let Some(first_note) = note_highlights.first() {
+        let note_sentence = ensure_sentence_period(first_note);
+        if is_spanish {
+            sentences.push(format!("Tema central anotado: {note_sentence}"));
+        } else {
+            sentences.push(format!("Core topic noted: {note_sentence}"));
+        }
+    } else if !spoken_highlights.is_empty() && email_drafts.is_empty() && calendar_events.is_empty() {
+        let clean_points: Vec<String> = spoken_highlights
+            .iter()
+            .take(2)
+            .map(|h| ensure_sentence_period(h))
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !clean_points.is_empty() {
+            if is_spanish {
+                sentences.push(format!(
+                    "Durante la sesi\u{00f3}n se revis\u{00f3} lo siguiente: {}",
+                    clean_points.join(" ")
+                ));
+            } else {
+                sentences.push(format!(
+                    "During the session, discussion focused on: {}",
+                    clean_points.join(" ")
+                ));
+            }
+        }
+    } else if is_spanish {
+        sentences.push(
+            "En esta reuni\u{00f3}n se alinearon los acuerdos clave y las siguientes acciones comerciales."
+                .to_string(),
+        );
+    } else {
+        sentences.push(
+            "This session aligned key agreements and concrete next steps.".to_string(),
+        );
     }
+
     for ev in calendar_events.iter().take(2) {
         let date_part = ev.start_iso.split('T').next().unwrap_or(&ev.start_iso);
         let time_part = ev
@@ -5293,43 +5484,353 @@ fn synthesize_structured_summary(
             .and_then(|t| t.get(..5))
             .unwrap_or("09:00");
         if is_spanish {
-            parts.push(format!(
-                "agendar {} para el {} a las {}",
+            sentences.push(format!(
+                "Se acord\u{00f3} agendar \"{}\" para el {} a las {}.",
                 ev.title, date_part, time_part
             ));
         } else {
-            parts.push(format!(
-                "schedule {} for {} at {}",
+            sentences.push(format!(
+                "Agreed to schedule \"{}\" on {} at {}.",
                 ev.title, date_part, time_part
             ));
         }
     }
 
-    let mut summary = if parts.is_empty() {
-        String::new()
-    } else if is_spanish {
-        format!("Acciones identificadas: {}.", parts.join(" y "))
+    for draft in email_drafts.iter().take(2) {
+        if is_spanish {
+            sentences.push(format!(
+                "Qued\u{00f3} pendiente enviar un correo a {} con el asunto \"{}\".",
+                draft.recipient_name, draft.subject
+            ));
+        } else {
+            sentences.push(format!(
+                "Follow-up email queued for {} regarding \"{}\".",
+                draft.recipient_name, draft.subject
+            ));
+        }
+    }
+
+    if let Some(msg) = message_drafts.first() {
+        if is_spanish {
+            sentences.push(format!(
+                "Tambi\u{00e9}n se prepar\u{00f3} un aviso r\u{00e1}pido por {} para {}.",
+                msg.channel, msg.recipient
+            ));
+        } else {
+            sentences.push(format!(
+                "Prepared a {} update for {}.",
+                msg.channel, msg.recipient
+            ));
+        }
+    }
+
+    if !reminder_tasks.is_empty() {
+        let count = reminder_tasks.len();
+        if is_spanish {
+            sentences.push(format!(
+                "Se registraron {count} recordatorio(s) de seguimiento para ejecutar en 1 clic."
+            ));
+        } else {
+            sentences.push(format!(
+                "Captured {count} follow-up reminder(s) ready for 1-click creation."
+            ));
+        }
+    }
+
+    if sentences.is_empty() {
+        if is_spanish {
+            "Sesi\u{00f3}n lista para revisi\u{00f3}n. Activa la IA local para obtener un an\u{00e1}lisis ejecutivo profundo.".to_string()
+        } else {
+            "Session ready for review. Enable Local AI for deeper executive synthesis.".to_string()
+        }
     } else {
-        format!("Identified actions: {}.", parts.join(" and "))
+        sentences.join(" ")
+    }
+}
+
+fn compose_bespoke_email_body(
+    recipient_name: &str,
+    subject: &str,
+    is_spanish: bool,
+    proposal_drafts: &[ProposalDraftAction],
+    calendar_events: &[CalendarEventAction],
+    spoken_highlights: &[String],
+    note_highlights: &[String],
+) -> String {
+    let context_detail = proposal_drafts
+        .first()
+        .map(|p| format!("{} — {}", p.title, p.scope_summary))
+        .or_else(|| {
+            note_highlights
+                .iter()
+                .chain(spoken_highlights.iter())
+                .find(|h| !is_mic_test_noise(h) && h.trim().len() >= 12)
+                .map(|h| ensure_sentence_period(h))
+        })
+        .unwrap_or_else(|| subject.to_string());
+
+    let schedule_line = calendar_events.first().map(|ev| {
+        let d = ev.start_iso.split('T').next().unwrap_or(&ev.start_iso);
+        let t = ev
+            .start_iso
+            .split('T')
+            .nth(1)
+            .and_then(|s| s.get(..5))
+            .unwrap_or("09:00");
+        if is_spanish {
+            format!("\n\nAdem\u{00e1}s, tal como comentamos, podemos reservar el {d} a las {t} ({}) para revisarlo juntos.", ev.title)
+        } else {
+            format!("\n\nAs discussed, let's also lock in {d} at {t} ({}) to review everything together.", ev.title)
+        }
+    }).unwrap_or_default();
+
+    if is_spanish {
+        format!(
+            "Hola {recipient_name},\n\nComo hemos visto hoy sobre \"{subject}\", comparto contigo los puntos clave para avanzar sin fricciones:\n- {context_detail}{schedule_line}\n\nDime por favor si te encaja as\u{00ed} o si ajustamos alg\u{00fa}n detalle antes de dar el siguiente paso.\n\nUn abrazo,"
+        )
+    } else {
+        format!(
+            "Hi {recipient_name},\n\nFollowing up on our discussion around \"{subject}\", here is a quick recap so we can move forward smoothly:\n- {context_detail}{schedule_line}\n\nLet me know if everything looks good on your end or if you want to adjust anything before the next step.\n\nBest regards,"
+        )
+    }
+}
+
+fn extract_proposal_drafts_from_sentence(
+    sentence: &str,
+    is_spanish: bool,
+) -> Vec<ProposalDraftAction> {
+    let folded = fold_to_ascii_lower(sentence);
+    let triggers = [
+        "presupuesto",
+        "cotizacion",
+        "propuesta",
+        "quote",
+        "proposal",
+        "pricing",
+        "budget",
+    ];
+    if !triggers.iter().any(|t| folded.contains(t)) {
+        return Vec::new();
+    }
+
+    let tokens = tokenize_extractive(sentence);
+    let mut client_parts: Vec<String> = Vec::new();
+    for (idx, tok) in tokens.iter().enumerate() {
+        if matches!(tok.folded.as_str(), "para" | "for" | "to" | "a") {
+            let mut cursor = idx + 1;
+            if tokens
+                .get(cursor)
+                .is_some_and(|next| matches!(next.folded.as_str(), "la" | "el" | "los" | "the"))
+            {
+                cursor += 1;
+            }
+            while cursor < tokens.len() && client_parts.len() < 4 {
+                let cand = &tokens[cursor];
+                if matches!(
+                    cand.folded.as_str(),
+                    "por" | "con" | "sobre" | "y" | "and" | "ademas" | "el" | "para" | "before" | "antes"
+                ) {
+                    break;
+                }
+                client_parts.push(cand.trimmed.to_string());
+                cursor += 1;
+                if cand.stops_clause_after {
+                    break;
+                }
+            }
+            if !client_parts.is_empty() {
+                break;
+            }
+        }
+    }
+
+    let client_name = if client_parts.is_empty() {
+        if is_spanish {
+            "Cliente".to_string()
+        } else {
+            "Client".to_string()
+        }
+    } else {
+        client_parts.join(" ")
     };
 
-    if let Some(first_note) = note_highlights.first() {
-        let note_sentence = ensure_sentence_period(first_note);
-        if summary.is_empty() {
-            summary = note_sentence;
+    let is_budget = folded.contains("presupuesto") || folded.contains("cotizacion") || folded.contains("quote") || folded.contains("budget");
+    let title = if is_spanish {
+        if is_budget {
+            format!("Presupuesto para {client_name}")
         } else {
-            summary = format!("{note_sentence} {summary}");
+            format!("Propuesta comercial — {client_name}")
+        }
+    } else if is_budget {
+        format!("Commercial Quote — {client_name}")
+    } else {
+        format!("Commercial Proposal — {client_name}")
+    };
+
+    let scope_summary = ensure_sentence_period(sentence);
+    let deliverables = vec![sentence.trim().to_string()];
+    let next_step = Some(if is_spanish {
+        "Confirmar alcance econ\u{00f3}mico y enviar documento final".to_string()
+    } else {
+        "Confirm pricing scope and deliver final proposal".to_string()
+    });
+    let markdown_body = format!(
+        "# {title}\n\n## {}\n{scope_summary}\n\n## {}\n- {}\n\n## {}\n{}",
+        if is_spanish { "Alcance" } else { "Scope" },
+        if is_spanish { "Entregables" } else { "Deliverables" },
+        deliverables.join("\n- "),
+        if is_spanish { "Pr\u{00f3}ximo paso" } else { "Next Step" },
+        next_step.as_deref().unwrap_or("")
+    );
+
+    vec![ProposalDraftAction {
+        client_name,
+        title,
+        scope_summary,
+        deliverables,
+        pricing_notes: Some(if is_spanish {
+            "Validar desglose de conceptos antes de emitir".to_string()
+        } else {
+            "Confirm line-item breakdown prior to sending".to_string()
+        }),
+        next_step,
+        markdown_body,
+    }]
+}
+
+fn extract_message_drafts_from_sentence(
+    sentence: &str,
+    is_spanish: bool,
+) -> Vec<MessageDraftAction> {
+    let folded = fold_to_ascii_lower(sentence);
+    let channel = if folded.contains("whatsapp") {
+        "whatsapp"
+    } else if folded.contains("slack") {
+        "slack"
+    } else if folded.contains("teams") {
+        "teams"
+    } else {
+        return Vec::new();
+    };
+
+    let tokens = tokenize_extractive(sentence);
+    let mut recipient_parts: Vec<String> = Vec::new();
+    for (idx, tok) in tokens.iter().enumerate() {
+        if matches!(tok.folded.as_str(), "a" | "para" | "to") {
+            let candidate = tokens.get(idx + 1).map(|t| t.folded.as_str()).unwrap_or("");
+            if !matches!(candidate, "la" | "el" | "whatsapp" | "slack" | "teams") {
+                for cur in tokens.iter().skip(idx + 1).take(3) {
+                    if matches!(cur.folded.as_str(), "por" | "en" | "on" | "sobre" | "con" | "que") {
+                        break;
+                    }
+                    recipient_parts.push(cur.trimmed.to_string());
+                    if cur.stops_clause_after {
+                        break;
+                    }
+                }
+                if !recipient_parts.is_empty() {
+                    break;
+                }
+            }
         }
     }
 
-    if summary.is_empty() {
-        if is_spanish {
-            "\u{0052}esumen de nota listo para revisi\u{00f3}n.".to_string()
-        } else {
-            "Note summary ready for review.".to_string()
-        }
+    let recipient = if recipient_parts.is_empty() {
+        if is_spanish { "Equipo".to_string() } else { "Team".to_string() }
     } else {
-        summary
+        recipient_parts.join(" ")
+    };
+
+    let message = if is_spanish {
+        format!("Hola {recipient}, te comparto actualizaci\u{00f3}n r\u{00e1}pida: {}", ensure_sentence_period(sentence))
+    } else {
+        format!("Hi {recipient}, quick update: {}", ensure_sentence_period(sentence))
+    };
+
+    vec![MessageDraftAction {
+        channel: channel.to_string(),
+        recipient,
+        message,
+        context_reason: Some(if is_spanish {
+            "Detectado mensaje directo en la nota".to_string()
+        } else {
+            "Direct chat update mentioned in note".to_string()
+        }),
+    }]
+}
+
+fn extract_reminder_tasks_from_sentence(
+    sentence: &str,
+    now: chrono::DateTime<Local>,
+    is_spanish: bool,
+) -> Vec<ReminderTaskAction> {
+    let folded = fold_to_ascii_lower(sentence);
+    let target = if folded.contains("linear") {
+        "linear"
+    } else if folded.contains("jira") || folded.contains("incidencia") || folded.contains("bug") {
+        "jira"
+    } else if folded.contains("notion") {
+        "notion"
+    } else if folded.contains("recordar")
+        || folded.contains("recordatorio")
+        || folded.contains("remind")
+        || folded.contains("ticket")
+        || folded.contains("presupuesto")
+    {
+        "apple_reminders"
+    } else {
+        return Vec::new();
+    };
+
+    let tokens = tokenize_extractive(sentence);
+    let due_iso = resolve_date_from_tokens(&tokens, now.date_naive())
+        .map(|d| format!("{}T09:00:00", d.format("%Y-%m-%d")));
+
+    vec![ReminderTaskAction {
+        title: sentence.trim().to_string(),
+        due_iso,
+        priority: if folded.contains("urgente") || folded.contains("hoy") || folded.contains("high") {
+            ActionPriority::High
+        } else {
+            ActionPriority::Medium
+        },
+        target: target.to_string(),
+        notes: Some(if is_spanish {
+            "Acci\u{00f3}n generada autom\u{00e1}ticamente desde la sesi\u{00f3}n".to_string()
+        } else {
+            "Automatically extracted from session notes".to_string()
+        }),
+    }]
+}
+
+fn push_unique_proposal_draft(dest: &mut Vec<ProposalDraftAction>, candidate: ProposalDraftAction) {
+    let key = fold_to_ascii_lower(&candidate.title);
+    if !dest.iter().any(|p| fold_to_ascii_lower(&p.title) == key) {
+        dest.push(candidate);
+    }
+}
+
+fn push_unique_message_draft(dest: &mut Vec<MessageDraftAction>, candidate: MessageDraftAction) {
+    let key = (
+        fold_to_ascii_lower(&candidate.channel),
+        fold_to_ascii_lower(&candidate.recipient),
+    );
+    if !dest.iter().any(|m| {
+        (fold_to_ascii_lower(&m.channel), fold_to_ascii_lower(&m.recipient)) == key
+    }) {
+        dest.push(candidate);
+    }
+}
+
+fn push_unique_reminder_task(dest: &mut Vec<ReminderTaskAction>, candidate: ReminderTaskAction) {
+    let key = (
+        fold_to_ascii_lower(&candidate.target),
+        fold_to_ascii_lower(&candidate.title),
+    );
+    if !dest.iter().any(|r| {
+        (fold_to_ascii_lower(&r.target), fold_to_ascii_lower(&r.title)) == key
+    }) {
+        dest.push(candidate);
     }
 }
 
@@ -6316,6 +6817,117 @@ pub fn execute_calendar_action_sync(
         }
         _ => Err(HelpyError::Validation(format!(
             "unsupported calendar action target '{clean_target}'"
+        ))),
+    }
+}
+
+/// Executes a reminder or task action card: Apple Reminders (macOS explicit user trigger),
+/// Linear, Jira, or Notion task preparation.
+pub fn execute_reminder_action_sync(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    request: ReminderActionRequest,
+    open_externally: bool,
+) -> HelpyResult<ActionCardExecutionReceipt> {
+    let clean_target = request.target.trim().to_ascii_lowercase();
+    let clean_title = request.title.trim();
+    if clean_title.is_empty() {
+        return Err(HelpyError::Validation(
+            "reminder task title cannot be empty".to_string(),
+        ));
+    }
+    let clean_notes = request.notes.as_deref().unwrap_or("").trim();
+    let due_part = request
+        .due_iso
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match clean_target.as_str() {
+        "linear" | "jira" => {
+            let meeting_id = request.meeting_id.as_deref().unwrap_or("note-reminder");
+            let body = if let Some(due) = due_part {
+                if clean_notes.is_empty() {
+                    format!("Due: {due}")
+                } else {
+                    format!("{clean_notes}\n\nDue: {due}")
+                }
+            } else {
+                clean_notes.to_string()
+            };
+            execute_action_card_sync(
+                repo,
+                secrets,
+                meeting_id,
+                &clean_target,
+                clean_title,
+                &body,
+                request.priority.as_deref(),
+                open_externally,
+            )
+        }
+        "notion" => {
+            let mut md = format!("- [ ] {clean_title}");
+            if let Some(due) = due_part {
+                md.push_str(&format!(" (Due: {due})"));
+            }
+            if !clean_notes.is_empty() {
+                md.push_str(&format!("\n  {clean_notes}"));
+            }
+            Ok(ActionCardExecutionReceipt {
+                target: "notion".to_string(),
+                mode: "clipboard".to_string(),
+                summary: "Copied formatted Notion task block to clipboard.".to_string(),
+                launch_url: Some("https://www.notion.so".to_string()),
+                clipboard_text: md,
+                external_id: None,
+            })
+        }
+        "apple_reminders" => {
+            let clipboard_text = if clean_notes.is_empty() {
+                clean_title.to_string()
+            } else {
+                format!("{clean_title} — {clean_notes}")
+            };
+
+            #[cfg(target_os = "macos")]
+            if open_externally {
+                let escaped_name = clean_title.replace('\\', "\\\\").replace('"', "\\\"");
+                let escaped_body = clean_notes.replace('\\', "\\\\").replace('"', "\\\"");
+                let script = format!(
+                    "tell application \"Reminders\"\n\
+                     make new reminder with properties {{name:\"{escaped_name}\", body:\"{escaped_body}\"}}\n\
+                     end tell"
+                );
+                if let Ok(output) = std::process::Command::new("/usr/bin/osascript")
+                    .arg("-e")
+                    .arg(&script)
+                    .output()
+                {
+                    if output.status.success() {
+                        return Ok(ActionCardExecutionReceipt {
+                            target: "apple_reminders".to_string(),
+                            mode: "apple_reminders".to_string(),
+                            summary: format!("Created Apple Reminder: {clean_title}"),
+                            launch_url: None,
+                            clipboard_text,
+                            external_id: None,
+                        });
+                    }
+                }
+            }
+
+            Ok(ActionCardExecutionReceipt {
+                target: "apple_reminders".to_string(),
+                mode: "clipboard".to_string(),
+                summary: "Reminder text ready to paste into Apple Reminders.".to_string(),
+                launch_url: None,
+                clipboard_text,
+                external_id: None,
+            })
+        }
+        _ => Err(HelpyError::Validation(format!(
+            "unsupported reminder target '{clean_target}'"
         ))),
     }
 }
@@ -8492,5 +9104,66 @@ mod tests {
 
         let perms = get_macos_permissions_status_sync(&repo);
         assert_eq!(perms.contacts, "not_determined");
+    }
+
+    #[test]
+    fn v15_executive_summary_and_bespoke_email_avoid_transcript_dump_and_templates() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+        let meeting = repo
+            .create_meeting("mtg-v15-proposal", None, 1_700_000_000)
+            .unwrap();
+        let segs = vec![TranscriptSegment {
+            id: 1,
+            meeting_id: meeting.id.clone(),
+            speaker: Speaker::Me,
+            start_ms: 0,
+            end_ms: 12_000,
+            text: "Hay que preparar un presupuesto para la Empresa A por el despliegue anual. Agendar una reunion el dia 12 a las 11:00 y enviar un email a Noelia con el presupuesto revisado.".to_string(),
+        }];
+
+        let insights = build_local_extractive_insights(&meeting, &segs, UiLanguage::Es);
+        assert!(!insights.executive_summary.contains("Te escribo"));
+        assert!(insights.executive_summary.contains("Presupuesto para Empresa A"));
+        assert!(!insights.proposal_drafts.is_empty());
+        assert_eq!(insights.proposal_drafts[0].client_name, "Empresa A");
+        assert!(!insights.calendar_events.is_empty());
+        assert!(insights.calendar_events[0].start_iso.contains("T11:00"));
+        assert!(!insights.email_drafts.is_empty());
+        assert_eq!(insights.email_drafts[0].recipient_name, "Noelia");
+        assert!(!insights.email_drafts[0].body.contains("Te escribo en relaci"));
+        assert!(insights.email_drafts[0].body.contains("Presupuesto para Empresa A"));
+    }
+
+    #[test]
+    fn v15_uninstall_local_ai_runtime_removes_models_and_preserves_meetings() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("helpy_v15_uninstall.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let managed_llm = Arc::new(ManagedLlamaServer::new());
+
+        repo.create_meeting("mtg-keep-me", Some("Keep Session"), 1_700_000_000)
+            .unwrap();
+
+        let (runtime_root, _) = LocalRuntimeManager::resolve_runtime_root(dir.path());
+        std::fs::create_dir_all(runtime_root.join("models")).unwrap();
+        std::fs::create_dir_all(runtime_root.join("bin")).unwrap();
+        std::fs::write(
+            runtime_root.join("models").join("fake-model.gguf"),
+            vec![0u8; 2 * 1024 * 1024],
+        )
+        .unwrap();
+        std::fs::write(runtime_root.join("bin").join("llama-server"), b"bin").unwrap();
+
+        let receipt = uninstall_local_ai_runtime_sync(&repo, &db_path, None, &managed_llm).unwrap();
+        assert!(receipt.freed_mb >= 2);
+        assert!(receipt.removed_files >= 2);
+        assert!(!receipt.runtime_status.llm_model_ready);
+        assert!(!runtime_root.join("models").exists());
+
+        // Meetings database remains untouched
+        let kept = repo.get_meeting("mtg-keep-me").unwrap();
+        assert_eq!(kept.title.as_deref(), Some("Keep Session"));
     }
 }

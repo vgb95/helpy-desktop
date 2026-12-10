@@ -83,6 +83,75 @@ pub struct LocalRuntimeStatus {
     pub stt_model_ready: bool,
 }
 
+/// Receipt returned after removing downloaded local AI models and runtime binaries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UninstallRuntimeReceipt {
+    pub freed_mb: u64,
+    pub removed_files: usize,
+    pub runtime_status: LocalRuntimeStatus,
+}
+
+/// Recursively computes `(total_bytes, file_count)` inside `dir`.
+pub fn compute_dir_stats(dir: &Path) -> (u64, usize) {
+    let mut total_bytes: u64 = 0;
+    let mut file_count: usize = 0;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let (b, c) = compute_dir_stats(&path);
+            total_bytes = total_bytes.saturating_add(b);
+            file_count = file_count.saturating_add(c);
+        } else if let Ok(meta) = fs::symlink_metadata(&path) {
+            total_bytes = total_bytes.saturating_add(meta.len());
+            file_count = file_count.saturating_add(1);
+        }
+    }
+    (total_bytes, file_count)
+}
+
+/// Removes downloaded Local AI runtime models, binaries, manifests, and temporary artifacts
+/// while preserving SQLite user data (`meetings`, notes, contacts).
+pub fn remove_local_runtime_artifacts(runtime_root: &Path) -> HelpyResult<(u64, usize)> {
+    if !runtime_root.exists() {
+        return Ok((0, 0));
+    }
+    let (total_bytes, total_files) = compute_dir_stats(runtime_root);
+    for child_name in ["models", "bin", "whisper"] {
+        let child = runtime_root.join(child_name);
+        if child.exists() {
+            fs::remove_dir_all(&child)?;
+        }
+    }
+    for file_name in [
+        RUNTIME_MANIFEST_FILENAME,
+        "llama-server.log",
+        "runtime_install.log",
+    ] {
+        let candidate = runtime_root.join(file_name);
+        if candidate.exists() {
+            let _ = fs::remove_file(&candidate);
+        }
+    }
+    if let Ok(entries) = fs::read_dir(runtime_root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("part") {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    if fs::read_dir(runtime_root)
+        .map(|mut it| it.next().is_none())
+        .unwrap_or(false)
+    {
+        let _ = fs::remove_dir(runtime_root);
+    }
+    Ok((total_bytes / (1024 * 1024), total_files))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct RuntimeComponentRecord {
     role: String,

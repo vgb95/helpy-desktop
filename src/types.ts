@@ -91,6 +91,46 @@ export interface CalendarActionRequest {
   notes?: string | null;
 }
 
+export interface MessageDraftAction {
+  channel: "whatsapp" | "slack" | "teams" | string;
+  recipient: string;
+  message: string;
+  context_reason?: string | null;
+}
+
+export interface ProposalDraftAction {
+  client_name: string;
+  title: string;
+  scope_summary: string;
+  deliverables: string[];
+  pricing_notes?: string | null;
+  next_step?: string | null;
+  markdown_body: string;
+}
+
+export interface ReminderTaskAction {
+  title: string;
+  due_iso?: string | null;
+  priority: ActionPriority;
+  target: "apple_reminders" | "linear" | "jira" | "notion" | string;
+  notes?: string | null;
+}
+
+export interface ReminderActionRequest {
+  meeting_id?: string | null;
+  target: string;
+  title: string;
+  due_iso?: string | null;
+  priority?: string | null;
+  notes?: string | null;
+}
+
+export interface UninstallRuntimeReceipt {
+  freed_mb: number;
+  removed_files: number;
+  runtime_status: LocalRuntimeStatus;
+}
+
 export interface MeetingInsights {
   title: string;
   language: MeetingLanguage;
@@ -101,6 +141,9 @@ export interface MeetingInsights {
   open_questions: string[];
   email_drafts?: EmailDraftAction[];
   calendar_events?: CalendarEventAction[];
+  message_drafts?: MessageDraftAction[];
+  proposal_drafts?: ProposalDraftAction[];
+  reminder_tasks?: ReminderTaskAction[];
   generation_source?: string | null;
 }
 

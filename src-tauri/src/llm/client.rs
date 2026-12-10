@@ -236,7 +236,8 @@ impl OpenAiCompatibleLlmClient {
             "messages".to_string(),
             serde_json::to_value(messages).unwrap_or_else(|_| Value::Array(Vec::new())),
         );
-        body.insert("temperature".to_string(), json!(0.1));
+        body.insert("temperature".to_string(), json!(0.25));
+        body.insert("max_tokens".to_string(), json!(2048));
         body.insert("stream".to_string(), Value::Bool(false));
         if include_response_format {
             body.insert(
@@ -363,8 +364,13 @@ impl LlmProvider for OpenAiCompatibleLlmClient {
             && schema
                 .as_object()
                 .map_or(true, |obj| !obj.is_empty());
-        let payload_with_format =
-            self.build_request_body_with_format(messages, schema, use_structured_schema);
+        let prefer_json_object_only =
+            use_structured_schema && self.config.backend == LlmBackend::LlamaServer;
+        let payload_with_format = if prefer_json_object_only {
+            self.build_request_body_with_json_object(messages)
+        } else {
+            self.build_request_body_with_format(messages, schema, use_structured_schema)
+        };
         let payload_json_object = self.build_request_body_with_json_object(messages);
         let payload_without_format = self.build_request_body_with_format(messages, schema, false);
         let api_key = self.resolve_api_key_at_call_time()?;
@@ -543,7 +549,7 @@ fn send_chat_completion_request(
 
 fn should_fallback_without_response_format(status: reqwest::StatusCode, body: &str) -> bool {
     let code = status.as_u16();
-    if code != 400 && code != 422 {
+    if code != 400 && code != 422 && code != 500 {
         return false;
     }
     let lower = body.to_ascii_lowercase();
@@ -551,6 +557,10 @@ fn should_fallback_without_response_format(status: reqwest::StatusCode, body: &s
         || lower.contains("json_schema")
         || lower.contains("structured")
         || lower.contains("unsupported")
+        || lower.contains("grammar")
+        || lower.contains("schema")
+        || lower.contains("invalid")
+        || lower.contains("json")
 }
 
 fn parse_chat_completion_response(

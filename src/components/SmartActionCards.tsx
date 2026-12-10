@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
 import {
+  Bell,
   Calendar,
   Check,
   Copy,
   Download,
   ExternalLink,
+  FileText,
   Mail,
   MapPin,
+  MessageSquare,
   Search,
   Send,
   Sparkles,
@@ -22,6 +25,10 @@ import type {
   EmailActionRequest,
   EmailActionTarget,
   EmailDraftAction,
+  MessageDraftAction,
+  ProposalDraftAction,
+  ReminderActionRequest,
+  ReminderTaskAction,
   ResolvedContact,
 } from "../types";
 
@@ -29,6 +36,9 @@ interface SmartActionCardsProps {
   meetingId: string;
   emailDrafts: EmailDraftAction[];
   calendarEvents: CalendarEventAction[];
+  messageDrafts?: MessageDraftAction[];
+  proposalDrafts?: ProposalDraftAction[];
+  reminderTasks?: ReminderTaskAction[];
   hasSmtpConnector?: boolean;
   onSearchContacts: (query: string) => Promise<ResolvedContact[]>;
   onSaveContact: (
@@ -42,6 +52,16 @@ interface SmartActionCardsProps {
   ) => Promise<ActionCardExecutionReceipt>;
   onExecuteCalendarAction: (
     request: CalendarActionRequest
+  ) => Promise<ActionCardExecutionReceipt>;
+  onExecuteActionCard?: (params: {
+    meetingId: string;
+    target: string;
+    title: string;
+    body: string;
+    priority?: string | null;
+  }) => Promise<ActionCardExecutionReceipt>;
+  onExecuteReminderAction?: (
+    request: ReminderActionRequest
   ) => Promise<ActionCardExecutionReceipt>;
 }
 
@@ -924,22 +944,359 @@ function SmartCalendarCard({
   );
 }
 
+function SmartMessageCard({
+  index,
+  meetingId,
+  draft,
+  onExecuteActionCard,
+}: {
+  index: number;
+  meetingId: string;
+  draft: MessageDraftAction;
+  onExecuteActionCard?: SmartActionCardsProps["onExecuteActionCard"];
+}) {
+  const { t } = useI18n();
+  const [recipient, setRecipient] = useState(draft.recipient);
+  const [message, setMessage] = useState(draft.message);
+  const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [receipt, setReceipt] = useState<ActionCardExecutionReceipt | null>(null);
+
+  useEffect(() => {
+    setRecipient(draft.recipient);
+    setMessage(draft.message);
+    setReceipt(null);
+  }, [draft]);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard?.writeText(message);
+    } catch {
+      // Clipboard optional in headless DOM
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleSend = async (target: "whatsapp" | "slack" | "teams") => {
+    if (!onExecuteActionCard) {
+      await handleCopy();
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await onExecuteActionCard({
+        meetingId,
+        target,
+        title: `${recipient.trim()} (${target})`,
+        body: message,
+      });
+      setReceipt(res);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const channelLabel =
+    draft.channel.toLowerCase() === "whatsapp"
+      ? "WhatsApp"
+      : draft.channel.toLowerCase() === "teams"
+        ? "Teams"
+        : "Slack";
+
+  return (
+    <article
+      data-testid={`smart-message-card-${index}`}
+      className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-4 dark:border-zinc-800 dark:bg-zinc-950/70"
+    >
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+              <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+            <span className="text-xs font-semibold text-[#181613] dark:text-zinc-100">
+              {channelLabel} · {recipient || draft.recipient}
+            </span>
+          </div>
+          {draft.context_reason && (
+            <span className="rounded-full bg-stone-200/70 px-2 py-0.5 text-[10px] font-medium text-stone-700 dark:bg-zinc-800 dark:text-zinc-300">
+              {draft.context_reason}
+            </span>
+          )}
+        </div>
+        <textarea
+          rows={3}
+          aria-label={t("smartActions.bodyLabel")}
+          value={message}
+          onChange={(e) => setMessage(e.target.value)}
+          className="w-full rounded-xl border border-[#E8E6E1] bg-white p-2.5 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+        />
+      </div>
+
+      <div className="mt-3 space-y-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            disabled={busy}
+            data-testid={`smart-message-exec-${index}`}
+            onClick={() =>
+              void handleSend(
+                draft.channel === "slack" || draft.channel === "teams"
+                  ? draft.channel
+                  : "whatsapp"
+              )
+            }
+            className="inline-flex items-center gap-1 rounded-full bg-[#0A66FF] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-blue-600 disabled:opacity-50"
+          >
+            <Send className="h-3 w-3" aria-hidden="true" />
+            {draft.channel === "slack"
+              ? t("smartActions.sendSlack")
+              : draft.channel === "teams"
+                ? t("smartActions.sendTeams")
+                : t("smartActions.sendWhatsapp")}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-white px-3 py-1.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+          >
+            <Copy className="h-3 w-3" aria-hidden="true" />
+            {copied ? t("smartActions.copied") : t("smartActions.copyMessage")}
+          </button>
+        </div>
+        {receipt && (
+          <p
+            data-testid={`smart-message-receipt-${index}`}
+            className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-200"
+          >
+            {receipt.summary}
+          </p>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function SmartProposalCard({
+  index,
+  draft,
+}: {
+  index: number;
+  draft: ProposalDraftAction;
+}) {
+  const { t } = useI18n();
+  const [body, setBody] = useState(draft.markdown_body);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setBody(draft.markdown_body);
+  }, [draft]);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard?.writeText(body);
+    } catch {
+      // Clipboard optional in headless DOM
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <article
+      data-testid={`smart-proposal-card-${index}`}
+      className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-4 dark:border-zinc-800 dark:bg-zinc-950/70"
+    >
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+            <div>
+              <h5 className="text-xs font-semibold text-[#181613] dark:text-zinc-100">
+                {draft.title}
+              </h5>
+              <p className="text-[11px] text-stone-500 dark:text-zinc-400">
+                {draft.client_name}
+              </p>
+            </div>
+          </div>
+        </div>
+        <p className="text-xs text-stone-700 dark:text-zinc-300">{draft.scope_summary}</p>
+        {draft.deliverables.length > 0 && (
+          <div>
+            <p className="text-[10px] font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
+              {t("smartActions.deliverablesLabel")}
+            </p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-stone-700 dark:text-zinc-300">
+              {draft.deliverables.map((item, dIdx) => (
+                <li key={dIdx}>{item}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {draft.pricing_notes && (
+          <p className="rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-stone-600 dark:bg-zinc-900 dark:text-zinc-300">
+            <strong className="font-semibold">{t("smartActions.pricingNotesLabel")}:</strong>{" "}
+            {draft.pricing_notes}
+          </p>
+        )}
+        <textarea
+          rows={3}
+          aria-label={draft.title}
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          className="w-full rounded-xl border border-[#E8E6E1] bg-white p-2.5 font-mono text-[11px] text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+        />
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid={`smart-proposal-copy-${index}`}
+          onClick={() => void handleCopy()}
+          className="inline-flex items-center gap-1 rounded-full bg-[#181613] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-stone-800 dark:bg-indigo-600 dark:hover:bg-indigo-500"
+        >
+          {copied ? (
+            <Check className="h-3 w-3" aria-hidden="true" />
+          ) : (
+            <Copy className="h-3 w-3" aria-hidden="true" />
+          )}
+          {copied ? t("smartActions.copiedProposal") : t("smartActions.copyProposalMarkdown")}
+        </button>
+      </div>
+    </article>
+  );
+}
+
+function SmartReminderCard({
+  index,
+  meetingId,
+  task,
+  onExecuteReminderAction,
+}: {
+  index: number;
+  meetingId: string;
+  task: ReminderTaskAction;
+  onExecuteReminderAction?: SmartActionCardsProps["onExecuteReminderAction"];
+}) {
+  const { t } = useI18n();
+  const [title, setTitle] = useState(task.title);
+  const [busyTarget, setBusyTarget] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<ActionCardExecutionReceipt | null>(null);
+
+  useEffect(() => {
+    setTitle(task.title);
+    setReceipt(null);
+  }, [task]);
+
+  const handleTrigger = async (target: "apple_reminders" | "linear" | "jira" | "notion") => {
+    if (!onExecuteReminderAction) {
+      return;
+    }
+    setBusyTarget(target);
+    try {
+      const res = await onExecuteReminderAction({
+        meeting_id: meetingId,
+        target,
+        title: title.trim() || task.title,
+        due_iso: task.due_iso ?? null,
+        priority: task.priority,
+        notes: task.notes ?? null,
+      });
+      setReceipt(res);
+    } finally {
+      setBusyTarget(null);
+    }
+  };
+
+  return (
+    <article
+      data-testid={`smart-reminder-card-${index}`}
+      className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-4 dark:border-zinc-800 dark:bg-zinc-950/70"
+    >
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-300">
+              <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+            <span className="text-xs font-semibold text-[#181613] dark:text-zinc-100">
+              {task.priority.toUpperCase()}
+            </span>
+          </div>
+          {task.due_iso && (
+            <span className="rounded-full bg-white px-2 py-0.5 font-mono text-[10px] font-medium text-stone-700 dark:bg-zinc-900 dark:text-zinc-300">
+              {t("smartActions.dueLabel")}: {task.due_iso.slice(0, 16).replace("T", " ")}
+            </span>
+          )}
+        </div>
+        <input
+          type="text"
+          aria-label={task.title}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          className="w-full rounded-xl border border-[#E8E6E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+        />
+        {task.notes && (
+          <p className="text-[11px] text-stone-500 dark:text-zinc-400">{task.notes}</p>
+        )}
+      </div>
+
+      <div className="mt-3 space-y-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              ["apple_reminders", "smartActions.appleReminders"],
+              ["linear", "smartActions.createLinear"],
+              ["jira", "smartActions.createJira"],
+              ["notion", "smartActions.copyNotion"],
+            ] as const
+          ).map(([targetId, key]) => (
+            <button
+              key={targetId}
+              type="button"
+              data-testid={`smart-reminder-exec-${index}-${targetId}`}
+              disabled={busyTarget === targetId}
+              onClick={() => void handleTrigger(targetId)}
+              className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#181613] transition hover:border-[#0A66FF]/50 hover:text-[#0A66FF] disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:text-sky-300"
+            >
+              {t(key)}
+            </button>
+          ))}
+        </div>
+        {receipt && (
+          <p
+            data-testid={`smart-reminder-receipt-${index}`}
+            className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-200"
+          >
+            {receipt.summary}
+          </p>
+        )}
+      </div>
+    </article>
+  );
+}
+
 export function SmartActionCards({
   meetingId,
   emailDrafts,
   calendarEvents,
+  messageDrafts = [],
+  proposalDrafts = [],
+  reminderTasks = [],
   hasSmtpConnector = false,
   onSearchContacts,
   onSaveContact,
   onSyncMacOsContacts,
   onExecuteEmailAction,
   onExecuteCalendarAction,
+  onExecuteActionCard,
+  onExecuteReminderAction,
 }: SmartActionCardsProps) {
   const { t } = useI18n();
-
-  if (emailDrafts.length === 0 && calendarEvents.length === 0) {
-    return null;
-  }
 
   return (
     <section
@@ -960,6 +1317,31 @@ export function SmartActionCards({
             </p>
           </div>
         </div>
+      </div>
+
+      <div
+        data-testid="smart-actions-capabilities"
+        className="mt-3 flex flex-wrap items-center gap-1.5 text-[10px] text-[#6f6c66] dark:text-zinc-400"
+      >
+        <span className="font-semibold text-[#57544f] dark:text-zinc-300">
+          {t("smartActions.capabilitiesHint")}
+        </span>
+        {(
+          [
+            "smartActions.capEmail",
+            "smartActions.capCalendar",
+            "smartActions.capMessages",
+            "smartActions.capProposals",
+            "smartActions.capReminders",
+          ] as const
+        ).map((capKey) => (
+          <span
+            key={capKey}
+            className="rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-2 py-0.5 font-medium dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-300"
+          >
+            {t(capKey)}
+          </span>
+        ))}
       </div>
 
       {emailDrafts.length > 0 && (
@@ -999,6 +1381,57 @@ export function SmartActionCards({
                 event={event}
                 onSearchContacts={onSearchContacts}
                 onExecuteCalendarAction={onExecuteCalendarAction}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {proposalDrafts.length > 0 && (
+        <div className="mt-5 space-y-3">
+          <h4 className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
+            {t("smartActions.proposalSectionTitle")}
+          </h4>
+          <div className="grid gap-4 lg:grid-cols-2">
+            {proposalDrafts.map((prop, idx) => (
+              <SmartProposalCard key={`proposal-${meetingId}-${idx}`} index={idx} draft={prop} />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {messageDrafts.length > 0 && (
+        <div className="mt-5 space-y-3">
+          <h4 className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
+            {t("smartActions.messageSectionTitle")}
+          </h4>
+          <div className="grid gap-4 lg:grid-cols-2">
+            {messageDrafts.map((msg, idx) => (
+              <SmartMessageCard
+                key={`msg-${meetingId}-${idx}`}
+                index={idx}
+                meetingId={meetingId}
+                draft={msg}
+                onExecuteActionCard={onExecuteActionCard}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {reminderTasks.length > 0 && (
+        <div className="mt-5 space-y-3">
+          <h4 className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
+            {t("smartActions.reminderSectionTitle")}
+          </h4>
+          <div className="grid gap-4 lg:grid-cols-2">
+            {reminderTasks.map((rem, idx) => (
+              <SmartReminderCard
+                key={`rem-${meetingId}-${idx}`}
+                index={idx}
+                meetingId={meetingId}
+                task={rem}
+                onExecuteReminderAction={onExecuteReminderAction}
               />
             ))}
           </div>

@@ -33,6 +33,7 @@ import type {
   ModelPreset,
   PreMeetingBrief,
   ProjectTelemetryRollup,
+  ReminderActionRequest,
   ResolvedContact,
   RuntimeProgressEvent,
   ShareLinkReceipt,
@@ -45,6 +46,7 @@ import type {
   TrackerHit,
   TrackerKeywordCount,
   TranscriptSegment,
+  UninstallRuntimeReceipt,
   WorkspaceAnalytics,
 } from "./types";
 
@@ -105,6 +107,7 @@ export interface HelpyClient {
   exportTelemetrySummary(trackerKeywords?: string[]): Promise<string>;
   getLocalRuntimeStatus(): Promise<LocalRuntimeStatus>;
   provisionLocalRuntime(packId?: string | null): Promise<LocalRuntimeStatus>;
+  uninstallLocalAiRuntime(): Promise<UninstallRuntimeReceipt>;
   syncTelemetryToWebapp(trackerKeywords?: string[]): Promise<SyncReceipt>;
   publishShareableSummary(meetingId: string): Promise<ShareLinkReceipt>;
   askHelpyCompanion(question: string, meetingId?: string | null): Promise<CompanionReply>;
@@ -135,6 +138,9 @@ export interface HelpyClient {
   executeEmailAction(request: EmailActionRequest): Promise<ActionCardExecutionReceipt>;
   executeCalendarAction(
     request: CalendarActionRequest
+  ): Promise<ActionCardExecutionReceipt>;
+  executeReminderAction(
+    request: ReminderActionRequest
   ): Promise<ActionCardExecutionReceipt>;
   setMeetingProject(meetingId: string, projectName: string): Promise<string>;
   onMeetingStateChanged(cb: (meeting: Meeting) => void): Promise<() => void>;
@@ -360,6 +366,10 @@ class TauriHelpyClient implements HelpyClient {
     });
   }
 
+  uninstallLocalAiRuntime(): Promise<UninstallRuntimeReceipt> {
+    return invoke<UninstallRuntimeReceipt>("uninstall_local_ai_runtime");
+  }
+
   syncTelemetryToWebapp(trackerKeywords?: string[]): Promise<SyncReceipt> {
     return invoke<SyncReceipt>("sync_telemetry_to_webapp", {
       trackerKeywords: trackerKeywords ?? null,
@@ -460,6 +470,12 @@ class TauriHelpyClient implements HelpyClient {
     request: CalendarActionRequest
   ): Promise<ActionCardExecutionReceipt> {
     return invoke<ActionCardExecutionReceipt>("execute_calendar_action", { request });
+  }
+
+  executeReminderAction(
+    request: ReminderActionRequest
+  ): Promise<ActionCardExecutionReceipt> {
+    return invoke<ActionCardExecutionReceipt>("execute_reminder_action", { request });
   }
 
   setMeetingProject(meetingId: string, projectName: string): Promise<string> {
@@ -1500,40 +1516,6 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
     return deriveOrgFromDomain(domain);
   };
 
-  const buildPeerBenchmark = (
-    seatId: string,
-    roleLabel: string,
-    totalMeetings: number,
-    totalCallMinutes: number,
-    avgTalkRatio: number,
-    actionCompletionRate: number,
-    avgSpeedSec: number | null,
-    totalDispatches: number,
-    keywords: string[],
-    baseWeight: number
-  ): TeamMemberTelemetry => ({
-    seat_id: seatId,
-    role_label: roleLabel,
-    is_current_user: false,
-    total_meetings: totalMeetings,
-    total_call_minutes: totalCallMinutes,
-    avg_talk_to_listen_ratio: avgTalkRatio,
-    action_completion_rate: actionCompletionRate,
-    avg_speed_to_follow_up_seconds: avgSpeedSec,
-    total_dispatches_sent: totalDispatches,
-    tracker_keyword_counts: keywords
-      .map((kw) => kw.trim())
-      .filter(Boolean)
-      .map((kw, idx) => {
-        const lower = kw.toLowerCase();
-        const mult = lower === "pricing" || lower === "security" ? 2 : 1;
-        return {
-          keyword: kw,
-          match_count: (baseWeight + (idx % 3)) * mult,
-        };
-      }),
-  });
-
   return {
     async getAppSnapshot(): Promise<AppSnapshot> {
       const targetId = activeRecordingId ?? meetings[0]?.id ?? null;
@@ -1870,46 +1852,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         tracker_keyword_counts: userTrackers,
       };
 
-      const peers: TeamMemberTelemetry[] = [
-        buildPeerBenchmark(
-          "seat-2",
-          "Enterprise Account Exec",
-          14,
-          342.5,
-          0.46,
-          0.89,
-          95,
-          12,
-          keywords,
-          4
-        ),
-        buildPeerBenchmark(
-          "seat-3",
-          "Solutions Architect",
-          11,
-          278.0,
-          0.52,
-          0.93,
-          140,
-          10,
-          keywords,
-          3
-        ),
-        buildPeerBenchmark(
-          "seat-4",
-          "Customer Success Lead",
-          18,
-          415.0,
-          0.39,
-          0.95,
-          72,
-          16,
-          keywords,
-          5
-        ),
-      ];
-
-      const members = [seat1, ...peers];
+      const members = [seat1];
       const activeMembers = members.filter((m) => m.total_meetings > 0);
       const followUps = members
         .map((m) => m.avg_speed_to_follow_up_seconds)
@@ -2447,6 +2390,18 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         detail: "Local LLM ready & verified on Apple Metal.",
       });
       return buildLocalRuntimeStatus(normalizedPack);
+    },
+
+    async uninstallLocalAiRuntime(): Promise<UninstallRuntimeReceipt> {
+      const current = buildLocalRuntimeStatus();
+      const freedMb = bundleReady ? current.llm_model_size_mb ?? 1930 : 0;
+      const removedFiles = bundleReady ? 3 : 0;
+      bundleReady = false;
+      return {
+        freed_mb: freedMb,
+        removed_files: removedFiles,
+        runtime_status: buildLocalRuntimeStatus(),
+      };
     },
 
     async syncTelemetryToWebapp(trackerKeywords?: string[]): Promise<SyncReceipt> {
@@ -3136,6 +3091,51 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         summary: `Added '${request.title}' to Apple Calendar.`,
         launch_url: null,
         external_id: `evt-${Date.now()}`,
+        clipboard_text: null,
+      };
+    },
+
+    async executeReminderAction(
+      request: ReminderActionRequest
+    ): Promise<ActionCardExecutionReceipt> {
+      const titleEnc = encodeURIComponent(request.title.trim());
+      const notesEnc = encodeURIComponent((request.notes ?? "").trim());
+      if (request.target === "linear") {
+        return {
+          target: "linear",
+          mode: "deeplink",
+          summary: `Prepared Linear issue '${request.title}'.`,
+          launch_url: `https://linear.app/new?title=${titleEnc}&description=${notesEnc}`,
+          external_id: null,
+          clipboard_text: `${request.title}\n${request.notes ?? ""}`.trim(),
+        };
+      }
+      if (request.target === "jira") {
+        return {
+          target: "jira",
+          mode: "deeplink",
+          summary: `Prepared Jira task '${request.title}'.`,
+          launch_url: `https://jira.atlassian.com/secure/CreateIssue!default.jspa?summary=${titleEnc}`,
+          external_id: null,
+          clipboard_text: `${request.title}\n${request.notes ?? ""}`.trim(),
+        };
+      }
+      if (request.target === "notion") {
+        return {
+          target: "notion",
+          mode: "clipboard",
+          summary: `Copied Notion task '${request.title}' to clipboard.`,
+          launch_url: "https://www.notion.so/",
+          external_id: null,
+          clipboard_text: `- [ ] ${request.title}\n${request.notes ?? ""}`.trim(),
+        };
+      }
+      return {
+        target: "apple_reminders",
+        mode: "applescript",
+        summary: `Added '${request.title}' to Apple Reminders.`,
+        launch_url: null,
+        external_id: `rem-${Date.now()}`,
         clipboard_text: null,
       };
     },

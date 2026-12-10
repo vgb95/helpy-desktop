@@ -81,18 +81,36 @@ impl ProcessProbe for MockProcessProbe {
     }
 }
 
-const CALL_SIGNATURES: &[(&str, &str)] = &[
+const IGNORED_SYSTEM_PATH_MARKERS: &[&str] = &[
+    "/privateframeworks/",
+    "/usr/libexec/",
+    "/system/library/frameworks/",
+    "messagestored",
+    "notificationcenter",
+    "callservicesd",
+    "avconferenced",
+    "helper",
+    "agent",
+    "daemon",
+    "updater",
+    "crashpad",
+    "renderer",
+    "gpu",
+];
+
+const CALL_EXECUTABLES: &[(&str, &str)] = &[
     ("zoom.us", "Zoom"),
     ("cpthost", "Zoom"),
-    ("microsoft teams", "Microsoft Teams"),
     ("msteams", "Microsoft Teams"),
-    ("cisco webex", "Cisco Webex"),
+    ("microsoft teams", "Microsoft Teams"),
+    ("teams", "Microsoft Teams"),
     ("webex", "Cisco Webex"),
+    ("cisco webex", "Cisco Webex"),
+    ("cisco webex meetings", "Cisco Webex"),
+    ("atmgr", "Cisco Webex"),
     ("facetime", "FaceTime"),
     ("around", "Around"),
     ("tuple", "Tuple"),
-    ("discord", "Discord"),
-    ("slack", "Slack"),
 ];
 
 /// Stateful detector that inspects running processes and applies per-app cooldown deduplication.
@@ -184,15 +202,33 @@ impl CallDetector {
     }
 }
 
-/// Maps a process name or executable path to a canonical call application display name.
+/// Maps a process path or executable name to a canonical active-call application name.
+///
+/// Filters out macOS background frameworks/daemons (e.g. `facetimemessagestored`, `avconferenced`,
+/// `callservicesd`) and passive chat apps (`slack`, `discord`) to eliminate false call alerts.
 pub fn match_call_app(process_name: &str) -> Option<&'static str> {
     let trimmed = process_name.trim();
     if trimmed.is_empty() {
         return None;
     }
     let normalized = trimmed.to_ascii_lowercase();
-    for &(signature, canonical_name) in CALL_SIGNATURES {
-        if normalized.contains(signature) {
+    if IGNORED_SYSTEM_PATH_MARKERS
+        .iter()
+        .any(|marker| normalized.contains(marker))
+    {
+        return None;
+    }
+    let basename = normalized
+        .rsplit(['/', '\\'])
+        .next()
+        .map(str::trim)
+        .unwrap_or("");
+    if basename.is_empty() {
+        return None;
+    }
+    let stem = basename.strip_suffix(".exe").unwrap_or(basename);
+    for &(exe_name, canonical_name) in CALL_EXECUTABLES {
+        if stem == exe_name {
             return Some(canonical_name);
         }
     }
@@ -252,5 +288,37 @@ mod tests {
         let after_dismiss = detector.poll_at(&zoom_probe, 1_610).unwrap().unwrap();
         assert_eq!(after_dismiss.app_name, "Zoom");
         assert_eq!(after_dismiss.detected_at, 1_610);
+    }
+
+    #[test]
+    fn v15_call_detector_ignores_macos_facetime_daemons_and_idle_chat_apps() {
+        assert_eq!(
+            match_call_app("/System/Library/PrivateFrameworks/FaceTimeMessageStore.framework/facetimemessagestored"),
+            None
+        );
+        assert_eq!(match_call_app("/usr/libexec/avconferenced"), None);
+        assert_eq!(
+            match_call_app("/System/Library/PrivateFrameworks/TelephonyUtilities.framework/callservicesd"),
+            None
+        );
+        assert_eq!(
+            match_call_app("/Applications/Slack.app/Contents/MacOS/Slack"),
+            None
+        );
+        assert_eq!(match_call_app("Discord"), None);
+
+        assert_eq!(
+            match_call_app("/System/Applications/FaceTime.app/Contents/MacOS/FaceTime"),
+            Some("FaceTime")
+        );
+        assert_eq!(
+            match_call_app("/Applications/zoom.us.app/Contents/MacOS/zoom.us"),
+            Some("Zoom")
+        );
+        assert_eq!(match_call_app("CptHost"), Some("Zoom"));
+        assert_eq!(
+            match_call_app("/Applications/Microsoft Teams.app/Contents/MacOS/MSTeams"),
+            Some("Microsoft Teams")
+        );
     }
 }

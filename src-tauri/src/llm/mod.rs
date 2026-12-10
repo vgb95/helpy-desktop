@@ -18,7 +18,8 @@ pub use prompt::{build_insights_messages, build_insights_messages_with_context, 
 pub use schema::{
     extract_json_payload, insights_json_schema, parse_and_validate_insights, validate_insights,
     ActionItem, ActionOwner, ActionPriority, CalendarEventAction, EmailDraftAction,
-    FollowUpSuggestion, MeetingInsights, MeetingLanguage, SuggestionType,
+    FollowUpSuggestion, MeetingInsights, MeetingLanguage, MessageDraftAction, ProposalDraftAction,
+    ReminderTaskAction, SuggestionType,
 };
 
 /// Lazy LLM orchestrator that holds only configuration until post-Stop insight generation.
