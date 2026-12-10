@@ -58,7 +58,7 @@ pub fn run() {
             std::thread::Builder::new()
                 .name("helpy-call-detector".to_string())
                 .spawn(move || loop {
-                    std::thread::sleep(Duration::from_secs(10));
+                    std::thread::sleep(Duration::from_secs(15));
                     let app_state = detector_handle.state::<AppState>();
                     if let Ok(Some(evt)) = commands::poll_call_detector_tick(&app_state) {
                         let _ = detector_handle.emit(commands::EVENT_CALL_DETECTED, &evt);
@@ -108,6 +108,7 @@ pub fn run() {
             commands::get_team_admin_overview,
             commands::get_local_runtime_status,
             commands::provision_local_runtime,
+            commands::uninstall_local_ai_runtime,
             commands::sync_telemetry_to_webapp,
             commands::publish_shareable_summary,
             commands::ask_helpy_companion,
@@ -126,6 +127,7 @@ pub fn run() {
             commands::request_macos_permission,
             commands::execute_email_action,
             commands::execute_calendar_action,
+            commands::execute_reminder_action,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Helpy");

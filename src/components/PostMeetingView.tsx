@@ -29,6 +29,7 @@ import type {
   Meeting,
   MeetingInsights,
   MemoryRecallResponse,
+  ReminderActionRequest,
   ResolvedContact,
   ShareLinkReceipt,
   SuggestionType,
@@ -87,6 +88,9 @@ interface PostMeetingViewProps {
   onExecuteCalendarAction?: (
     request: CalendarActionRequest
   ) => Promise<ActionCardExecutionReceipt>;
+  onExecuteReminderAction?: (
+    request: ReminderActionRequest
+  ) => Promise<ActionCardExecutionReceipt>;
   onSyncMacOsContacts?: () => Promise<ResolvedContact[]>;
   onOpenOnboarding?: () => void;
   onSetMeetingProject?: (meetingId: string, projectName: string) => Promise<string>;
@@ -143,6 +147,7 @@ export function PostMeetingView({
   onSyncMacOsContacts,
   onExecuteEmailAction,
   onExecuteCalendarAction,
+  onExecuteReminderAction,
   onOpenOnboarding,
   onSetMeetingProject,
   onBackToNotes,
@@ -430,6 +435,15 @@ export function PostMeetingView({
   const actionItemsList = insightsDraft?.action_items ?? [];
   const emailDraftsList = insightsDraft?.email_drafts ?? [];
   const calendarEventsList = insightsDraft?.calendar_events ?? [];
+  const messageDraftsList = insightsDraft?.message_drafts ?? [];
+  const proposalDraftsList = insightsDraft?.proposal_drafts ?? [];
+  const reminderTasksList = insightsDraft?.reminder_tasks ?? [];
+  const hasAnySmartAction =
+    emailDraftsList.length > 0 ||
+    calendarEventsList.length > 0 ||
+    messageDraftsList.length > 0 ||
+    proposalDraftsList.length > 0 ||
+    reminderTasksList.length > 0;
   const generationSource = insightsDraft?.generation_source ?? null;
   const isLocalLlmSource = Boolean(generationSource?.startsWith("local_llm:"));
   const isCloudLlmSource = Boolean(generationSource?.startsWith("cloud_llm:"));
@@ -689,6 +703,30 @@ export function PostMeetingView({
                 )}
               </div>
             </div>
+
+            {!isLocalLlmSource && !isCloudLlmSource && (
+              <div
+                data-testid="offline-ai-upgrade-banner"
+                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200"
+              >
+                <div>
+                  <p className="font-semibold">{t("insights.offlineFallbackBannerTitle")}</p>
+                  <p className="text-[11px] opacity-90">
+                    {t("insights.offlineFallbackBannerBody")}
+                  </p>
+                </div>
+                {onOpenOnboarding && (
+                  <button
+                    type="button"
+                    onClick={onOpenOnboarding}
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-500"
+                  >
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    {t("insights.activateLocalAiNow")}
+                  </button>
+                )}
+              </div>
+            )}
 
             {projectStatus && (
               <p className="mt-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
@@ -985,8 +1023,7 @@ export function PostMeetingView({
             )}
           </section>
 
-          {(emailDraftsList.length > 0 || calendarEventsList.length > 0) &&
-            onSearchContacts &&
+          {onSearchContacts &&
             onSaveContact &&
             onExecuteEmailAction &&
             onExecuteCalendarAction && (
@@ -994,12 +1031,17 @@ export function PostMeetingView({
                 meetingId={meeting.id}
                 emailDrafts={emailDraftsList}
                 calendarEvents={calendarEventsList}
+                messageDrafts={messageDraftsList}
+                proposalDrafts={proposalDraftsList}
+                reminderTasks={reminderTasksList}
                 hasSmtpConnector={hasSmtpConnector}
                 onSearchContacts={onSearchContacts}
                 onSaveContact={onSaveContact}
                 onSyncMacOsContacts={onSyncMacOsContacts}
                 onExecuteEmailAction={onExecuteEmailAction}
                 onExecuteCalendarAction={onExecuteCalendarAction}
+                onExecuteActionCard={onExecuteActionCard}
+                onExecuteReminderAction={onExecuteReminderAction}
               />
             )}
 
@@ -1007,7 +1049,7 @@ export function PostMeetingView({
             openQuestionsList.length > 0 ||
             Boolean(actionReceipt) ||
             Boolean(actionError) ||
-            (emailDraftsList.length === 0 && calendarEventsList.length === 0)) && (
+            !hasAnySmartAction) && (
           <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
             <h3 className="text-sm font-semibold text-[#181613] dark:text-zinc-100">
               {t("insights.actionInbox")}

@@ -31,6 +31,7 @@ import type {
   SttModelOption,
   ThemeOption,
   UiLanguage,
+  UninstallRuntimeReceipt,
   WorkspaceAnalytics,
 } from "../types";
 
@@ -60,6 +61,7 @@ interface HistorySettingsViewProps {
   onTestAudio: () => Promise<AudioDiagnosticReport>;
   onTestLlm: () => Promise<string>;
   onProvisionLocalRuntime?: (packId?: string | null) => Promise<LocalRuntimeStatus>;
+  onUninstallLocalRuntime?: () => Promise<UninstallRuntimeReceipt>;
   onFactoryReset?: () => Promise<void>;
   onDeleteMeeting?: (meetingId: string) => void | Promise<void>;
   permissionsStatus?: MacOsPermissionsStatus | null;
@@ -208,6 +210,7 @@ export function HistorySettingsView({
   onTestAudio,
   onTestLlm,
   onProvisionLocalRuntime,
+  onUninstallLocalRuntime,
   onFactoryReset,
   onDeleteMeeting,
   permissionsStatus = null,
@@ -230,6 +233,9 @@ export function HistorySettingsView({
   const [settingsFeedback, setSettingsFeedback] = useState<string | null>(null);
 
   const [bundleBusy, setBundleBusy] = useState(false);
+  const [uninstallBusy, setUninstallBusy] = useState(false);
+  const [confirmUninstallAi, setConfirmUninstallAi] = useState(false);
+  const [uninstallFeedback, setUninstallFeedback] = useState<string | null>(null);
   const [localRuntime, setLocalRuntime] = useState<LocalRuntimeStatus | null>(
     runtimeStatus
   );
@@ -304,6 +310,7 @@ export function HistorySettingsView({
     }
     setBundleBusy(true);
     setSettingsFeedback(null);
+    setUninstallFeedback(null);
     try {
       const updated = await onProvisionLocalRuntime(
         settingsDraft.local_runtime_pack || "auto"
@@ -314,6 +321,29 @@ export function HistorySettingsView({
       setSettingsFeedback(err instanceof Error ? err.message : String(err));
     } finally {
       setBundleBusy(false);
+    }
+  };
+
+  const handleUninstallLocalAi = async () => {
+    if (!onUninstallLocalRuntime) {
+      return;
+    }
+    setUninstallBusy(true);
+    setSettingsFeedback(null);
+    try {
+      const receipt = await onUninstallLocalRuntime();
+      setLocalRuntime(receipt.runtime_status);
+      setConfirmUninstallAi(false);
+      setUninstallFeedback(
+        t("history.uninstallLocalAiDone", {
+          files: receipt.removed_files,
+          mb: receipt.freed_mb,
+        })
+      );
+    } catch (err) {
+      setSettingsFeedback(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUninstallBusy(false);
     }
   };
 
@@ -725,22 +755,57 @@ export function HistorySettingsView({
                   </span>
                 </div>
               </div>
-              {onProvisionLocalRuntime && (
-                <button
-                  type="button"
-                  disabled={bundleBusy}
-                  onClick={() => void handlePrepareBundle()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-500 disabled:opacity-50"
-                >
-                  <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-                  {bundleBusy
-                    ? t("history.preparingBundle")
-                    : activeRuntime?.bundle_ready
-                      ? t("onboarding.upgradeLocalBundle")
-                      : t("history.prepareLocalBundle")}
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {onProvisionLocalRuntime && (
+                  <button
+                    type="button"
+                    disabled={bundleBusy || uninstallBusy}
+                    onClick={() => void handlePrepareBundle()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-500 disabled:opacity-50"
+                  >
+                    <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+                    {bundleBusy
+                      ? t("history.preparingBundle")
+                      : activeRuntime?.bundle_ready
+                        ? t("onboarding.upgradeLocalBundle")
+                        : t("history.prepareLocalBundle")}
+                  </button>
+                )}
+                {onUninstallLocalRuntime && (
+                  confirmUninstallAi ? (
+                    <button
+                      type="button"
+                      data-testid="confirm-uninstall-local-ai-button"
+                      disabled={uninstallBusy}
+                      onClick={() => void handleUninstallLocalAi()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      {t("history.confirmUninstallLocalAi")}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="uninstall-local-ai-button"
+                      disabled={bundleBusy || uninstallBusy}
+                      onClick={() => setConfirmUninstallAi(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-45 dark:border-rose-500/40 dark:bg-zinc-900 dark:text-rose-300 dark:hover:bg-rose-500/15"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      {t("history.uninstallLocalAiButton")}
+                    </button>
+                  )
+                )}
+              </div>
             </div>
+            {uninstallFeedback && (
+              <p
+                data-testid="uninstall-local-ai-feedback"
+                className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-200"
+              >
+                {uninstallFeedback}
+              </p>
+            )}
             {bundleBusy && runtimeProgress && (
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-[11px] text-stone-600 dark:text-zinc-300">

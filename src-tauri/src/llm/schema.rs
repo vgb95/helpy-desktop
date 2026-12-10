@@ -109,6 +109,55 @@ impl Default for CalendarEventAction {
     }
 }
 
+/// Quick chat message draft extracted for WhatsApp, Slack, or Microsoft Teams.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct MessageDraftAction {
+    pub channel: String,
+    pub recipient: String,
+    pub message: String,
+    #[serde(default)]
+    pub context_reason: Option<String>,
+}
+
+/// Structured commercial proposal or budget brief extracted from sales/client discussions.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ProposalDraftAction {
+    pub client_name: String,
+    pub title: String,
+    pub scope_summary: String,
+    #[serde(default)]
+    pub deliverables: Vec<String>,
+    #[serde(default)]
+    pub pricing_notes: Option<String>,
+    #[serde(default)]
+    pub next_step: Option<String>,
+    pub markdown_body: String,
+}
+
+/// Follow-up reminder or tracker task extracted for Apple Reminders, Linear, Jira, or Notion.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReminderTaskAction {
+    pub title: String,
+    #[serde(default)]
+    pub due_iso: Option<String>,
+    pub priority: ActionPriority,
+    pub target: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+impl Default for ReminderTaskAction {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            due_iso: None,
+            priority: ActionPriority::Medium,
+            target: "apple_reminders".to_string(),
+            notes: None,
+        }
+    }
+}
+
 /// Section 4 structured meeting insights returned by the LLM engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct MeetingInsights {
@@ -123,6 +172,12 @@ pub struct MeetingInsights {
     pub email_drafts: Vec<EmailDraftAction>,
     #[serde(default)]
     pub calendar_events: Vec<CalendarEventAction>,
+    #[serde(default)]
+    pub message_drafts: Vec<MessageDraftAction>,
+    #[serde(default)]
+    pub proposal_drafts: Vec<ProposalDraftAction>,
+    #[serde(default)]
+    pub reminder_tasks: Vec<ReminderTaskAction>,
     #[serde(default)]
     pub generation_source: Option<String>,
 }
@@ -221,6 +276,33 @@ pub fn validate_insights(insights: &MeetingInsights) -> HelpyResult<()> {
         }
     }
 
+    for (idx, msg) in insights.message_drafts.iter().enumerate() {
+        if msg.recipient.trim().is_empty() || msg.message.trim().is_empty() {
+            return Err(HelpyError::Validation(format!(
+                "message_drafts[{idx}] must include non-empty recipient and message"
+            )));
+        }
+    }
+
+    for (idx, prop) in insights.proposal_drafts.iter().enumerate() {
+        if prop.client_name.trim().is_empty()
+            || prop.title.trim().is_empty()
+            || prop.markdown_body.trim().is_empty()
+        {
+            return Err(HelpyError::Validation(format!(
+                "proposal_drafts[{idx}] must include client_name, title, and markdown_body"
+            )));
+        }
+    }
+
+    for (idx, rem) in insights.reminder_tasks.iter().enumerate() {
+        if rem.title.trim().is_empty() || rem.target.trim().is_empty() {
+            return Err(HelpyError::Validation(format!(
+                "reminder_tasks[{idx}] must include title and target"
+            )));
+        }
+    }
+
     Ok(())
 }
 
@@ -238,7 +320,10 @@ pub fn insights_json_schema() -> Value {
             "follow_up_suggestions",
             "open_questions",
             "email_drafts",
-            "calendar_events"
+            "calendar_events",
+            "message_drafts",
+            "proposal_drafts",
+            "reminder_tasks"
         ],
         "properties": {
             "title": {
@@ -397,6 +482,103 @@ pub fn insights_json_schema() -> Value {
                         },
                         "location": {
                             "type": ["string", "null"]
+                        },
+                        "notes": {
+                            "type": ["string", "null"]
+                        }
+                    }
+                }
+            },
+            "message_drafts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["channel", "recipient", "message", "context_reason"],
+                    "properties": {
+                        "channel": {
+                            "type": "string",
+                            "enum": ["whatsapp", "slack", "teams"]
+                        },
+                        "recipient": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "message": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "context_reason": {
+                            "type": ["string", "null"]
+                        }
+                    }
+                }
+            },
+            "proposal_drafts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                        "client_name",
+                        "title",
+                        "scope_summary",
+                        "deliverables",
+                        "pricing_notes",
+                        "next_step",
+                        "markdown_body"
+                    ],
+                    "properties": {
+                        "client_name": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "title": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "scope_summary": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "deliverables": {
+                            "type": "array",
+                            "items": { "type": "string" }
+                        },
+                        "pricing_notes": {
+                            "type": ["string", "null"]
+                        },
+                        "next_step": {
+                            "type": ["string", "null"]
+                        },
+                        "markdown_body": {
+                            "type": "string",
+                            "minLength": 1
+                        }
+                    }
+                }
+            },
+            "reminder_tasks": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["title", "due_iso", "priority", "target", "notes"],
+                    "properties": {
+                        "title": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "due_iso": {
+                            "type": ["string", "null"]
+                        },
+                        "priority": {
+                            "type": "string",
+                            "enum": ["high", "medium", "low"]
+                        },
+                        "target": {
+                            "type": "string",
+                            "enum": ["apple_reminders", "linear", "jira", "notion"]
                         },
                         "notes": {
                             "type": ["string", "null"]
