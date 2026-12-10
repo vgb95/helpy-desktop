@@ -1,16 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::DateTime;
+use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::db::repository::MeetingRepository;
-use crate::domain::{DispatchStatus, Speaker};
+use crate::domain::{DispatchLog, DispatchStatus, Speaker, TranscriptSegment};
 use crate::error::{HelpyError, HelpyResult};
 use crate::llm::schema::{MeetingInsights, SuggestionType};
 
 const ACTION_CHECKS_KEY_PREFIX: &str = "meeting_action_checks:";
 pub const MEETING_PROJECT_KEY_PREFIX: &str = "meeting_project:";
+pub const MEETING_FOLLOWUP_AT_KEY_PREFIX: &str = "meeting_followup_at:";
 const TELEMETRY_SCHEMA_VERSION: &str = "helpy.edge_telemetry.v1";
 const MONOLOGUE_MERGE_GAP_MS: i64 = 3_000;
 
@@ -108,6 +108,48 @@ pub fn compute_workspace_analytics(
     tracker_keywords: &[String],
 ) -> HelpyResult<WorkspaceAnalytics> {
     let meetings = repo.list_meetings()?;
+    let all_segments = repo.list_all_transcript_segments()?;
+    let all_dispatch_logs = repo.list_all_dispatch_logs()?;
+    let meeting_settings = repo.list_settings_with_prefix("meeting_")?;
+
+    let mut segments_by_meeting: HashMap<String, Vec<TranscriptSegment>> = HashMap::new();
+    for seg in all_segments {
+        segments_by_meeting
+            .entry(seg.meeting_id.clone())
+            .or_default()
+            .push(seg);
+    }
+
+    let mut dispatches_by_meeting: HashMap<String, Vec<DispatchLog>> = HashMap::new();
+    for log in all_dispatch_logs {
+        dispatches_by_meeting
+            .entry(log.meeting_id.clone())
+            .or_default()
+            .push(log);
+    }
+
+    let mut checks_by_meeting: HashMap<String, Vec<bool>> = HashMap::new();
+    let mut project_by_meeting: HashMap<String, String> = HashMap::new();
+    let mut followup_by_meeting: HashMap<String, i64> = HashMap::new();
+
+    for (key, raw_json) in meeting_settings {
+        if let Some(meeting_id) = key.strip_prefix(ACTION_CHECKS_KEY_PREFIX) {
+            if let Ok(parsed) = serde_json::from_str::<Vec<bool>>(&raw_json) {
+                checks_by_meeting.insert(meeting_id.to_string(), parsed);
+            }
+        } else if let Some(meeting_id) = key.strip_prefix(MEETING_PROJECT_KEY_PREFIX) {
+            if let Ok(parsed) = serde_json::from_str::<String>(&raw_json) {
+                let clean: String = parsed.trim().chars().take(48).collect();
+                if !clean.is_empty() {
+                    project_by_meeting.insert(meeting_id.to_string(), clean);
+                }
+            }
+        } else if let Some(meeting_id) = key.strip_prefix(MEETING_FOLLOWUP_AT_KEY_PREFIX) {
+            if let Ok(ts) = serde_json::from_str::<i64>(&raw_json) {
+                followup_by_meeting.insert(meeting_id.to_string(), ts);
+            }
+        }
+    }
 
     let mut per_meeting = Vec::with_capacity(meetings.len());
     let mut daily_map: BTreeMap<String, (usize, f64)> = BTreeMap::new();
@@ -115,8 +157,9 @@ pub fn compute_workspace_analytics(
     let mut meeting_searchable_texts: Vec<(String, String)> = Vec::with_capacity(meetings.len());
 
     let mut total_duration_seconds: i64 = 0;
-    let mut ratio_sum: f64 = 0.0;
-    let mut ratio_count: usize = 0;
+    let mut timed_call_count: usize = 0;
+    let mut weighted_me_talk_ms: i64 = 0;
+    let mut weighted_total_talk_ms: i64 = 0;
     let mut total_actions: usize = 0;
     let mut total_actions_completed: usize = 0;
     let mut follow_up_sum: i64 = 0;
@@ -124,8 +167,13 @@ pub fn compute_workspace_analytics(
     let mut total_dispatches_sent: usize = 0;
 
     for meeting in &meetings {
-        let segments = repo.list_transcript_segments(&meeting.id)?;
-        let dispatch_logs = repo.list_dispatch_logs(&meeting.id)?;
+        let segments = segments_by_meeting
+            .remove(&meeting.id)
+            .unwrap_or_default();
+        let dispatch_logs = dispatches_by_meeting
+            .remove(&meeting.id)
+            .unwrap_or_default();
+        let is_solo_note = meeting.id.starts_with("note-");
 
         let parsed_insights = meeting
             .insights_json
@@ -146,11 +194,20 @@ pub fn compute_workspace_analytics(
             })
             .unwrap_or_else(|| "Untitled Meeting".to_string());
 
-        let duration_seconds = match meeting.ended_at {
-            Some(ended_at) => (ended_at - meeting.started_at).max(0),
-            None => segments.iter().map(|s| s.end_ms.max(0)).max().unwrap_or(0) / 1000,
+        // Never use wall-clock (ended_at - started_at) on text-only solo notes edited hours later.
+        let segment_span_seconds = segments.iter().map(|s| s.end_ms.max(0)).max().unwrap_or(0) / 1000;
+        let duration_seconds = if is_solo_note {
+            segment_span_seconds
+        } else {
+            match meeting.ended_at {
+                Some(ended_at) => (ended_at - meeting.started_at).max(0),
+                None => segment_span_seconds,
+            }
         };
         total_duration_seconds += duration_seconds;
+        if !is_solo_note || duration_seconds > 0 {
+            timed_call_count += 1;
+        }
 
         let mut me_talk_ms: i64 = 0;
         let mut others_talk_ms: i64 = 0;
@@ -197,9 +254,9 @@ pub fn compute_workspace_analytics(
         } else {
             0.0
         };
-        if total_talk_ms > 0 {
-            ratio_sum += talk_to_listen_ratio;
-            ratio_count += 1;
+        if total_talk_ms > 0 && (!is_solo_note || others_talk_ms > 0) {
+            weighted_me_talk_ms += me_talk_ms;
+            weighted_total_talk_ms += total_talk_ms;
         }
 
         let (action_items_total, risk_alert_count) = match &parsed_insights {
@@ -214,11 +271,7 @@ pub fn compute_workspace_analytics(
             None => (0, 0),
         };
 
-        let checks_key = format!("{ACTION_CHECKS_KEY_PREFIX}{}", meeting.id);
-        let checks: Vec<bool> = match repo.get_setting(&checks_key)? {
-            Some(raw) => serde_json::from_str::<Vec<bool>>(&raw).unwrap_or_default(),
-            None => Vec::new(),
-        };
+        let checks = checks_by_meeting.remove(&meeting.id).unwrap_or_default();
         let action_items_completed = checks
             .into_iter()
             .take(action_items_total)
@@ -228,7 +281,7 @@ pub fn compute_workspace_analytics(
         total_actions += action_items_total;
         total_actions_completed += action_items_completed;
 
-        let mut first_sent_at: Option<i64> = None;
+        let mut first_sent_at: Option<i64> = followup_by_meeting.remove(&meeting.id);
         for log in &dispatch_logs {
             if log.status == DispatchStatus::Sent {
                 total_dispatches_sent += 1;
@@ -252,7 +305,7 @@ pub fn compute_workspace_analytics(
         };
 
         let date_str = DateTime::from_timestamp(meeting.started_at, 0)
-            .map(|dt| dt.format("%Y-%m-%d").to_string())
+            .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d").to_string())
             .unwrap_or_else(|| "1970-01-01".to_string());
         let minutes = duration_seconds as f64 / 60.0;
         daily_map
@@ -263,7 +316,9 @@ pub fn compute_workspace_analytics(
             })
             .or_insert((1, minutes));
 
-        let project_name = infer_meeting_project(repo, &meeting.id, &title, &meeting.manual_notes);
+        let project_name = project_by_meeting
+            .remove(&meeting.id)
+            .unwrap_or_else(|| resolve_project_from_text(&title, &meeting.manual_notes));
         project_map
             .entry(project_name)
             .and_modify(|(count, mins, tot_act, done_act)| {
@@ -277,7 +332,7 @@ pub fn compute_workspace_analytics(
         let searchable = build_meeting_searchable_text(
             &title,
             &meeting.manual_notes,
-            meeting.insights_json.as_deref(),
+            parsed_insights.as_ref(),
             &segments,
         );
         meeting_searchable_texts.push((meeting.id.clone(), searchable));
@@ -302,13 +357,13 @@ pub fn compute_workspace_analytics(
 
     let total_meetings = per_meeting.len();
     let total_call_minutes = total_duration_seconds as f64 / 60.0;
-    let avg_duration_minutes = if total_meetings > 0 {
-        total_call_minutes / total_meetings as f64
+    let avg_duration_minutes = if timed_call_count > 0 {
+        total_call_minutes / timed_call_count as f64
     } else {
         0.0
     };
-    let avg_talk_to_listen_ratio = if ratio_count > 0 {
-        ratio_sum / ratio_count as f64
+    let avg_talk_to_listen_ratio = if weighted_total_talk_ms > 0 {
+        weighted_me_talk_ms as f64 / weighted_total_talk_ms as f64
     } else {
         0.0
     };
@@ -429,13 +484,18 @@ pub fn infer_meeting_project(
 ) -> String {
     let key = format!("{MEETING_PROJECT_KEY_PREFIX}{meeting_id}");
     if let Ok(Some(raw)) = repo.get_setting(&key) {
-        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            if let Some(clean) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(val) = serde_json::from_str::<String>(&raw) {
+            let clean = val.trim();
+            if !clean.is_empty() {
                 return clean.chars().take(48).collect();
             }
         }
     }
 
+    resolve_project_from_text(title, manual_notes)
+}
+
+fn resolve_project_from_text(title: &str, manual_notes: &str) -> String {
     for line in manual_notes.lines() {
         let trimmed = line.trim();
         let lower = trimmed.to_ascii_lowercase();
@@ -462,13 +522,39 @@ pub fn infer_meeting_project(
     for sep in [" - ", " | ", ": "] {
         if let Some(pos) = trimmed_title.find(sep) {
             let prefix = trimmed_title[..pos].trim();
-            if prefix.len() >= 2 && prefix.len() <= 36 {
+            let prefix_lower = prefix.to_ascii_lowercase();
+            let is_generic_colon = sep == ": "
+                && matches!(
+                    prefix_lower.as_str(),
+                    "re" | "fw" | "fwd" | "1:1" | "1-1" | "follow-up" | "followup" | "note" | "nota" | "sync"
+                );
+            if !is_generic_colon && prefix.len() >= 2 && prefix.len() <= 36 {
                 return prefix.to_string();
             }
         }
     }
 
     "General".to_string()
+}
+
+/// Persists the earliest smart-action follow-up timestamp for `meeting_id` so follow-up speed works
+/// even without legacy connector dispatch logs.
+pub fn record_smart_followup_timestamp(
+    repo: &MeetingRepository,
+    meeting_id: &str,
+    sent_at: i64,
+) -> HelpyResult<()> {
+    let key = format!("{MEETING_FOLLOWUP_AT_KEY_PREFIX}{meeting_id}");
+    if let Ok(Some(raw)) = repo.get_setting(&key) {
+        if let Ok(existing) = serde_json::from_str::<i64>(&raw) {
+            if existing <= sent_at {
+                return Ok(());
+            }
+        }
+    }
+    let val = serde_json::to_string(&sent_at)
+        .map_err(|e| HelpyError::Validation(format!("failed to encode followup timestamp: {e}")))?;
+    repo.set_setting(&key, &val)
 }
 
 /// Persists an explicit project/client tag for `meeting_id` in `app_settings`.
@@ -495,8 +581,8 @@ pub fn set_meeting_project_setting(
 fn build_meeting_searchable_text(
     title: &str,
     manual_notes: &str,
-    insights_json: Option<&str>,
-    segments: &[crate::domain::TranscriptSegment],
+    insights: Option<&MeetingInsights>,
+    segments: &[TranscriptSegment],
 ) -> String {
     let mut parts = Vec::new();
     if !title.trim().is_empty() {
@@ -505,9 +591,55 @@ fn build_meeting_searchable_text(
     if !manual_notes.trim().is_empty() {
         parts.push(manual_notes.trim().to_string());
     }
-    if let Some(raw_insights) = insights_json {
-        if let Ok(val) = serde_json::from_str::<Value>(raw_insights) {
-            collect_json_strings(&val, &mut parts);
+    if let Some(ins) = insights {
+        if !ins.executive_summary.trim().is_empty() {
+            parts.push(ins.executive_summary.trim().to_string());
+        }
+        for d in &ins.key_decisions {
+            if !d.trim().is_empty() {
+                parts.push(d.trim().to_string());
+            }
+        }
+        for item in &ins.action_items {
+            if !item.task.trim().is_empty() {
+                parts.push(item.task.trim().to_string());
+            }
+        }
+        for sug in &ins.follow_up_suggestions {
+            if !sug.title.trim().is_empty() {
+                parts.push(sug.title.trim().to_string());
+            }
+            if !sug.suggested_content.trim().is_empty() {
+                parts.push(sug.suggested_content.trim().to_string());
+            }
+        }
+        for q in &ins.open_questions {
+            if !q.trim().is_empty() {
+                parts.push(q.trim().to_string());
+            }
+        }
+        for draft in &ins.email_drafts {
+            if !draft.subject.trim().is_empty() {
+                parts.push(draft.subject.trim().to_string());
+            }
+        }
+        for msg in &ins.message_drafts {
+            if !msg.message.trim().is_empty() {
+                parts.push(msg.message.trim().to_string());
+            }
+        }
+        for prop in &ins.proposal_drafts {
+            if !prop.title.trim().is_empty() {
+                parts.push(prop.title.trim().to_string());
+            }
+            if !prop.scope_summary.trim().is_empty() {
+                parts.push(prop.scope_summary.trim().to_string());
+            }
+        }
+        for rem in &ins.reminder_tasks {
+            if !rem.title.trim().is_empty() {
+                parts.push(rem.title.trim().to_string());
+            }
         }
     }
     for seg in segments {
@@ -518,26 +650,34 @@ fn build_meeting_searchable_text(
     parts.join("\n").to_ascii_lowercase()
 }
 
-fn collect_json_strings(val: &Value, out: &mut Vec<String>) {
-    match val {
-        Value::String(s) => {
-            let trimmed = s.trim();
-            if !trimmed.is_empty() {
-                out.push(trimmed.to_string());
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                collect_json_strings(item, out);
-            }
-        }
-        Value::Object(map) => {
-            for v in map.values() {
-                collect_json_strings(v, out);
-            }
-        }
-        _ => {}
+fn count_word_boundary_matches(haystack: &str, needle: &str) -> usize {
+    if needle.is_empty() {
+        return 0;
     }
+    let mut count = 0;
+    let mut start = 0;
+    let needle_first_alnum = needle.chars().next().is_some_and(char::is_alphanumeric);
+    let needle_last_alnum = needle.chars().next_back().is_some_and(char::is_alphanumeric);
+
+    while let Some(rel_idx) = haystack[start..].find(needle) {
+        let abs_idx = start + rel_idx;
+        let end_idx = abs_idx + needle.len();
+        let left_ok = !needle_first_alnum
+            || haystack[..abs_idx]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric());
+        let right_ok = !needle_last_alnum
+            || haystack[end_idx..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric());
+        if left_ok && right_ok {
+            count += 1;
+        }
+        start = abs_idx + needle.len().max(1);
+    }
+    count
 }
 
 fn compute_tracker_hits(
@@ -545,17 +685,21 @@ fn compute_tracker_hits(
     tracker_keywords: &[String],
 ) -> Vec<TrackerHit> {
     let mut hits = Vec::new();
+    let mut seen_keywords = HashSet::new();
     for raw_kw in tracker_keywords {
         let trimmed = raw_kw.trim();
         if trimmed.is_empty() {
             continue;
         }
         let needle = trimmed.to_ascii_lowercase();
+        if !seen_keywords.insert(needle.clone()) {
+            continue;
+        }
         let mut match_count: usize = 0;
         let mut meeting_ids = Vec::new();
 
         for (meeting_id, haystack) in meeting_texts {
-            let count = haystack.matches(&needle).count();
+            let count = count_word_boundary_matches(haystack, &needle);
             if count > 0 {
                 match_count += count;
                 meeting_ids.push(meeting_id.clone());
@@ -792,5 +936,78 @@ mod tests {
         assert!((analytics.project_rollups[0].total_minutes - 30.0).abs() < 1e-6);
         assert_eq!(analytics.project_rollups[1].project_name, "Platform v1");
         assert!((analytics.project_rollups[1].total_minutes - 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn v20_analytics_excludes_solo_note_durations_weights_talk_ratio_and_dedups_trackers() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+
+        // Solo note created 4 hours earlier should have 0 call duration and not bias talk ratio.
+        repo.create_meeting("note-solo-1", Some("1:1: Founder notes"), 1_700_000_000)
+            .unwrap();
+        repo.update_manual_notes("note-solo-1", "Said email daily ai pricing Pricing")
+            .unwrap();
+        repo.update_meeting_timestamps("note-solo-1", 1_700_000_000, Some(1_700_014_400))
+            .unwrap();
+
+        // Call 1: 10s quick call, 100% me
+        repo.create_meeting("mtg-short", Some("Quick ping"), 1_700_020_000)
+            .unwrap();
+        repo.update_meeting_timestamps("mtg-short", 1_700_020_000, Some(1_700_020_010))
+            .unwrap();
+        repo.append_transcript_segment("mtg-short", Speaker::Me, 0, 2_000, "Hey")
+            .unwrap();
+
+        // Call 2: 20s others + 18s me -> total weighted me = 20_000ms / 40_000ms = 0.50
+        repo.create_meeting("mtg-main", Some("Client review"), 1_700_030_000)
+            .unwrap();
+        repo.update_meeting_timestamps("mtg-main", 1_700_030_000, Some(1_700_030_600))
+            .unwrap();
+        repo.append_transcript_segment("mtg-main", Speaker::Me, 0, 18_000, "Proposal walkthrough")
+            .unwrap();
+        repo.append_transcript_segment("mtg-main", Speaker::Others, 18_000, 38_000, "Sounds good")
+            .unwrap();
+
+        let analytics = compute_workspace_analytics(
+            &repo,
+            &[
+                "pricing".to_string(),
+                "ai".to_string(),
+                "Pricing".to_string(),
+            ],
+        )
+        .unwrap();
+
+        let note_stats = analytics
+            .per_meeting
+            .iter()
+            .find(|m| m.meeting_id == "note-solo-1")
+            .unwrap();
+        assert_eq!(note_stats.duration_seconds, 0);
+        // Weighted ratio = (2_000 + 18_000) / (2_000 + 18_000 + 20_000) = 0.50
+        assert!((analytics.avg_talk_to_listen_ratio - 0.5).abs() < 1e-6);
+        // Average call duration divides by the 2 actual calls (~610s / 2), not diluted by solo note.
+        assert!((analytics.total_call_minutes - (610.0 / 60.0)).abs() < 1e-6);
+        assert!((analytics.avg_duration_minutes - (305.0 / 60.0)).abs() < 1e-6);
+        // Tracker keywords deduplicated (2 unique) and word-boundary matched ("ai" does not match "said"/"email"/"daily").
+        assert_eq!(analytics.tracker_hits.len(), 2);
+        let ai_hit = analytics
+            .tracker_hits
+            .iter()
+            .find(|h| h.keyword == "ai")
+            .unwrap();
+        assert_eq!(ai_hit.match_count, 1);
+        let pricing_hit = analytics
+            .tracker_hits
+            .iter()
+            .find(|h| h.keyword == "pricing")
+            .unwrap();
+        assert_eq!(pricing_hit.match_count, 2);
+        // "1:1: Founder notes" does not turn into a bogus "1:1" project.
+        assert!(!analytics
+            .project_rollups
+            .iter()
+            .any(|p| p.project_name == "1:1"));
     }
 }

@@ -34,11 +34,7 @@ pub struct MeetingRepository {
 
 impl MeetingRepository {
     pub fn new(db: &Database) -> Self {
-        let repo = Self { db: db.clone() };
-        if let Ok(conn) = repo.db.lock_conn() {
-            let _ = ensure_contacts_table_conn(&conn);
-        }
-        repo
+        Self { db: db.clone() }
     }
 
     /// Creates a new meeting in `IDLE` status and indexes it in `meetings_fts`.
@@ -500,6 +496,43 @@ impl MeetingRepository {
         Ok(segments)
     }
 
+    /// Lists only new transcript segments whose `id > after_id` to avoid full re-scans during polling.
+    pub fn list_transcript_segments_after(
+        &self,
+        meeting_id: &str,
+        after_id: i64,
+    ) -> HelpyResult<Vec<TranscriptSegment>> {
+        let conn = self.db.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, meeting_id, speaker, start_ms, end_ms, text
+             FROM transcript_segments
+             WHERE meeting_id = ?1 AND id > ?2
+             ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![meeting_id, after_id], map_segment_row)?;
+        let mut segments = Vec::new();
+        for row in rows {
+            segments.push(row?);
+        }
+        Ok(segments)
+    }
+
+    /// Lists all transcript segments grouped chronologically across all meetings (bulk analytics query).
+    pub fn list_all_transcript_segments(&self) -> HelpyResult<Vec<TranscriptSegment>> {
+        let conn = self.db.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, meeting_id, speaker, start_ms, end_ms, text
+             FROM transcript_segments
+             ORDER BY meeting_id ASC, start_ms ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], map_segment_row)?;
+        let mut segments = Vec::new();
+        for row in rows {
+            segments.push(row?);
+        }
+        Ok(segments)
+    }
+
     /// Rebuilds the FTS5 search index row for a specific meeting.
     pub fn sync_meeting_fts(&self, meeting_id: &str) -> HelpyResult<()> {
         let mut conn = self.db.lock_conn()?;
@@ -714,6 +747,39 @@ impl MeetingRepository {
             logs.push(row?);
         }
         Ok(logs)
+    }
+
+    /// Lists all dispatch logs across the workspace (bulk analytics query).
+    pub fn list_all_dispatch_logs(&self) -> HelpyResult<Vec<DispatchLog>> {
+        let conn = self.db.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, meeting_id, connector_id, idempotency_key, status, error_message, sent_at
+             FROM dispatch_logs
+             ORDER BY rowid ASC",
+        )?;
+        let rows = stmt.query_map([], map_dispatch_log_row)?;
+        let mut logs = Vec::new();
+        for row in rows {
+            logs.push(row?);
+        }
+        Ok(logs)
+    }
+
+    /// Reads all `app_settings` entries matching a prefix (bulk analytics query).
+    pub fn list_settings_with_prefix(&self, prefix: &str) -> HelpyResult<Vec<(String, String)>> {
+        let pattern = format!("{}%", escape_sql_like(prefix));
+        let conn = self.db.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT key, value_json
+             FROM app_settings
+             WHERE key LIKE ?1 ESCAPE '\\'",
+        )?;
+        let rows = stmt.query_map(params![pattern], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
     }
 
     /// Reads a non-sensitive JSON setting from `app_settings`.
@@ -979,6 +1045,7 @@ impl MeetingRepository {
     }
 }
 
+#[allow(dead_code)]
 fn ensure_contacts_table_conn(conn: &Connection) -> HelpyResult<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS contacts (

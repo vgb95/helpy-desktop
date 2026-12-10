@@ -18,11 +18,12 @@ describe("Helpy Commercial UX, AuthGate, Sidebar History & Team Admin Console", 
     // 1. AuthGate renders first when unauthenticated
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: /Sign in to Helpy/i })
+        screen.getByRole("heading", { name: /Activate Helpy v1/i })
       ).toBeInTheDocument();
     });
 
-    // 2. Sign in with admin username + password
+    // 2. Switch to Account Sign In and sign in with admin username + password
+    fireEvent.click(screen.getByRole("tab", { name: /Account Sign In/i }));
     fireEvent.change(screen.getByLabelText(/Email or Username/i), {
       target: { value: "admin" },
     });
@@ -38,18 +39,18 @@ describe("Helpy Commercial UX, AuthGate, Sidebar History & Team Admin Console", 
         password: "secret-pass",
       });
       expect(
-        screen.getByRole("dialog", { name: /Helpy Setup Wizard/i })
+        screen.getByRole("dialog", { name: /Helpy Welcome Setup/i })
       ).toBeInTheDocument();
     });
 
-    // 3. Complete Bundled Local path from Step 1 -> Step 2
+    // 3. Complete Private local path from Step 1 -> Step 2
     fireEvent.click(
       screen.getByRole("button", {
-        name: /Bundled Private Local Engine \(EU \/ ZDR\)/i,
+        name: /Private on this Mac/i,
       })
     );
     fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Complete Setup/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Finish Setup/i }));
 
     await waitFor(() => {
       expect(saveSettingsSpy).toHaveBeenCalledWith(
@@ -58,7 +59,7 @@ describe("Helpy Commercial UX, AuthGate, Sidebar History & Team Admin Console", 
         })
       );
       expect(
-        screen.queryByRole("dialog", { name: /Helpy Setup Wizard/i })
+        screen.queryByRole("dialog", { name: /Helpy Welcome Setup/i })
       ).not.toBeInTheDocument();
     });
 
@@ -165,11 +166,11 @@ describe("Helpy Commercial UX, AuthGate, Sidebar History & Team Admin Console", 
         })
       ).toBeInTheDocument();
       expect(
-        screen.getByText(/Tier 1 · Edge Metrics Only/i)
+        screen.getByText(/Private by design/i)
       ).toBeInTheDocument();
-      expect(screen.getByText("Team Total Calls")).toBeInTheDocument();
+      expect(screen.getByText("Team Sessions")).toBeInTheDocument();
       expect(
-        screen.getByText("Per-Rep Conversation Dynamics & Execution Leaderboard")
+        screen.getByText("Team Activity Breakdown")
       ).toBeInTheDocument();
       expect(screen.getByText("You (Live Local)")).toBeInTheDocument();
     });
@@ -180,7 +181,7 @@ describe("Helpy Commercial UX, AuthGate, Sidebar History & Team Admin Console", 
     await waitFor(() => {
       expect(signOutSpy).toHaveBeenCalled();
       expect(
-        screen.getByRole("heading", { name: /Sign in to Helpy/i })
+        screen.getByRole("heading", { name: /Activate Helpy v1/i })
       ).toBeInTheDocument();
     });
   });

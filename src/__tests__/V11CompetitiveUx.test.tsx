@@ -80,9 +80,12 @@ describe("Helpy v1.1 Competitive UX, Live Voice Dictation & Visual Connector Hub
     expect(hub).toBeInTheDocument();
 
     // 1. Connect Slack
-    fireEvent.change(within(hub).getByLabelText(/Slack Webhook URL/i), {
-      target: { value: "https://hooks.slack.com/services/T000/B000/DEMO" },
-    });
+    fireEvent.change(
+      within(hub).getAllByLabelText(/Channel Link \(Webhook URL\)/i)[0],
+      {
+        target: { value: "https://hooks.slack.com/services/T000/B000/DEMO" },
+      }
+    );
     fireEvent.click(screen.getByTestId("visual-connect-slack"));
 
     await waitFor(() => {
@@ -101,9 +104,12 @@ describe("Helpy v1.1 Competitive UX, Live Voice Dictation & Visual Connector Hub
     });
 
     // 2. Connect Microsoft Teams
-    fireEvent.change(within(hub).getByLabelText(/Teams Webhook URL/i), {
-      target: { value: "https://outlook.office.com/webhook/demo-teams" },
-    });
+    fireEvent.change(
+      within(hub).getAllByLabelText(/Channel Link \(Webhook URL\)/i)[1],
+      {
+        target: { value: "https://outlook.office.com/webhook/demo-teams" },
+      }
+    );
     fireEvent.click(screen.getByTestId("visual-connect-teams"));
 
     await waitFor(() => {

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { buildLocalDateKey } from "./utils/format";
 import type {
   AccountPlan,
   AccountRole,
@@ -957,39 +958,39 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
   const localModelPacks: LocalModelPack[] = [
     {
       id: "helpy-compact-local",
-      name: "Helpy Compact Local",
-      vad_component: "Silero VAD v5 ONNX",
-      stt_component: "Whisper Small Q5",
-      llm_component: "Qwen 2.5 1.5B Instruct Q4_K_M",
+      name: "Fast Mode (Compact Mac)",
+      vad_component: "Voice Activity Filter",
+      stt_component: "Fast Voice Transcription",
+      llm_component: "Compact Local AI",
       disk_mb: 2850,
       peak_ram_mb: 1450,
       recommended_min_ram_gb: 8,
       description:
-        "Fast 1.1 GB local stack for 8+ GB Macs: Silero VAD v5 ONNX, Whisper Small Q5, and Qwen 2.5 1.5B Instruct Q4_K_M.",
+        "Fast, battery-friendly local AI tuned for Macs with 8 GB memory or higher.",
     },
     {
       id: "helpy-pro-local",
-      name: "Helpy Pro Local",
-      vad_component: "Silero VAD v5 ONNX",
-      stt_component: "Whisper Large v3 Turbo Q5",
-      llm_component: "Qwen 2.5 3B Instruct Q4_K_M",
+      name: "Balanced Mode (Recommended)",
+      vad_component: "Voice Activity Filter",
+      stt_component: "High-Accuracy Voice",
+      llm_component: "Balanced Local AI",
       disk_mb: 5400,
       peak_ram_mb: 1650,
       recommended_min_ram_gb: 12,
       description:
-        "Recommended 1.9 GB balanced local stack for 12+ GB Macs: Silero VAD v5 ONNX, Whisper Large v3 Turbo Q5, and Qwen 2.5 3B Instruct Q4_K_M.",
+        "Best balance of accuracy and speed for Macs with 12 GB memory or higher.",
     },
     {
       id: "helpy-ultra-local",
-      name: "Helpy Ultra Local (7B)",
-      vad_component: "Silero VAD v5 ONNX",
-      stt_component: "Whisper Large v3 Turbo Q5",
-      llm_component: "Qwen 2.5 7B Instruct Q4_K_M",
+      name: "Maximum Accuracy Mode",
+      vad_component: "Voice Activity Filter",
+      stt_component: "High-Accuracy Voice",
+      llm_component: "Maximum Accuracy Local AI",
       disk_mb: 7200,
       peak_ram_mb: 4800,
       recommended_min_ram_gb: 16,
       description:
-        "Maximum-accuracy 4.7 GB local stack for 16+ GB Macs: Whisper Large v3 Turbo Q5 + Qwen 2.5 7B Instruct Q4_K_M via Apple Metal.",
+        "Highest summary quality for Apple Silicon Macs with 16 GB memory or higher.",
     },
   ];
   const hardwareProfile: HardwareProfile = {
@@ -1024,8 +1025,8 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       bundle_ready: bundleReady,
       runtime_mode: bundleReady ? "local_llm_live" : "builtin_ready",
       status_message: bundleReady
-        ? `Local LLM '${selectedPack.llm_component}' verified & ready on Apple Metal (${recommendedThreads} threads, max ${policy.max_call_ram_mb} MB RAM).`
-        : `Zero-setup pack '${selectedPack.name}' selected for ${hardwareProfile.total_ram_gb} GB RAM; ready to stage locally with one click.`,
+        ? `${selectedPack.name} is installed and ready on your Mac.`
+        : `${selectedPack.name} is recommended for your Mac and ready to activate.`,
       llm_engine_ready: true,
       llm_model_ready: bundleReady,
       llm_server_running: bundleReady,
@@ -1187,6 +1188,13 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       const idx = rawTitle.indexOf(sep);
       if (idx > 1) {
         const prefix = rawTitle.slice(0, idx).trim();
+        const lower = prefix.toLowerCase();
+        if (
+          sep === ": " &&
+          ["1", "1:1", "follow-up", "re", "fw", "note", "nota"].includes(lower)
+        ) {
+          continue;
+        }
         if (prefix.length >= 2 && prefix.length <= 36) {
           return prefix;
         }
@@ -1220,6 +1228,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
     }
     return {
       meeting: { ...meeting },
+      project_name: resolveProjectName(meeting, insights),
       segments: [...(segmentsByMeeting.get(id) ?? [])],
       dispatch_logs: [...(dispatchLogsByMeeting.get(id) ?? [])],
       action_checks: checks.slice(0, itemCount),
@@ -1266,8 +1275,9 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
     >();
 
     let totalDurationSec = 0;
-    let ratioSum = 0;
-    let ratioCount = 0;
+    let timedCallCount = 0;
+    let weightedMeTalkMs = 0;
+    let weightedTotalTalkMs = 0;
     let totalActions = 0;
     let totalActionsDone = 0;
     let followUpSum = 0;
@@ -1280,13 +1290,18 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       const parsed: MeetingInsights | null = meeting.insights_json
         ? (JSON.parse(meeting.insights_json) as MeetingInsights)
         : null;
-      const title = meeting.title?.trim() || parsed?.title || "Untitled Meeting";
-      const durationSeconds =
-        meeting.ended_at != null
+      const title = meeting.title?.trim() || parsed?.title || "Untitled Note";
+      const isSoloNote = meeting.id.startsWith("note-") && segs.length === 0;
+      const durationSeconds = isSoloNote
+        ? 0
+        : meeting.ended_at != null
           ? Math.max(0, meeting.ended_at - meeting.started_at)
           : Math.floor(
               segs.reduce((max, s) => Math.max(max, s.end_ms), 0) / 1000
             );
+      if (!isSoloNote && durationSeconds > 0) {
+        timedCallCount += 1;
+      }
       totalDurationSec += durationSeconds;
 
       let meTalkMs = 0;
@@ -1331,9 +1346,9 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
 
       const totalTalk = meTalkMs + othersTalkMs;
       const talkToListenRatio = totalTalk > 0 ? meTalkMs / totalTalk : 0;
-      if (totalTalk > 0) {
-        ratioSum += talkToListenRatio;
-        ratioCount += 1;
+      if (!isSoloNote && totalTalk > 0) {
+        weightedMeTalkMs += meTalkMs;
+        weightedTotalTalkMs += totalTalk;
       }
 
       const actionItemsTotal = parsed ? parsed.action_items.length : 0;
@@ -1381,7 +1396,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         followUpCount += 1;
       }
 
-      const dateStr = new Date(meeting.started_at * 1000).toISOString().slice(0, 10);
+      const dateStr = buildLocalDateKey(meeting.started_at);
       const prevDay = dailyMap.get(dateStr) ?? { meeting_count: 0, total_minutes: 0 };
       dailyMap.set(dateStr, {
         meeting_count: prevDay.meeting_count + 1,
@@ -1391,7 +1406,9 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       const searchable = [
         title,
         meeting.manual_notes,
-        meeting.insights_json ?? "",
+        parsed?.executive_summary ?? "",
+        ...(parsed?.key_decisions ?? []),
+        ...(parsed?.action_items.map((a) => a.task) ?? []),
         ...segs.map((s) => s.text),
       ]
         .join("\n")
@@ -1414,15 +1431,27 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       });
     }
 
+    const seenTrackerKeys = new Set<string>();
     const trackerHits: TrackerHit[] = trackerKeywords
       .map((kw) => kw.trim())
-      .filter(Boolean)
+      .filter((kw) => {
+        if (!kw) {
+          return false;
+        }
+        const key = kw.toLowerCase();
+        if (seenTrackerKeys.has(key)) {
+          return false;
+        }
+        seenTrackerKeys.add(key);
+        return true;
+      })
       .map((keyword) => {
-        const needle = keyword.toLowerCase();
+        const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const pattern = new RegExp(`(^|[^\\p{L}\\p{N}_])${escaped}(?=[^\\p{L}\\p{N}_]|$)`, "giu");
         let matchCount = 0;
         const meetingIds: string[] = [];
         for (const item of searchTexts) {
-          const matches = item.text.split(needle).length - 1;
+          const matches = item.text.match(pattern)?.length ?? 0;
           if (matches > 0) {
             matchCount += matches;
             meetingIds.push(item.id);
@@ -1465,8 +1494,9 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
     return {
       total_meetings: totalMeetings,
       total_call_minutes: totalCallMinutes,
-      avg_duration_minutes: totalMeetings > 0 ? totalCallMinutes / totalMeetings : 0,
-      avg_talk_to_listen_ratio: ratioCount > 0 ? ratioSum / ratioCount : 0,
+      avg_duration_minutes: timedCallCount > 0 ? totalCallMinutes / timedCallCount : 0,
+      avg_talk_to_listen_ratio:
+        weightedTotalTalkMs > 0 ? weightedMeTalkMs / weightedTotalTalkMs : 0,
       action_completion_rate: totalActions > 0 ? totalActionsDone / totalActions : 0,
       avg_speed_to_follow_up_seconds:
         followUpCount > 0 ? followUpSum / followUpCount : null,
@@ -1482,9 +1512,8 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
     "pricing",
     "competitor",
     "timeline",
-    "security",
-    "keychain",
-    "OpenRouter",
+    "budget",
+    "delivery",
   ];
 
   const capitalizeWord = (word: string): string =>
@@ -1643,20 +1672,33 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         seatsLicensed = 25;
       } else if (mode === "license") {
         const rawKey = request.license_key?.trim() ?? "";
-        if (rawKey.startsWith("HLP-ENT-") && rawKey.slice(8).length >= 4) {
+        const upperKey = rawKey.toUpperCase();
+        if (upperKey.startsWith("HLP-ENT-") && rawKey.slice(8).length >= 4) {
           plan = "enterprise";
           role = "admin";
           seatsLicensed = 25;
-        } else if (rawKey.startsWith("HLP-TEAM-") && rawKey.slice(9).length >= 4) {
+        } else if (
+          (upperKey.startsWith("HLP-TEAM-") || upperKey.startsWith("HLP-V1-TEAM-")) &&
+          rawKey.length >= 12
+        ) {
           plan = "team";
           role = "manager";
           seatsLicensed = 5;
-        } else if (rawKey.startsWith("HLP-PRO-") && rawKey.slice(8).length >= 4) {
+        } else if (
+          ((upperKey.startsWith("HLP-V1-") ||
+            upperKey.startsWith("HLP-PRO-") ||
+            upperKey.startsWith("LS-") ||
+            upperKey.startsWith("POLAR-")) &&
+            rawKey.length >= 10) ||
+          (upperKey.startsWith("HLP-") && rawKey.length >= 10)
+        ) {
           plan = "pro";
           role = "member";
           seatsLicensed = 1;
         } else {
-          throw new Error("Invalid license key prefix; expected HLP-ENT-, HLP-TEAM-, or HLP-PRO-.");
+          throw new Error(
+            "Invalid license key. Enter your Helpy v1 license key (e.g. HLP-V1-...)."
+          );
         }
         secrets.set("helpy_license_key", rawKey);
         const rawEmail = request.email?.trim().toLowerCase();
@@ -1870,9 +1912,9 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         }));
 
       return {
-        organization: authSession?.organization ?? "Local Workspace",
-        plan: authSession?.plan ?? "starter",
-        privacy_tier: "Tier 1 · Edge Metrics Only (No Raw Audio/Transcripts Synced)",
+        organization: authSession?.organization ?? "Personal Workspace",
+        plan: authSession?.plan ?? "pro",
+        privacy_tier: "Private by design · Only team totals are shared (never audio or notes)",
         team_total_meetings: members.reduce((sum, m) => sum + m.total_meetings, 0),
         team_total_call_minutes: members.reduce((sum, m) => sum + m.total_call_minutes, 0),
         team_avg_talk_to_listen_ratio:
@@ -2387,7 +2429,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         percent: 100,
         downloaded_mb: 1930,
         total_mb: 1930,
-        detail: "Local LLM ready & verified on Apple Metal.",
+        detail: "Private AI ready on your Mac.",
       });
       return buildLocalRuntimeStatus(normalizedPack);
     },

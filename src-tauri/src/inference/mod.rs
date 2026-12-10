@@ -139,6 +139,25 @@ impl AudioInferencePipeline {
             .spawn(move || {
                 let mut chunker = SpeechChunker::new(chunker_config);
                 let mut first_error: Option<HelpyError> = None;
+                let (burst_tx, burst_rx) = mpsc::sync_channel::<SpeechBurst>(16);
+
+                let stt_handle = thread::Builder::new()
+                    .name("helpy-stt-worker".to_string())
+                    .spawn(move || {
+                        let mut stt_err: Option<HelpyError> = None;
+                        while let Ok(burst) = burst_rx.recv() {
+                            if stt_err.is_some() {
+                                continue;
+                            }
+                            if let Err(err) =
+                                transcribe_and_persist(&stt, &repo, &meeting_id, &burst)
+                            {
+                                stt_err = Some(err);
+                            }
+                        }
+                        stt_err
+                    })
+                    .ok();
 
                 while let Ok(frame) = frame_rx.recv() {
                     frames_processed.fetch_add(1, Ordering::AcqRel);
@@ -160,8 +179,19 @@ impl AudioInferencePipeline {
                     };
 
                     if let Some(burst) = chunker.push_frame(&frame, is_speech) {
-                        if let Err(err) = transcribe_and_persist(&stt, &repo, &meeting_id, &burst) {
-                            first_error = Some(err);
+                        if burst_tx.send(burst).is_err() && first_error.is_none() {
+                            first_error = Some(HelpyError::Inference(
+                                "STT worker channel disconnected".to_string(),
+                            ));
+                        }
+                    }
+                }
+
+                drop(burst_tx);
+                if let Some(stt_worker) = stt_handle {
+                    if let Ok(Some(stt_err)) = stt_worker.join() {
+                        if first_error.is_none() {
+                            first_error = Some(stt_err);
                         }
                     }
                 }

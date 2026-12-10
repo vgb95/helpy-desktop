@@ -100,7 +100,7 @@ fn handle_menu_event(app: &AppHandle, menu_id: &str) {
         MENU_START_MEETING => {
             let _ = app.emit("tray:start_meeting", ());
             let handle = app.clone();
-            tauri::async_runtime::spawn(async move {
+            tauri::async_runtime::spawn_blocking(move || {
                 if let Err(err) = commands::trigger_start_from_tray(&handle) {
                     tracing::warn!("tray start meeting failed: {err}");
                     let _ = handle.emit("tray:error", err.to_string());
@@ -111,7 +111,7 @@ fn handle_menu_event(app: &AppHandle, menu_id: &str) {
         MENU_STOP_MEETING => {
             let _ = app.emit("tray:stop_meeting", ());
             let handle = app.clone();
-            tauri::async_runtime::spawn(async move {
+            tauri::async_runtime::spawn_blocking(move || {
                 if let Err(err) = commands::trigger_stop_from_tray(&handle) {
                     tracing::warn!("tray stop meeting failed: {err}");
                     let _ = handle.emit("tray:error", err.to_string());

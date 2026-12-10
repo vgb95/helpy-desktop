@@ -26,11 +26,10 @@ describe("Helpy 4-View Desktop UI", () => {
       expect(screen.getByTestId("status-pill")).toHaveTextContent("RECORDING");
     });
 
-    // View 2: Active Meeting View (timer, dual meters, VAD/STT badge, notes, transcript)
+    // View 2: Active Meeting View (timer, dual meters, notes, transcript)
     expect(screen.getByTestId("meeting-timer")).toBeInTheDocument();
     expect(screen.getByTestId("meter-mic")).toBeInTheDocument();
     expect(screen.getByTestId("meter-system")).toBeInTheDocument();
-    expect(screen.getByText(/LLM unloaded during call/i)).toBeInTheDocument();
 
     const notesInput = screen.getByLabelText("Manual Notes");
     fireEvent.change(notesInput, {
@@ -92,19 +91,19 @@ describe("Helpy 4-View Desktop UI", () => {
 
     // Open editable dispatch preview modal via connector button
     fireEvent.click(
-      screen.getByRole("button", { name: /Dispatch to Obsidian Meeting Vault/i })
+      screen.getByRole("button", { name: /Send to Obsidian Meeting Vault/i })
     );
 
     await waitFor(() => {
       expect(screen.getByRole("dialog")).toBeInTheDocument();
     });
 
-    const previewTextarea = screen.getByLabelText("Rendered Payload");
+    const previewTextarea = screen.getByLabelText("Message to Send");
     fireEvent.change(previewTextarea, {
       target: { value: "# Custom Edited Export\n\n- [x] Verified" },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Dry Run" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test Preview" }));
     await waitFor(() => {
       expect(dispatchSpy).toHaveBeenCalledWith({
         meetingId: "mtg-demo-1",
@@ -115,7 +114,7 @@ describe("Helpy 4-View Desktop UI", () => {
       });
     });
 
-    fireEvent.click(screen.getByLabelText("Force Resend"));
+    fireEvent.click(screen.getByLabelText("Send again even if already sent"));
     fireEvent.click(screen.getByRole("button", { name: "Send Now" }));
 
     await waitFor(() => {
@@ -211,8 +210,8 @@ describe("Helpy 4-View Desktop UI", () => {
       expect(testConnectorSpy).toHaveBeenCalledWith("conn-markdown-vault", "mtg-demo-1");
     });
 
-    // Save BYOK secret -> goes strictly to saveSecret, never into saveSettings
-    const byokInput = screen.getByLabelText(/BYOK API Key Secret/i);
+    // Save Custom AI secret -> goes strictly to saveSecret, never into saveSettings
+    const byokInput = screen.getByLabelText(/Custom AI Access Key/i);
     fireEvent.change(byokInput, { target: { value: "helpy-test-byok-token-123" } });
     fireEvent.click(screen.getByRole("button", { name: "Save Settings" }));
 

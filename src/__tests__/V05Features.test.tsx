@@ -16,7 +16,7 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
 
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: /Sign in to Helpy/i })
+        screen.getByRole("heading", { name: /Activate Helpy v1/i })
       ).toBeInTheDocument();
     });
 
@@ -24,6 +24,7 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
     expect(authMascots.length).toBeGreaterThanOrEqual(1);
     expect(authMascots[0]).toHaveAttribute("alt", "Helpy Companion");
 
+    fireEvent.click(screen.getByRole("tab", { name: /Account Sign In/i }));
     fireEvent.change(screen.getByLabelText(/Email or Username/i), {
       target: { value: "pro@helpy.ai" },
     });
@@ -40,8 +41,8 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
 
     expect(screen.getAllByTestId("helpy-mascot").length).toBeGreaterThanOrEqual(2);
     expect(
-      screen.getByRole("button", { name: /Ask Helpy Companion/i })
-    ).toBeInTheDocument();
+      screen.getAllByRole("button", { name: /Ask Helpy/i }).length
+    ).toBeGreaterThanOrEqual(1);
   });
 
   it("flows seamlessly from Login -> Bundled Local LLM install -> 7-step Screen-by-Screen GuidedTour", async () => {
@@ -58,9 +59,10 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
 
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: /Sign in to Helpy/i })
+        screen.getByRole("heading", { name: /Activate Helpy v1/i })
       ).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByRole("tab", { name: /Account Sign In/i }));
     fireEvent.change(screen.getByLabelText(/Email or Username/i), {
       target: { value: "pro@helpy.ai" },
     });
@@ -70,7 +72,7 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
     fireEvent.click(screen.getByRole("button", { name: /^Sign In$/i }));
 
     const wizard = await waitFor(() =>
-      screen.getByRole("dialog", { name: /Helpy Setup Wizard/i })
+      screen.getByRole("dialog", { name: /Helpy Welcome Setup/i })
     );
     expect(within(wizard).getByTestId("onboarding-stepper")).toBeInTheDocument();
 
@@ -78,53 +80,53 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
     expect(within(wizard).getByTestId("onboarding-llm-readiness")).toBeInTheDocument();
 
     fireEvent.click(
-      within(wizard).getByRole("button", { name: /Prepare Local Bundle/i })
+      within(wizard).getByRole("button", { name: /Download & Activate AI/i })
     );
     await waitFor(() => {
       expect(provisionSpy).toHaveBeenCalled();
       expect(within(wizard).getByTestId("onboarding-bundle-ready")).toBeInTheDocument();
     });
 
-    fireEvent.click(within(wizard).getByRole("button", { name: /Complete Setup/i }));
+    fireEvent.click(within(wizard).getByRole("button", { name: /Finish Setup/i }));
 
     const tour = await waitFor(() =>
-      screen.getByRole("dialog", { name: /Helpy Interactive Tour/i })
+      screen.getByRole("dialog", { name: /Helpy Quick Walkthrough/i })
     );
     expect(
-      within(tour).getByText(/Command Center & History/i)
+      within(tour).getByText(/Everything at your fingertips/i)
     ).toBeInTheDocument();
     expect(
-      within(tour).getByText(/Buttons & Controls on This Screen/i)
-    ).toBeInTheDocument();
-
-    fireEvent.click(within(tour).getByRole("button", { name: /^Next$/i }));
-    expect(
-      within(tour).getByText(/Live Recording, Calendar Brief & Dictation/i)
+      within(tour).getByText(/What you can do here/i)
     ).toBeInTheDocument();
 
     fireEvent.click(within(tour).getByRole("button", { name: /^Next$/i }));
     expect(
-      within(tour).getByText(/Priority Markdown Notes & Live Transcript/i)
+      within(tour).getByText(/Focused writing & calm call capture/i)
     ).toBeInTheDocument();
 
     fireEvent.click(within(tour).getByRole("button", { name: /^Next$/i }));
     expect(
-      within(tour).getByText(/Executive Summary, Tasks & Connectors/i)
+      within(tour).getByText(/Your notes always come first/i)
     ).toBeInTheDocument();
 
     fireEvent.click(within(tour).getByRole("button", { name: /^Next$/i }));
     expect(
-      within(tour).getByText(/Conversation & Coaching Analytics/i)
+      within(tour).getByText(/Real summaries & 1-click follow-ups/i)
     ).toBeInTheDocument();
 
     fireEvent.click(within(tour).getByRole("button", { name: /^Next$/i }));
     expect(
-      within(tour).getByText(/Team & Enterprise Governance/i)
+      within(tour).getByText(/Meaningful time & speaking insights/i)
     ).toBeInTheDocument();
 
     fireEvent.click(within(tour).getByRole("button", { name: /^Next$/i }));
     expect(
-      within(tour).getByText(/FTS5 Search, Local LLM Runtime & Companion/i)
+      within(tour).getByText(/Visibility without surveillance/i)
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(tour).getByRole("button", { name: /^Next$/i }));
+    expect(
+      within(tour).getByText(/Instant search, connected apps & Q&A/i)
     ).toBeInTheDocument();
 
     fireEvent.click(
@@ -133,7 +135,7 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
 
     await waitFor(() => {
       expect(
-        screen.queryByRole("dialog", { name: /Helpy Interactive Tour/i })
+        screen.queryByRole("dialog", { name: /Helpy Quick Walkthrough/i })
       ).not.toBeInTheDocument();
       expect(saveSettingsSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -166,11 +168,11 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
       within(drawer).getByText(/How can I help with your meetings\?/i)
     ).toBeInTheDocument();
 
-    const input = within(drawer).getByLabelText(/Ask Helpy Companion/i);
+    const input = within(drawer).getByLabelText(/Ask Helpy/i);
     fireEvent.change(input, {
       target: { value: "What action items are still open?" },
     });
-    fireEvent.click(within(drawer).getByRole("button", { name: /Send question/i }));
+    fireEvent.click(within(drawer).getByRole("button", { name: /^Send$/i }));
 
     await waitFor(() => {
       expect(companionSpy).toHaveBeenCalledWith(
@@ -208,18 +210,18 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
     fireEvent.click(screen.getByRole("button", { name: "History & Settings" }));
 
     const replayBtn = await waitFor(() =>
-      screen.getByRole("button", { name: /Replay Interactive Tour/i })
+      screen.getByRole("button", { name: /Quick Walkthrough/i })
     );
     fireEvent.click(replayBtn);
 
     const tour = await waitFor(() =>
-      screen.getByRole("dialog", { name: /Helpy Interactive Tour/i })
+      screen.getByRole("dialog", { name: /Helpy Quick Walkthrough/i })
     );
-    fireEvent.click(within(tour).getByRole("button", { name: /Skip Tour/i }));
+    fireEvent.click(within(tour).getByRole("button", { name: /Skip/i }));
 
     await waitFor(() => {
       expect(
-        screen.queryByRole("dialog", { name: /Helpy Interactive Tour/i })
+        screen.queryByRole("dialog", { name: /Helpy Quick Walkthrough/i })
       ).not.toBeInTheDocument();
     });
   });

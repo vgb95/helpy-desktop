@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { BarChart3, CheckCircle2, Copy, FolderKanban, ShieldCheck, Tag } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { WorkspaceAnalytics } from "../types";
+import { formatHumanDuration, lastNLocalDateKeys } from "../utils/format";
 
 interface AnalyticsPanelProps {
   analytics: WorkspaceAnalytics | null;
@@ -22,6 +23,7 @@ export function AnalyticsPanel({
   const [telemetryPreview, setTelemetryPreview] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [chartMetric, setChartMetric] = useState<"minutes" | "meetings">("minutes");
 
   const handleExport = async () => {
     setExporting(true);
@@ -43,11 +45,31 @@ export function AnalyticsPanel({
     window.setTimeout(() => setCopied(false), 1500);
   };
 
-  const recentDays = (analytics?.meetings_by_day ?? []).slice(-14);
-  const maxDayMinutes = Math.max(
-    1,
-    ...recentDays.map((d) => Math.max(d.total_minutes, d.meeting_count))
+  const recentDays = useMemo(() => {
+    const dayMap = new Map(
+      (analytics?.meetings_by_day ?? []).map((entry) => [entry.date, entry])
+    );
+    return lastNLocalDateKeys(14).map(
+      (date) =>
+        dayMap.get(date) ?? {
+          date,
+          meeting_count: 0,
+          total_minutes: 0,
+        }
+    );
+  }, [analytics?.meetings_by_day]);
+  const hasAnyActivity = recentDays.some(
+    (day) => day.meeting_count > 0 || day.total_minutes > 0
   );
+  const maxDayMetric = Math.max(
+    1,
+    ...recentDays.map((d) => (chartMetric === "minutes" ? d.total_minutes : d.meeting_count))
+  );
+  const perMeetingList = analytics?.per_meeting ?? [];
+  const hasSpeechBalance = perMeetingList.some(
+    (m) => m.me_talk_ms + m.others_talk_ms > 0
+  );
+  const hasActionsData = perMeetingList.some((m) => m.action_items_total > 0);
 
   return (
     <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
@@ -96,7 +118,9 @@ export function AnalyticsPanel({
             {t("analytics.avgTalkRatio")}
           </p>
           <p className="mt-1 font-mono text-lg font-semibold text-indigo-600 dark:text-indigo-400">
-            {Math.round((analytics?.avg_talk_to_listen_ratio ?? 0) * 100)}%
+            {hasSpeechBalance || (analytics?.avg_talk_to_listen_ratio ?? 0) > 0
+              ? `${Math.round((analytics?.avg_talk_to_listen_ratio ?? 0) * 100)}%`
+              : t("analytics.noDataValue")}
           </p>
         </div>
         <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
@@ -104,7 +128,9 @@ export function AnalyticsPanel({
             {t("analytics.actionCompletion")}
           </p>
           <p className="mt-1 font-mono text-lg font-semibold text-emerald-600 dark:text-emerald-400">
-            {Math.round((analytics?.action_completion_rate ?? 0) * 100)}%
+            {hasActionsData || (analytics?.action_completion_rate ?? 0) > 0
+              ? `${Math.round((analytics?.action_completion_rate ?? 0) * 100)}%`
+              : t("analytics.noDataValue")}
           </p>
         </div>
         <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
@@ -113,40 +139,74 @@ export function AnalyticsPanel({
           </p>
           <p className="mt-1 font-mono text-lg font-semibold text-amber-600 dark:text-amber-400">
             {analytics?.avg_speed_to_follow_up_seconds != null
-              ? `${Math.round(analytics.avg_speed_to_follow_up_seconds)}s`
-              : "N/A"}
+              ? formatHumanDuration(analytics.avg_speed_to_follow_up_seconds)
+              : t("analytics.noDataValue")}
           </p>
         </div>
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <div className="rounded-xl border border-stone-200 bg-stone-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
-          <p className="text-xs font-semibold text-stone-800 dark:text-zinc-200">
-            {t("analytics.volume14Day")}
-          </p>
-          {recentDays.length === 0 ? (
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-stone-800 dark:text-zinc-200">
+              {t("analytics.volume14Day")}
+            </p>
+            <div className="inline-flex rounded-full border border-stone-200 bg-white p-0.5 dark:border-zinc-700 dark:bg-zinc-900">
+              <button
+                type="button"
+                aria-pressed={chartMetric === "minutes"}
+                onClick={() => setChartMetric("minutes")}
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+                  chartMetric === "minutes"
+                    ? "bg-indigo-600 text-white"
+                    : "text-stone-600 dark:text-zinc-400"
+                }`}
+              >
+                {t("analytics.metricMinutes")}
+              </button>
+              <button
+                type="button"
+                aria-pressed={chartMetric === "meetings"}
+                onClick={() => setChartMetric("meetings")}
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+                  chartMetric === "meetings"
+                    ? "bg-indigo-600 text-white"
+                    : "text-stone-600 dark:text-zinc-400"
+                }`}
+              >
+                {t("analytics.metricMeetings")}
+              </button>
+            </div>
+          </div>
+          {!hasAnyActivity ? (
             <p className="mt-3 text-xs text-stone-500 dark:text-zinc-400">
               {t("analytics.emptyDays")}
             </p>
           ) : (
-            <div className="mt-3 flex h-24 items-end gap-2">
-              {recentDays.map((day) => {
-                const value = Math.max(day.total_minutes, day.meeting_count);
-                const heightPct = Math.max(12, Math.round((value / maxDayMinutes) * 100));
+            <div className="mt-3 flex h-24 items-end gap-1.5">
+              {recentDays.map((day, idx) => {
+                const value =
+                  chartMetric === "minutes" ? day.total_minutes : day.meeting_count;
+                const heightPct =
+                  value <= 0 ? 0 : Math.max(8, Math.round((value / maxDayMetric) * 100));
                 return (
                   <div
                     key={day.date}
                     className="flex flex-1 flex-col items-center gap-1"
-                    title={`${day.date}: ${day.meeting_count} meetings (${day.total_minutes.toFixed(1)} min)`}
+                    title={`${day.date}: ${t("analytics.callsSuffix", { count: day.meeting_count })} (${day.total_minutes.toFixed(1)} min)`}
                   >
                     <div className="flex h-16 w-full items-end justify-center">
-                      <div
-                        className="w-full max-w-6 rounded-t bg-indigo-500/80 transition-all"
-                        style={{ height: `${heightPct}%` }}
-                      />
+                      {heightPct > 0 ? (
+                        <div
+                          className="w-full max-w-5 rounded-t bg-indigo-500/80 transition-all"
+                          style={{ height: `${heightPct}%` }}
+                        />
+                      ) : (
+                        <div className="h-[2px] w-full max-w-5 rounded bg-stone-200 dark:bg-zinc-800" />
+                      )}
                     </div>
-                    <span className="font-mono text-[10px] text-stone-500 dark:text-zinc-400">
-                      {day.date.slice(5)}
+                    <span className="font-mono text-[9px] text-stone-500 dark:text-zinc-400">
+                      {idx % 2 === 0 ? day.date.slice(5) : ""}
                     </span>
                   </div>
                 );
@@ -165,7 +225,13 @@ export function AnalyticsPanel({
               {t("analytics.keywordTrackers")}
             </label>
           </div>
-          <div className="mt-2 flex gap-2">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              onApplyTrackers();
+            }}
+            className="mt-2 flex gap-2"
+          >
             <input
               id="analytics-keyword-trackers"
               aria-label={t("analytics.keywordTrackers")}
@@ -176,13 +242,12 @@ export function AnalyticsPanel({
               className="flex-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs text-stone-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
             <button
-              type="button"
-              onClick={onApplyTrackers}
+              type="submit"
               className="rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-stone-800 dark:bg-zinc-800 dark:hover:bg-zinc-700"
             >
               {t("analytics.updateTrackers")}
             </button>
-          </div>
+          </form>
           <div className="mt-3 flex flex-wrap gap-2">
             {(analytics?.tracker_hits ?? []).map((hit) => (
               <span

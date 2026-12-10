@@ -71,20 +71,23 @@ export function CommandPalette({
       return;
     }
     let active = true;
-    setSearching(true);
-    void onSearchMeetings(trimmed)
-      .then((hits) => {
-        if (active) {
-          setResults(hits);
-        }
-      })
-      .finally(() => {
-        if (active) {
-          setSearching(false);
-        }
-      });
+    const timer = window.setTimeout(() => {
+      setSearching(true);
+      void onSearchMeetings(trimmed)
+        .then((hits) => {
+          if (active) {
+            setResults(hits);
+          }
+        })
+        .finally(() => {
+          if (active) {
+            setSearching(false);
+          }
+        });
+    }, 180);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
   }, [isOpen, onSearchMeetings, query]);
 
@@ -253,7 +256,7 @@ export function CommandPalette({
                           )}
                         </div>
                         <span className="shrink-0 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-400">
-                          {hit.meeting.status}
+                          {t(`status.${hit.meeting.status}`)}
                         </span>
                       </button>
                     </li>

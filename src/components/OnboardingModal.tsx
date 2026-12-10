@@ -558,7 +558,7 @@ export function OnboardingModal({
                     <option value="auto">{t("history.packAuto")}</option>
                     {(activeRuntime?.available_packs ?? []).map((pack) => (
                       <option key={pack.id} value={pack.id}>
-                        {pack.name} ({pack.stt_component} + {pack.llm_component})
+                        {pack.name}
                       </option>
                     ))}
                   </select>
@@ -669,7 +669,7 @@ export function OnboardingModal({
                     <p className="mt-0.5 truncate font-semibold text-stone-900 dark:text-zinc-100">
                       {activeRuntime?.llm_model_ready
                         ? activeRuntime.selected_pack.llm_component
-                        : `~${activeRuntime?.llm_model_size_mb ?? 1930} MB GGUF`}
+                        : `${((activeRuntime?.llm_model_size_mb ?? 1930) / 1000).toFixed(1)} GB`}
                     </p>
                   </div>
                   <div className="rounded-xl border border-stone-200/80 bg-white/80 px-3 py-2 text-[11px] dark:border-zinc-800 dark:bg-zinc-950/70">

@@ -88,7 +88,7 @@ export function MenuHeader({
   return (
     <header
       data-tauri-drag-region
-      className="sticky top-0 z-20 border-b border-[#E8E6E1] bg-[#FAF9F6]/90 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-950/90"
+      className="sticky top-0 z-20 border-b border-[#E8E6E1] bg-[#FAF9F6]/95 dark:border-zinc-800 dark:bg-zinc-950/95"
     >
       <div
         data-tauri-drag-region

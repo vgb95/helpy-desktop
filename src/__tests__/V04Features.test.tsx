@@ -45,28 +45,23 @@ describe("Helpy v0.4 Commercial Platform, Bilingual i18n, Bundled Local & Web Sy
     render(<App client={client} />);
 
     const dialog = await waitFor(() =>
-      screen.getByRole("dialog", { name: /Helpy Setup Wizard/i })
+      screen.getByRole("dialog", { name: /Helpy Welcome Setup/i })
     );
 
     expect(
-      within(dialog).getByText(/Bundled Private Local Engine \(EU \/ ZDR\)/i)
+      within(dialog).getByText(/Private on this Mac/i)
     ).toBeInTheDocument();
-    expect(within(dialog).getByText(/8 CPU cores/i)).toBeInTheDocument();
-    expect(within(dialog).getByText(/16 GB RAM/i)).toBeInTheDocument();
-    expect(within(dialog).getByText(/4 thread cap/i)).toBeInTheDocument();
-    expect(
-      within(dialog).getByText(/0 MB idle LLM RAM during calls/i)
-    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/16 GB/i)).toBeInTheDocument();
 
     fireEvent.click(
       within(dialog).getByRole("button", {
-        name: /Bundled Private Local Engine \(EU \/ ZDR\)/i,
+        name: /Private on this Mac/i,
       })
     );
     fireEvent.click(within(dialog).getByRole("button", { name: /Continue/i }));
 
     fireEvent.click(
-      within(dialog).getByRole("button", { name: /Prepare Local Bundle/i })
+      within(dialog).getByRole("button", { name: /Download & Activate AI/i })
     );
 
     await waitFor(() => {
@@ -74,7 +69,7 @@ describe("Helpy v0.4 Commercial Platform, Bilingual i18n, Bundled Local & Web Sy
       expect(within(dialog).getByTestId("onboarding-bundle-ready")).toBeInTheDocument();
     });
 
-    fireEvent.click(within(dialog).getByRole("button", { name: /Complete Setup/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /Finish Setup/i }));
 
     await waitFor(() => {
       expect(saveSettingsSpy).toHaveBeenCalledWith(
@@ -84,7 +79,7 @@ describe("Helpy v0.4 Commercial Platform, Bilingual i18n, Bundled Local & Web Sy
         })
       );
       expect(
-        screen.queryByRole("dialog", { name: /Helpy Setup Wizard/i })
+        screen.queryByRole("dialog", { name: /Helpy Welcome Setup/i })
       ).not.toBeInTheDocument();
     });
   });
@@ -101,7 +96,7 @@ describe("Helpy v0.4 Commercial Platform, Bilingual i18n, Bundled Local & Web Sy
 
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: /Sign in to Helpy/i })
+        screen.getByRole("heading", { name: /Activate Helpy v1/i })
       ).toBeInTheDocument();
     });
 
@@ -113,9 +108,10 @@ describe("Helpy v0.4 Commercial Platform, Bilingual i18n, Bundled Local & Web Sy
     expect(screen.queryByRole("button", { name: /Local Guest/i })).not.toBeInTheDocument();
 
     expect(
-      screen.getByRole("link", { name: /Get started on Web Portal/i })
-    ).toHaveAttribute("href", "http://127.0.0.1:8787/signup");
+      screen.getByRole("link", { name: /Get Helpy v1 for €7\.99/i })
+    ).toHaveAttribute("href", "http://127.0.0.1:8787/#pricing");
 
+    fireEvent.click(screen.getByRole("tab", { name: /Account Sign In/i }));
     fireEvent.change(screen.getByLabelText(/Email or Username/i), {
       target: { value: "alex@company.com" },
     });
@@ -133,7 +129,7 @@ describe("Helpy v0.4 Commercial Platform, Bilingual i18n, Bundled Local & Web Sy
       expect(
         screen.getByRole("complementary", { name: /Workspace navigation/i })
       ).toBeInTheDocument();
-      expect(screen.getByTestId("trial-days-badge")).toHaveTextContent("14d Trial");
+      expect(screen.getByTestId("trial-days-badge")).toHaveTextContent("v1");
     });
   });
 
@@ -167,11 +163,11 @@ describe("Helpy v0.4 Commercial Platform, Bilingual i18n, Bundled Local & Web Sy
       );
     });
 
-    // 2. PostMeetingView Create Share Link
+    // 2. PostMeetingView Share Recap Link
     fireEvent.click(screen.getByRole("button", { name: "Insights" }));
 
     const shareButton = await waitFor(() =>
-      screen.getByRole("button", { name: /Create Share Link/i })
+      screen.getByRole("button", { name: /Share Recap Link/i })
     );
     fireEvent.click(shareButton);
 

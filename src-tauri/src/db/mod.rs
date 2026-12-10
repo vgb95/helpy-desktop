@@ -26,6 +26,7 @@ impl Database {
         let mut conn = Connection::open(path)?;
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;
              PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA temp_store = MEMORY;
@@ -40,7 +41,10 @@ impl Database {
     /// Opens an isolated in-memory SQLite database with foreign keys enabled and runs migrations.
     pub fn open_in_memory() -> HelpyResult<Self> {
         let mut conn = Connection::open_in_memory()?;
-        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;",
+        )?;
         migrations::run_migrations(&mut conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),

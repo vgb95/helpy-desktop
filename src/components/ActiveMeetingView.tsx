@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Calendar,
   Check,
   ChevronDown,
   ChevronUp,
-  Cpu,
   FilePlus2,
   FileText,
+  MessageSquareText,
   Mic,
   Plus,
   Save,
@@ -50,6 +50,7 @@ interface ActiveMeetingViewProps {
     notes: string
   ) => Promise<void> | void;
   onStartMeeting: (title?: string | null) => void;
+  onStopMeeting?: () => void;
   onCreateSoloNote?: (title?: string | null) => void;
   onStartDictation?: (meetingId?: string | null) => void;
   onStopDictation?: (meetingId?: string | null) => void;
@@ -61,6 +62,39 @@ interface ActiveMeetingViewProps {
     segmentId: number
   ) => void | Promise<void>;
   onClearTranscript?: (meetingId: string) => void | Promise<void>;
+}
+
+function RecordingTimer({
+  startedAt,
+  endedAt,
+  isRecording,
+  className = "font-mono text-2xl font-bold tracking-tight text-[#181613] dark:text-zinc-100",
+  testId,
+}: {
+  startedAt: number;
+  endedAt: number | null;
+  isRecording: boolean;
+  className?: string;
+  testId?: string;
+}) {
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+
+  useEffect(() => {
+    if (!isRecording) {
+      return;
+    }
+    setNowSec(Math.floor(Date.now() / 1000));
+    const timer = window.setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isRecording, startedAt]);
+
+  return (
+    <span data-testid={testId} className={className}>
+      {formatTimer(startedAt, endedAt, nowSec)}
+    </span>
+  );
 }
 
 function formatTimer(
@@ -97,14 +131,15 @@ export function ActiveMeetingView({
   isRecording,
   isDictating = false,
   isAiGenerating = false,
-  settings,
-  runtimeStatus = null,
+  settings: _settings,
+  runtimeStatus: _runtimeStatus = null,
   upcomingEvent,
   preMeetingBrief,
   memoryRecall = null,
   onUpdateManualNotes,
   onSaveNoteSession,
   onStartMeeting,
+  onStopMeeting,
   onCreateSoloNote,
   onStartDictation,
   onStopDictation,
@@ -115,11 +150,12 @@ export function ActiveMeetingView({
   onClearTranscript,
 }: ActiveMeetingViewProps) {
   const { t } = useI18n();
-  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const [titleDraft, setTitleDraft] = useState(meeting?.title ?? "");
   const [titleDirty, setTitleDirty] = useState(false);
   const [notesDraft, setNotesDraft] = useState(meeting?.manual_notes ?? "");
-  const [liveMicRms, setLiveMicRms] = useState(initialAudioLevels.mic_rms);
+  const [hasMicSignal, setHasMicSignal] = useState(initialAudioLevels.mic_rms >= 0.0005);
+  const [micCheckElapsed, setMicCheckElapsed] = useState(false);
+  const [transcriptDrawerOpen, setTranscriptDrawerOpen] = useState(false);
   const [transcriptExpanded, setTranscriptExpanded] = useState(true);
   const [isSavingExplicit, setIsSavingExplicit] = useState(false);
   const [confirmDeleteNote, setConfirmDeleteNote] = useState(false);
@@ -133,6 +169,7 @@ export function ActiveMeetingView({
   const notesDraftRef = useRef(notesDraft);
   notesDraftRef.current = notesDraft;
   const notesDebounceRef = useRef<number | null>(null);
+  const titleDebounceRef = useRef<number | null>(null);
   const lastLocalSentNotesRef = useRef<string>(meeting?.manual_notes ?? "");
   const lastServerNotesRef = useRef<string>(meeting?.manual_notes ?? "");
   const notesTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -144,9 +181,14 @@ export function ActiveMeetingView({
       setTitleDraft(meeting?.title ?? "");
       setTitleDirty(false);
       setConfirmDeleteNote(false);
+      setTranscriptDrawerOpen(false);
       if (notesDebounceRef.current !== null) {
         window.clearTimeout(notesDebounceRef.current);
         notesDebounceRef.current = null;
+      }
+      if (titleDebounceRef.current !== null) {
+        window.clearTimeout(titleDebounceRef.current);
+        titleDebounceRef.current = null;
       }
       const nextNotes = meeting?.manual_notes ?? "";
       lastLocalSentNotesRef.current = nextNotes;
@@ -210,22 +252,29 @@ export function ActiveMeetingView({
       if (notesDebounceRef.current !== null) {
         window.clearTimeout(notesDebounceRef.current);
       }
+      if (titleDebounceRef.current !== null) {
+        window.clearTimeout(titleDebounceRef.current);
+      }
     };
   }, []);
 
   useEffect(() => {
     if (!isRecording) {
+      setMicCheckElapsed(false);
+      setHasMicSignal(initialAudioLevels.mic_rms >= 0.0005);
       return;
     }
+    setHasMicSignal(initialAudioLevels.mic_rms >= 0.0005);
+    setMicCheckElapsed(false);
+    const warnTimer = window.setTimeout(() => {
+      setMicCheckElapsed(true);
+    }, 4000);
     let mounted = true;
-    const timer = window.setInterval(() => {
-      setNowSec(Math.floor(Date.now() / 1000));
-    }, 1000);
     let unlisten: (() => void) | undefined;
     void client
       .onAudioLevels((levels) => {
-        if (mounted) {
-          setLiveMicRms(levels.mic_rms);
+        if (mounted && levels.mic_rms >= 0.0005) {
+          setHasMicSignal(true);
         }
       })
       .then((fn) => {
@@ -233,12 +282,12 @@ export function ActiveMeetingView({
       });
     return () => {
       mounted = false;
-      window.clearInterval(timer);
+      window.clearTimeout(warnTimer);
       if (unlisten) {
         unlisten();
       }
     };
-  }, [client, isRecording]);
+  }, [client, initialAudioLevels.mic_rms, isRecording]);
 
   const handleExplicitSave = useCallback(async () => {
     if (!meeting) {
@@ -247,6 +296,10 @@ export function ActiveMeetingView({
     if (notesDebounceRef.current !== null) {
       window.clearTimeout(notesDebounceRef.current);
       notesDebounceRef.current = null;
+    }
+    if (titleDebounceRef.current !== null) {
+      window.clearTimeout(titleDebounceRef.current);
+      titleDebounceRef.current = null;
     }
     setIsSavingExplicit(true);
     setSaveStatusKey("meeting.saving");
@@ -297,7 +350,37 @@ export function ActiveMeetingView({
       lastLocalSentNotesRef.current = value;
       onUpdateManualNotes(targetId, value);
       setSaveStatusKey("meeting.savedLocally");
-    }, 120);
+    }, 650);
+  };
+
+  const handleTitleChange = (nextTitle: string) => {
+    titleDraftRef.current = nextTitle;
+    setTitleDraft(nextTitle);
+    setTitleDirty(true);
+    if (!meeting) {
+      return;
+    }
+    setSaveStatusKey("meeting.saving");
+    if (titleDebounceRef.current !== null) {
+      window.clearTimeout(titleDebounceRef.current);
+    }
+    const targetId = meeting.id;
+    titleDebounceRef.current = window.setTimeout(() => {
+      titleDebounceRef.current = null;
+      const cleanTitle = titleDraftRef.current;
+      const latestNotes = notesDraftRef.current;
+      if (onSaveNoteSession) {
+        void Promise.resolve(onSaveNoteSession(targetId, cleanTitle, latestNotes)).then(
+          () => {
+            setTitleDirty(false);
+            setSaveStatusKey("meeting.saved");
+          }
+        );
+      } else {
+        setTitleDirty(false);
+        setSaveStatusKey("meeting.savedLocally");
+      }
+    }, 650);
   };
 
   const flushPendingNotes = useCallback(() => {
@@ -397,6 +480,11 @@ export function ActiveMeetingView({
     </section>
   );
 
+  const wordCount = useMemo(() => {
+    const trimmed = notesDraft.trim();
+    return trimmed ? trimmed.split(/\s+/).length : 0;
+  }, [notesDraft]);
+
   if (!meeting) {
     return (
       <div className="space-y-6">
@@ -416,16 +504,6 @@ export function ActiveMeetingView({
               </p>
             </div>
           </div>
-          {onStartDictation && (
-            <button
-              type="button"
-              onClick={() => onStartDictation(null)}
-              className="inline-flex items-center gap-2 rounded-full border border-[#0A66FF]/30 bg-[#0A66FF]/10 px-4 py-2 text-xs font-semibold text-[#0A66FF] transition hover:-translate-y-0.5 hover:bg-[#0A66FF]/15 dark:text-sky-300"
-            >
-              <Mic className="h-3.5 w-3.5" aria-hidden="true" />
-              {t("meeting.dictateNoteCta")}
-            </button>
-          )}
         </section>
 
         {calendarCard}
@@ -501,28 +579,31 @@ export function ActiveMeetingView({
   }
 
   const safeSegments = segments ?? [];
-  const timerDisplay = formatTimer(meeting.started_at, meeting.ended_at, nowSec);
-  const sttDisplayName =
-    settings.stt_backend === "bundled_local"
-      ? runtimeStatus?.stt_model_ready
-        ? "whisper-metal"
-        : "apple-speech"
-      : settings.stt_backend;
-  const elapsedSec = Math.max(0, nowSec - meeting.started_at);
   const showLowMicWarning =
-    isRecording && elapsedSec >= 4 && liveMicRms < 0.0005 && safeSegments.length === 0;
+    isRecording && micCheckElapsed && !hasMicSignal && safeSegments.length === 0;
   const canEnhanceNotes =
     !isRecording &&
     !isAiGenerating &&
     (notesDraft.trim().length > 0 || safeSegments.length > 0);
   const memoryMatches = memoryRecall?.matches ?? [];
   const hasInsights = Boolean(meeting.insights_json);
+  const showRightRail =
+    isRecording ||
+    isAiGenerating ||
+    safeSegments.length > 0 ||
+    memoryMatches.length > 0 ||
+    transcriptDrawerOpen;
+
+  const applyStarterTemplate = (body: string) => {
+    handleNotesChange(body);
+    notesTextareaRef.current?.focus();
+  };
 
   return (
     <div className="space-y-5">
       {isRecording && (
         <div
-          className={`flex items-center justify-between rounded-2xl border px-4 py-2.5 text-xs ${
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-xs ${
             isDictating
               ? "border-[#0A66FF]/35 bg-[#0A66FF]/10 text-[#0A66FF] dark:text-sky-200"
               : "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-200"
@@ -536,16 +617,38 @@ export function ActiveMeetingView({
             />
             {isDictating ? t("meeting.dictateHint") : t("meeting.recordingHud")}
           </span>
-          <span className="font-mono text-xs">{timerDisplay}</span>
+          <div className="flex items-center gap-3">
+            <RecordingTimer
+              startedAt={meeting.started_at}
+              endedAt={meeting.ended_at}
+              isRecording={isRecording}
+              className="font-mono text-xs font-semibold"
+            />
+            {!isDictating && onStopMeeting && (
+              <button
+                type="button"
+                data-testid="active-stop-summarize-button"
+                onClick={onStopMeeting}
+                className="inline-flex items-center gap-1.5 rounded-full bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white shadow-2xs transition hover:bg-rose-500"
+              >
+                <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                {t("meeting.stopAndSummarize")}
+              </button>
+            )}
+          </div>
         </div>
       )}
 
       {calendarCard}
 
-      {/* Split-Pane Notion / Granola Document Workspace */}
-      <div className="grid gap-5 lg:grid-cols-12">
-        {/* Left Pane: Notion-Style Editable Title + Sheet + Explicit Save + Dictation */}
-        <section className="flex flex-col rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-2xs lg:col-span-7 dark:border-zinc-800 dark:bg-zinc-900/85">
+      {/* Adaptive Focus Workspace: Single centered sheet when quiet, split-pane when active */}
+      <div className={showRightRail ? "grid gap-5 lg:grid-cols-12" : "mx-auto max-w-3xl"}>
+        {/* Left/Primary Pane: Notion-Style Editable Title + Sheet + Explicit Save + Dictation */}
+        <section
+          className={`flex flex-col rounded-3xl border border-[#E8E6E1] bg-white p-7 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/85 ${
+            showRightRail ? "lg:col-span-8" : "w-full"
+          }`}
+        >
           {/* Document Header: Title Input + Segmented Notes/Summary Switcher + Explicit Save */}
           <div className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-[#E8E6E1] pb-3.5 dark:border-zinc-800">
             <div className="min-w-0 flex-1">
@@ -554,19 +657,24 @@ export function ActiveMeetingView({
                 data-testid="note-title-input"
                 aria-label={t("meeting.titlePlaceholder")}
                 value={titleDraft}
-                onChange={(e) => {
-                  const nextTitle = e.target.value;
-                  titleDraftRef.current = nextTitle;
-                  setTitleDraft(nextTitle);
-                  setTitleDirty(true);
-                  setSaveStatusKey("meeting.saving");
-                }}
+                onChange={(e) => handleTitleChange(e.target.value)}
                 placeholder={t("meeting.titlePlaceholder")}
                 className="w-full bg-transparent text-2xl font-bold tracking-tight text-[#181613] placeholder:text-stone-300 focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-600"
               />
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {!showRightRail && (
+                <button
+                  type="button"
+                  data-testid="toggle-transcript-drawer-button"
+                  onClick={() => setTranscriptDrawerOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[#E8E6E1] bg-white px-3 py-1.5 text-xs font-medium text-[#57544f] transition hover:bg-[#FAF9F6] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                >
+                  <MessageSquareText className="h-3.5 w-3.5 text-[#0A66FF]" aria-hidden="true" />
+                  <span>{t("meeting.transcriptToggle")}</span>
+                </button>
+              )}
               {hasInsights && onOpenInsights && (
                 <div
                   data-testid="session-view-switcher"
@@ -791,6 +899,38 @@ export function ActiveMeetingView({
             </div>
           </div>
 
+          {!notesDraft.trim() && !isRecording && !isDictating && (
+            <div
+              data-testid="quick-starters-row"
+              className="mb-3 flex flex-wrap items-center gap-1.5"
+            >
+              <span className="text-[11px] font-medium text-[#6f6c66] dark:text-zinc-400">
+                {t("meeting.quickStartersTitle")}
+              </span>
+              <button
+                type="button"
+                onClick={() => applyStarterTemplate(t("meeting.starterClientCallBody"))}
+                className="rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-2.5 py-1 text-[11px] font-medium text-[#181613] transition hover:border-[#0A66FF]/40 hover:text-[#0A66FF] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+              >
+                {t("meeting.starterClientCall")}
+              </button>
+              <button
+                type="button"
+                onClick={() => applyStarterTemplate(t("meeting.starterOneOnOneBody"))}
+                className="rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-2.5 py-1 text-[11px] font-medium text-[#181613] transition hover:border-[#0A66FF]/40 hover:text-[#0A66FF] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+              >
+                {t("meeting.starterOneOnOne")}
+              </button>
+              <button
+                type="button"
+                onClick={() => applyStarterTemplate(t("meeting.starterMemoBody"))}
+                className="rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-2.5 py-1 text-[11px] font-medium text-[#181613] transition hover:border-[#0A66FF]/40 hover:text-[#0A66FF] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+              >
+                {t("meeting.starterMemo")}
+              </button>
+            </div>
+          )}
+
           <textarea
             ref={notesTextareaRef}
             id="manual-notes-editor"
@@ -802,53 +942,85 @@ export function ActiveMeetingView({
             placeholder={t("meeting.manualNotesPlaceholder")}
             className="min-h-[340px] w-full flex-1 rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 font-sans text-[15px] leading-relaxed text-[#181613] placeholder:text-stone-400 focus:border-[#0A66FF] focus:bg-white focus:outline-none dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-950"
           />
+
+          <div className="mt-2.5 flex items-center justify-between text-[11px] text-[#6f6c66] dark:text-zinc-500">
+            <span>{t("meeting.wordsCount", { count: wordCount })}</span>
+            {isAiGenerating && (
+              <span className="inline-flex items-center gap-1.5 font-medium text-[#0A66FF]">
+                <Sparkles className="h-3 w-3 animate-pulse" aria-hidden="true" />
+                {t("meeting.generatingCardTitle")}
+              </span>
+            )}
+          </div>
         </section>
 
-        {/* Right Pane: Telemetry HUD + Live Transcript + Cross-Meeting Memory */}
-        <div className="space-y-5 lg:col-span-5">
-          <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/85">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span
-                  data-testid="meeting-timer"
-                  className="font-mono text-2xl font-bold tracking-tight text-[#181613] dark:text-zinc-100"
-                >
-                  {timerDisplay}
-                </span>
-                <span className="max-w-[180px] truncate rounded-md bg-[#FAF9F6] px-2 py-0.5 text-xs font-medium text-[#57544f] dark:bg-zinc-800 dark:text-zinc-300">
-                  {titleDraft.trim() || meeting.title || t("meeting.untitledMeeting")}
-                </span>
-              </div>
-            </div>
-
-            <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-2.5 py-1 text-[11px] text-[#57544f] dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-400">
-              <Cpu className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
-              <span>
-                {t("meeting.llmUnloadedBadge", {
-                  backend: sttDisplayName,
-                  model: settings.stt_model,
-                })}
-              </span>
-            </div>
-
-            {showLowMicWarning && (
-              <div
-                role="status"
-                className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200"
+        {/* Right Pane: Shown when recording, transcript has content, memory recalled, or toggled open */}
+        {showRightRail && (
+          <div className="space-y-5 lg:col-span-4">
+            {isAiGenerating && (
+              <section
+                data-testid="ai-generating-shimmer"
+                className="rounded-3xl border border-[#0A66FF]/25 bg-[#0A66FF]/5 p-5 dark:bg-zinc-900/85"
               >
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{t("meeting.lowMicWarning")}</span>
-              </div>
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#0A66FF] dark:text-sky-300">
+                  <Sparkles className="h-4 w-4 animate-pulse" aria-hidden="true" />
+                  <span>{t("meeting.generatingCardTitle")}</span>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[#57544f] dark:text-zinc-400">
+                  {t("meeting.generatingCardSubtitle")}
+                </p>
+                <div className="mt-3 space-y-2">
+                  <div className="h-2.5 w-3/4 animate-pulse rounded-full bg-[#0A66FF]/15" />
+                  <div className="h-2.5 w-full animate-pulse rounded-full bg-[#0A66FF]/10" />
+                </div>
+              </section>
             )}
 
-            <div className="mt-3">
-              <AudioMeters
-                client={client}
-                initialLevels={initialAudioLevels}
-                isRecording={isRecording}
-              />
-            </div>
-          </section>
+            {(isRecording || safeSegments.length > 0) && (
+              <section className="rounded-3xl border border-[#E8E6E1] bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/85">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <RecordingTimer
+                      testId="meeting-timer"
+                      startedAt={meeting.started_at}
+                      endedAt={meeting.ended_at}
+                      isRecording={isRecording}
+                    />
+                    <span className="max-w-[160px] truncate rounded-md bg-[#FAF9F6] px-2 py-0.5 text-xs font-medium text-[#57544f] dark:bg-zinc-800 dark:text-zinc-300">
+                      {titleDraft.trim() || meeting.title || t("meeting.untitledMeeting")}
+                    </span>
+                  </div>
+                  {!isRecording && transcriptDrawerOpen && safeSegments.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setTranscriptDrawerOpen(false)}
+                      className="text-[11px] font-medium text-[#6f6c66] hover:text-[#181613] dark:text-zinc-400"
+                    >
+                      {t("onboarding.close")}
+                    </button>
+                  )}
+                </div>
+
+                {showLowMicWarning && (
+                  <div
+                    role="status"
+                    className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t("meeting.lowMicWarning")}</span>
+                  </div>
+                )}
+
+                <div className="mt-3">
+                  <AudioMeters
+                    client={client}
+                    initialLevels={initialAudioLevels}
+                    isRecording={isRecording}
+                    compact
+                  />
+                </div>
+              </section>
+            )}
 
           <section className="rounded-3xl border border-[#E8E6E1] bg-white shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/85">
             <div className="flex items-center justify-between px-5 py-3.5">
@@ -919,9 +1091,18 @@ export function ActiveMeetingView({
                           <span className="mr-2 font-mono text-[11px] text-stone-400 dark:text-zinc-500">
                             {formatOffsetMs(seg.start_ms)} - {formatOffsetMs(seg.end_ms)}
                           </span>
-                          <span className="text-xs leading-relaxed text-[#181613] dark:text-zinc-200">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleNotesChange(
+                                `${notesDraft.trim() ? `${notesDraft}\n` : ""}> ${seg.text}`
+                              )
+                            }
+                            title={t("meeting.clickToInsertQuote")}
+                            className="text-left text-xs leading-relaxed text-[#181613] transition hover:text-[#0A66FF] dark:text-zinc-200 dark:hover:text-sky-300"
+                          >
                             {seg.text}
-                          </span>
+                          </button>
                         </div>
                         {onDeleteTranscriptSegment && (
                           <button
@@ -985,6 +1166,7 @@ export function ActiveMeetingView({
             </section>
           )}
         </div>
+        )}
       </div>
     </div>
   );

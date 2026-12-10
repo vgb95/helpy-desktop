@@ -66,6 +66,16 @@ CREATE INDEX IF NOT EXISTS idx_meetings_started_at ON meetings(started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_transcript_segments_meeting_id ON transcript_segments(meeting_id, start_ms, id);
 CREATE INDEX IF NOT EXISTS idx_dispatch_logs_meeting_id ON dispatch_logs(meeting_id);
 
+CREATE TABLE IF NOT EXISTS contacts (
+    id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    organization TEXT,
+    source TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_contacts_email ON contacts(email);
+
 -- v0.2 Extension Hook (sqlite-vec):
 -- Migration v2 will load the sqlite-vec extension and create a vector virtual table
 -- for semantic retrieval alongside FTS5 lexical search, for example:
@@ -116,6 +126,19 @@ pub fn run_migrations(conn: &mut Connection) -> HelpyResult<()> {
         )?;
         tx.commit()?;
     }
+
+    // Ensure contacts directory table exists even for DBs created before it was in MIGRATION_V1_SQL.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS contacts (
+            id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            email TEXT NOT NULL,
+            organization TEXT,
+            source TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_contacts_email ON contacts(email);",
+    )?;
 
     Ok(())
 }

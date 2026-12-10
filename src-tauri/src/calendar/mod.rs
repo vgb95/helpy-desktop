@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
@@ -428,18 +430,36 @@ pub fn build_outlook_calendar_url(event: &CalendarEventAction) -> String {
     format!("https://outlook.live.com/calendar/0/deeplink/compose?{query}")
 }
 
+const EVENTKIT_CONTACT_CACHE_TTL_SECS: u64 = 300;
+
 /// Searches upcoming macOS EventKit calendar attendees matching `query`, returning
 /// `(display_name, email, event_title)` tuples. Never fails or blocks on missing permissions.
+/// Results from EventKit are cached for 5 minutes so email-card mounts do not re-scan EventKit.
 pub fn search_attendee_contacts(query: &str) -> Vec<(String, String, String)> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
 
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<CalendarEvent>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+
+    if let Ok(guard) = cache.lock() {
+        if let Some((fetched_at, ref cached_events)) = *guard {
+            if fetched_at.elapsed().as_secs() < EVENTKIT_CONTACT_CACHE_TTL_SECS {
+                return search_attendee_contacts_from_events(trimmed, cached_events);
+            }
+        }
+    }
+
     let resp = match MacOsEventKitProvider::new().upcoming_events(30 * 86_400, 30 * 86_400) {
         Ok(r) if r.status == "ok" => r,
         _ => return Vec::new(),
     };
+
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), resp.events.clone()));
+    }
 
     search_attendee_contacts_from_events(trimmed, &resp.events)
 }

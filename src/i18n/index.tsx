@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
 import enMessages from "./en.json";
 import esMessages from "./es.json";
 import type { UiLanguage } from "../types";
@@ -64,11 +64,19 @@ export function I18nProvider({
   onChangeLanguage,
   children,
 }: I18nProviderProps) {
-  const value: I18nContextValue = {
-    language,
-    setLanguage: onChangeLanguage,
-    t: (key, vars) => t(key, vars, language),
-  };
+  const translate = useCallback(
+    (key: string, vars?: Record<string, string | number>) => t(key, vars, language),
+    [language]
+  );
+
+  const value = useMemo<I18nContextValue>(
+    () => ({
+      language,
+      setLanguage: onChangeLanguage,
+      t: translate,
+    }),
+    [language, onChangeLanguage, translate]
+  );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }

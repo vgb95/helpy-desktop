@@ -94,6 +94,7 @@ pub struct WhisperLocalStt {
     pub language: String,
     pub initial_prompt: Option<String>,
     pub custom_vocabulary: Option<String>,
+    pub max_threads: Option<usize>,
     rolling_context: Arc<Mutex<String>>,
     active_handle: Option<LoadedWhisperHandle>,
 }
@@ -114,6 +115,7 @@ impl WhisperLocalStt {
             language: "auto".to_string(),
             initial_prompt: None,
             custom_vocabulary: None,
+            max_threads: None,
             rolling_context: Arc::new(Mutex::new(String::new())),
             active_handle: None,
         }
@@ -145,6 +147,11 @@ impl WhisperLocalStt {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
+        self
+    }
+
+    pub fn with_max_threads(mut self, threads: usize) -> Self {
+        self.max_threads = Some(threads.clamp(1, 8));
         self
     }
 
@@ -236,9 +243,11 @@ impl SttEngine for WhisperLocalStt {
         write_16khz_mono_wav(temp_wav.path(), &burst.samples)?;
 
         let combined_prompt = self.build_combined_prompt();
-        let threads = std::thread::available_parallelism()
-            .map(|n| (n.get() / 2).clamp(4, 8))
-            .unwrap_or(4);
+        let threads = self.max_threads.unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| (n.get() / 2).clamp(2, 4))
+                .unwrap_or(4)
+        });
 
         let mut cmd = Command::new(&handle.binary_path);
         if let Some(bin_dir) = handle.binary_path.parent() {
@@ -263,9 +272,9 @@ impl SttEngine for WhisperLocalStt {
                     .arg("-t")
                     .arg(threads.to_string())
                     .arg("-bs")
-                    .arg("5")
+                    .arg("1")
                     .arg("-bo")
-                    .arg("5")
+                    .arg("1")
                     .arg("-fa")
                     .arg("--suppress-nst");
                 if let Some(ref prompt) = combined_prompt {

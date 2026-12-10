@@ -72,7 +72,7 @@ describe("Helpy Wave 2 Track 3B Smart Action Cards, Contact Picker & Transcripti
 
     await waitFor(() => {
       expect(screen.getByTestId("ai-engine-pill")).toHaveTextContent(
-        "Local AI · qwen2.5-7b-instruct"
+        "Private AI on Mac"
       );
       expect(screen.getByTestId("smart-action-cards")).toBeInTheDocument();
       expect(searchContactsSpy).toHaveBeenCalledWith("Noelia");
@@ -206,12 +206,12 @@ describe("Helpy Wave 2 Track 3B Smart Action Cards, Contact Picker & Transcripti
     const calTile = await waitFor(() =>
       screen.getByTestId("smart-calendar-tile-0")
     );
-    expect(calTile).toHaveTextContent("OCT");
+    expect(calTile).toHaveTextContent("Oct");
     expect(calTile).toHaveTextContent("10");
     expect(calTile).toHaveTextContent("12:00");
 
     expect(screen.getByTestId("ai-engine-pill")).toHaveTextContent(
-      "Cloud AI · openrouter/free"
+      "Cloud AI"
     );
 
     const titleInput = screen.getByTestId("smart-calendar-title-input-0");
@@ -223,7 +223,7 @@ describe("Helpy Wave 2 Track 3B Smart Action Cards, Contact Picker & Transcripti
       ["Apple Calendar", "apple_calendar"],
       ["Google Calendar", "google_calendar"],
       ["Outlook Calendar", "outlook_calendar"],
-      ["Export .ics", "ics"],
+      ["Download Invite (.ics)", "ics"],
     ] as const) {
       fireEvent.click(within(calCard).getByRole("button", { name: buttonLabel }));
       await waitFor(() => {
@@ -263,12 +263,12 @@ describe("Helpy Wave 2 Track 3B Smart Action Cards, Contact Picker & Transcripti
       expect(screen.getByTestId("upgrade-local-ai-button")).toBeInTheDocument();
     });
 
-    // Clicking Install / Upgrade Local AI opens Onboarding Studio
+    // Clicking Set Up Private AI opens Onboarding Studio
     fireEvent.click(screen.getByTestId("upgrade-local-ai-button"));
     const wizard = await waitFor(() =>
-      screen.getByRole("dialog", { name: /Helpy Setup Wizard/i })
+      screen.getByRole("dialog", { name: /Helpy Welcome Setup/i })
     );
-    fireEvent.click(within(wizard).getByRole("button", { name: /Close setup wizard/i }));
+    fireEvent.click(within(wizard).getByRole("button", { name: /Close setup/i }));
 
     // Navigate to History & Settings and persist stt_language = "es"
     fireEvent.click(screen.getByRole("button", { name: "History & Settings" }));
