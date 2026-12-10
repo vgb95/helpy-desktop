@@ -22,6 +22,7 @@ import type {
   HardwareProfile,
   LocalModelPack,
   LocalRuntimeStatus,
+  MacOsPermissionsStatus,
   Meeting,
   MeetingAnalytics,
   MeetingDetail,
@@ -64,6 +65,14 @@ export interface HelpyClient {
   updateManualNotes(meetingId: string, manualNotes: string): Promise<Meeting>;
   updateMeetingTitle(meetingId: string, title: string): Promise<Meeting>;
   deleteMeeting(meetingId: string): Promise<void>;
+  deleteTranscriptSegment(meetingId: string, segmentId: number): Promise<MeetingDetail>;
+  clearTranscript(meetingId: string): Promise<MeetingDetail>;
+  clearMeetingInsights(meetingId: string): Promise<MeetingDetail>;
+  syncMacOsContacts(): Promise<ResolvedContact[]>;
+  getMacOsPermissionsStatus(): Promise<MacOsPermissionsStatus>;
+  requestMacOsPermission(
+    kind: keyof MacOsPermissionsStatus
+  ): Promise<MacOsPermissionsStatus>;
   updateInsights(
     meetingId: string,
     insights: MeetingInsights,
@@ -206,6 +215,32 @@ class TauriHelpyClient implements HelpyClient {
 
   deleteMeeting(meetingId: string): Promise<void> {
     return invoke<void>("delete_meeting", { meetingId });
+  }
+
+  deleteTranscriptSegment(meetingId: string, segmentId: number): Promise<MeetingDetail> {
+    return invoke<MeetingDetail>("delete_transcript_segment", { meetingId, segmentId });
+  }
+
+  clearTranscript(meetingId: string): Promise<MeetingDetail> {
+    return invoke<MeetingDetail>("clear_transcript", { meetingId });
+  }
+
+  clearMeetingInsights(meetingId: string): Promise<MeetingDetail> {
+    return invoke<MeetingDetail>("clear_meeting_insights", { meetingId });
+  }
+
+  syncMacOsContacts(): Promise<ResolvedContact[]> {
+    return invoke<ResolvedContact[]>("sync_macos_contacts");
+  }
+
+  getMacOsPermissionsStatus(): Promise<MacOsPermissionsStatus> {
+    return invoke<MacOsPermissionsStatus>("get_macos_permissions_status");
+  }
+
+  requestMacOsPermission(
+    kind: keyof MacOsPermissionsStatus
+  ): Promise<MacOsPermissionsStatus> {
+    return invoke<MacOsPermissionsStatus>("request_macos_permission", { kind });
   }
 
   updateInsights(
@@ -2036,6 +2071,77 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       dispatchLogsByMeeting.delete(meetingId);
       actionChecksByMeeting.delete(meetingId);
       meetingProjects.delete(meetingId);
+    },
+
+    async deleteTranscriptSegment(
+      meetingId: string,
+      segmentId: number
+    ): Promise<MeetingDetail> {
+      const m = meetings.find((item) => item.id === meetingId);
+      if (!m) {
+        throw new Error(`Meeting ${meetingId} not found`);
+      }
+      const segs = segmentsByMeeting.get(meetingId) ?? [];
+      segmentsByMeeting.set(
+        meetingId,
+        segs.filter((s) => s.id !== segmentId)
+      );
+      return getDetail(meetingId);
+    },
+
+    async clearTranscript(meetingId: string): Promise<MeetingDetail> {
+      const m = meetings.find((item) => item.id === meetingId);
+      if (!m) {
+        throw new Error(`Meeting ${meetingId} not found`);
+      }
+      segmentsByMeeting.set(meetingId, []);
+      return getDetail(meetingId);
+    },
+
+    async clearMeetingInsights(meetingId: string): Promise<MeetingDetail> {
+      const m = meetings.find((item) => item.id === meetingId);
+      if (!m) {
+        throw new Error(`Meeting ${meetingId} not found`);
+      }
+      m.insights_json = null;
+      m.status = "IDLE";
+      m.last_error = null;
+      stateListeners.forEach((cb) => cb({ ...m }));
+      return getDetail(meetingId);
+    },
+
+    async syncMacOsContacts(): Promise<ResolvedContact[]> {
+      upsertContact("Noelia Garcia", "noelia@empresa.com", "Empresa", "macos_contacts");
+      return savedContacts.map((c) => ({ ...c }));
+    },
+
+    async getMacOsPermissionsStatus(): Promise<MacOsPermissionsStatus> {
+      return {
+        microphone: "granted",
+        screen_recording: "granted",
+        speech_recognition: "granted",
+        calendar: "granted",
+        contacts: savedContacts.some((c) => c.source === "macos_contacts")
+          ? "granted"
+          : "not_determined",
+      };
+    },
+
+    async requestMacOsPermission(
+      _kind: keyof MacOsPermissionsStatus
+    ): Promise<MacOsPermissionsStatus> {
+      if (_kind === "contacts") {
+        upsertContact("Noelia Garcia", "noelia@empresa.com", "Empresa", "macos_contacts");
+      }
+      return {
+        microphone: "granted",
+        screen_recording: "granted",
+        speech_recognition: "granted",
+        calendar: "granted",
+        contacts: savedContacts.some((c) => c.source === "macos_contacts")
+          ? "granted"
+          : "not_determined",
+      };
     },
 
     async updateInsights(

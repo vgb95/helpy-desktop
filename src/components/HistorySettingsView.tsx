@@ -22,6 +22,7 @@ import type {
   ExecutionMode,
   LlmBackendOption,
   LocalRuntimeStatus,
+  MacOsPermissionsStatus,
   Meeting,
   MeetingSearchResult,
   ModelPreset,
@@ -60,6 +61,11 @@ interface HistorySettingsViewProps {
   onTestLlm: () => Promise<string>;
   onProvisionLocalRuntime?: (packId?: string | null) => Promise<LocalRuntimeStatus>;
   onFactoryReset?: () => Promise<void>;
+  onDeleteMeeting?: (meetingId: string) => void | Promise<void>;
+  permissionsStatus?: MacOsPermissionsStatus | null;
+  onRequestPermission?: (
+    kind: keyof MacOsPermissionsStatus
+  ) => Promise<void> | void;
   onOpenOnboarding: () => void;
   onOpenTour?: () => void;
 }
@@ -203,11 +209,15 @@ export function HistorySettingsView({
   onTestLlm,
   onProvisionLocalRuntime,
   onFactoryReset,
+  onDeleteMeeting,
+  permissionsStatus = null,
+  onRequestPermission,
   onOpenOnboarding,
   onOpenTour,
 }: HistorySettingsViewProps) {
   const { setLanguage, t } = useI18n();
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmDeleteMeetingId, setConfirmDeleteMeetingId] = useState<string | null>(null);
   const [resetBusy, setResetBusy] = useState(false);
   const [activeSection, setActiveSection] = useState<SectionFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -563,11 +573,11 @@ export function HistorySettingsView({
               </li>
             ) : (
               displayedMeetings.map(({ meeting, snippet }) => (
-                <li key={meeting.id} className="py-3">
+                <li key={meeting.id} className="flex items-center justify-between gap-2 py-3">
                   <button
                     type="button"
                     onClick={() => onSelectMeeting(meeting.id)}
-                    className="flex w-full items-start justify-between gap-3 rounded-lg p-2 text-left hover:bg-stone-50 dark:hover:bg-zinc-800/70"
+                    className="flex min-w-0 flex-1 items-start justify-between gap-3 rounded-lg p-2 text-left hover:bg-stone-50 dark:hover:bg-zinc-800/70"
                   >
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium text-stone-900 dark:text-zinc-100">
@@ -583,6 +593,35 @@ export function HistorySettingsView({
                       {meeting.status}
                     </span>
                   </button>
+                  {onDeleteMeeting && (
+                    confirmDeleteMeetingId === meeting.id ? (
+                      <button
+                        type="button"
+                        data-testid={`history-confirm-delete-${meeting.id}`}
+                        onClick={() => {
+                          setConfirmDeleteMeetingId(null);
+                          void onDeleteMeeting(meeting.id);
+                        }}
+                        className="shrink-0 rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-500"
+                      >
+                        {t("history.confirmDeleteMeeting")}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={meeting.status === "RECORDING"}
+                        data-testid={`history-delete-${meeting.id}`}
+                        aria-label={t("sidebar.deleteItemAria", {
+                          title: meeting.title || t("history.untitledMeeting"),
+                        })}
+                        onClick={() => setConfirmDeleteMeetingId(meeting.id)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-stone-200 px-2.5 py-1.5 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-40 dark:border-zinc-700 dark:text-rose-400 dark:hover:bg-rose-500/15"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t("history.deleteMeetingButton")}</span>
+                      </button>
+                    )
+                  )}
                 </li>
               ))
             )}
@@ -747,6 +786,71 @@ export function HistorySettingsView({
             </p>
           )}
 
+          {audioReport && (
+            <p
+              data-testid="audio-diagnostic-feedback"
+              className="mt-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-700 dark:text-emerald-200"
+            >
+              {audioReport.message}
+            </p>
+          )}
+
+          {permissionsStatus && (
+            <div
+              data-testid="macos-permissions-card"
+              className="mt-4 rounded-xl border border-stone-200 bg-stone-50/70 p-4 dark:border-zinc-800 dark:bg-zinc-950/60"
+            >
+              <p className="text-xs font-semibold text-stone-900 dark:text-zinc-100">
+                {t("history.permissionsCardTitle")}
+              </p>
+              <p className="mt-0.5 text-[11px] text-stone-500 dark:text-zinc-400">
+                {t("history.permissionsCardSubtitle")}
+              </p>
+              <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                {(
+                  [
+                    ["microphone", t("onboarding.permMic")],
+                    ["speech_recognition", t("onboarding.permSpeech")],
+                    ["screen_recording", t("onboarding.permScreen")],
+                    ["calendar", t("onboarding.permCalendar")],
+                    ["contacts", t("onboarding.permContacts")],
+                  ] as Array<[keyof MacOsPermissionsStatus, string]>
+                ).map(([permKey, label]) => {
+                  const granted = permissionsStatus[permKey] === "granted";
+                  return (
+                    <div
+                      key={permKey}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-[11px] dark:border-zinc-800 dark:bg-zinc-900"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-stone-800 dark:text-zinc-200">
+                          {label}
+                        </p>
+                        <span
+                          className={
+                            granted
+                              ? "text-[10px] font-semibold text-emerald-600 dark:text-emerald-400"
+                              : "text-[10px] text-amber-600 dark:text-amber-400"
+                          }
+                        >
+                          {granted ? t("onboarding.permGranted") : t("onboarding.permPending")}
+                        </span>
+                      </div>
+                      {!granted && onRequestPermission && (
+                        <button
+                          type="button"
+                          onClick={() => void onRequestPermission(permKey)}
+                          className="shrink-0 rounded-md bg-[#0A66FF]/10 px-2 py-1 text-[10px] font-semibold text-[#0A66FF] hover:bg-[#0A66FF]/20 dark:text-sky-300"
+                        >
+                          {t("onboarding.permGrantOnce")}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           {audioReport && (
             <div
               data-testid="audio-diagnostic-report"

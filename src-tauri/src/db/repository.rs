@@ -312,17 +312,84 @@ impl MeetingRepository {
         Ok(updated)
     }
 
-    /// Deletes a meeting, its FTS5 entry, and cascading segments/dispatch logs.
+    /// Deletes a meeting, its FTS5 entry, project mapping, and cascading segments/dispatch logs.
     pub fn delete_meeting(&self, id: &str) -> HelpyResult<()> {
         let mut conn = self.db.lock_conn()?;
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM meetings_fts WHERE meeting_id = ?1", params![id])?;
+        let project_key = format!("meeting_project:{id}");
+        tx.execute("DELETE FROM app_settings WHERE key = ?1", params![project_key])?;
         let changed = tx.execute("DELETE FROM meetings WHERE id = ?1", params![id])?;
         if changed == 0 {
             return Err(HelpyError::NotFound(format!("meeting {id}")));
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Deletes a single transcript segment from a meeting and refreshes its FTS5 index.
+    pub fn delete_transcript_segment(
+        &self,
+        meeting_id: &str,
+        segment_id: i64,
+    ) -> HelpyResult<Meeting> {
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "DELETE FROM transcript_segments WHERE id = ?1 AND meeting_id = ?2",
+            params![segment_id, meeting_id],
+        )?;
+        if changed == 0 {
+            return Err(HelpyError::NotFound(format!(
+                "transcript_segment {segment_id} for meeting {meeting_id}"
+            )));
+        }
+        sync_meeting_fts_conn(&tx, meeting_id)?;
+        let updated = fetch_meeting_conn(&tx, meeting_id)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Deletes all transcript segments belonging to a meeting and refreshes FTS5.
+    pub fn clear_transcript(&self, meeting_id: &str) -> HelpyResult<Meeting> {
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        let _ = fetch_meeting_conn(&tx, meeting_id)?;
+        tx.execute(
+            "DELETE FROM transcript_segments WHERE meeting_id = ?1",
+            params![meeting_id],
+        )?;
+        sync_meeting_fts_conn(&tx, meeting_id)?;
+        let updated = fetch_meeting_conn(&tx, meeting_id)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Clears generated insights/summary for a meeting, resets status to IDLE, and refreshes FTS5.
+    pub fn clear_meeting_insights(&self, meeting_id: &str) -> HelpyResult<Meeting> {
+        let mut conn = self.db.lock_conn()?;
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE meetings
+             SET insights_json = NULL,
+                 status = 'IDLE',
+                 last_valid_status = NULL,
+                 last_error = NULL
+             WHERE id = ?1",
+            params![meeting_id],
+        )?;
+        if changed == 0 {
+            return Err(HelpyError::NotFound(format!("meeting {meeting_id}")));
+        }
+        let action_checks_key = format!("meeting_action_checks:{meeting_id}");
+        tx.execute(
+            "DELETE FROM app_settings WHERE key = ?1",
+            params![action_checks_key],
+        )?;
+        sync_meeting_fts_conn(&tx, meeting_id)?;
+        let updated = fetch_meeting_conn(&tx, meeting_id)?;
+        tx.commit()?;
+        Ok(updated)
     }
 
     /// Marks in-flight meetings interrupted by an unexpected shutdown as `FAILED`.

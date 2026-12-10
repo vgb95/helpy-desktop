@@ -40,7 +40,9 @@
     "refreshStatus": "Ya Pagué — Actualizar Estado",
     "refreshingStatus": "Actualizando Estado...",
     "subscriptionStillInactive": "La suscripción sigue pendiente de activación. Completa el pago en el Portal Web e inténtalo de nuevo.",
-    "signOut": "Cerrar Sesión"
+    "signOut": "Cerrar Sesión",
+    "switchLight": "Modo Claro",
+    "switchDark": "Modo Oscuro"
   },
   "onboarding": {
     "dialogLabel": "Asistente de Configuración de Helpy",
@@ -107,7 +109,22 @@
     "launching": "Iniciando...",
     "completeAndRunDemo": "Completar y Lanzar Demo de 2 Min",
     "saving": "Guardando...",
-    "completeSetup": "Completar Configuración"
+    "completeSetup": "Completar Configuración",
+    "appearanceTitle": "Apariencia",
+    "appearanceSubtitle": "Elige cómo se ve Helpy desde el primer momento",
+    "appearanceLight": "Claro",
+    "appearanceDark": "Oscuro",
+    "appearanceSystem": "Sistema",
+    "permissionsTitle": "Permisos de macOS (Se aprueban 1 sola vez)",
+    "permissionsSubtitle": "Autorízalos una vez para que Helpy nunca te interrumpa al grabar.",
+    "permMic": "Micrófono",
+    "permScreen": "Audio del Sistema (Llamadas)",
+    "permSpeech": "Dictado de Apple",
+    "permCalendar": "Calendario de Apple",
+    "permContacts": "Contactos de Apple (Opcional)",
+    "permGranted": "Concedido",
+    "permPending": "Pendiente",
+    "permGrantOnce": "Autorizar 1 vez"
   },
   "sidebar": {
     "navAriaLabel": "Navegación del espacio",
@@ -212,7 +229,14 @@
     "speakerMe": "Yo",
     "speakerOthers": "Otros",
     "memoryTitle": "Acuerdos Previos y Compromisos Abiertos",
-    "memoryEmpty": "Aún no hay acuerdos previos relacionados."
+    "memoryEmpty": "Aún no hay acuerdos previos relacionados.",
+    "newNoteButton": "Nueva nota",
+    "deleteNoteButton": "Eliminar nota",
+    "confirmDeleteNote": "Confirmar borrado",
+    "cancelDelete": "Cancelar",
+    "deleteSegmentAria": "Eliminar segmento de transcripción",
+    "clearTranscript": "Limpiar transcripción",
+    "dictatingLivePill": "Transcribiendo directo en la nota..."
   },
   "insights": {
     "emptySelect": "Selecciona una reunión del Historial o graba una nueva para ver los resúmenes.",
@@ -294,7 +318,11 @@
     "engineLocalAi": "IA Local · {model}",
     "engineCloudAi": "IA Cloud · {model}",
     "engineOfflineStructured": "Modo Rápido Offline",
-    "upgradeLocalAi": "Instalar / Actualizar IA Local"
+    "upgradeLocalAi": "Instalar / Actualizar IA Local",
+    "clearSummaryButton": "Eliminar resumen",
+    "confirmClearSummary": "Confirmar borrado",
+    "deleteNoteButton": "Eliminar nota",
+    "confirmDeleteNote": "Confirmar borrado"
   },
   "smartActions": {
     "sectionTitle": "Acciones Inteligentes",
@@ -308,6 +336,8 @@
     "saveContact": "Guardar Contacto",
     "contactSaved": "Contacto guardado",
     "searchingContacts": "Buscando contactos...",
+    "syncMacosContacts": "Importar Contactos de macOS",
+    "syncingMacosContacts": "Importando Contactos...",
     "suggestionsLabel": "Contactos sugeridos:",
     "sourceHelpy": "Directorio Helpy",
     "sourceMacos": "Contactos macOS",
@@ -424,6 +454,10 @@
     "searchPlaceholder": "Buscar títulos, notas, resúmenes, transcripciones...",
     "noMatchingMeetings": "No se encontraron reuniones.",
     "untitledMeeting": "Reunión sin título",
+    "deleteMeetingButton": "Eliminar",
+    "confirmDeleteMeeting": "Confirmar",
+    "permissionsCardTitle": "Permisos de macOS (Aprobación Única)",
+    "permissionsCardSubtitle": "Revisa y autoriza Micrófono, Audio del Sistema, Calendario o Contactos una sola vez para no volver a ver ventanas.",
     "aiSettingsTitle": "Preferencias de IA y Audio",
     "aiSettingsSubtitle": "Todo permanece privado en tu Mac. Las claves API se guardan de forma segura en el Llavero de macOS.",
     "testLlm": "Probar LLM",

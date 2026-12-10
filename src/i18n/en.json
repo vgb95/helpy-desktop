@@ -40,7 +40,9 @@
     "refreshStatus": "I Paid — Refresh Status",
     "refreshingStatus": "Refreshing Status...",
     "subscriptionStillInactive": "Subscription is still pending activation. Complete checkout on the Web Portal and try refreshing again.",
-    "signOut": "Sign Out"
+    "signOut": "Sign Out",
+    "switchLight": "Light Mode",
+    "switchDark": "Dark Mode"
   },
   "onboarding": {
     "dialogLabel": "Helpy Setup Wizard",
@@ -107,7 +109,22 @@
     "launching": "Launching...",
     "completeAndRunDemo": "Complete & Run 2-Min Demo Call",
     "saving": "Saving...",
-    "completeSetup": "Complete Setup"
+    "completeSetup": "Complete Setup",
+    "appearanceTitle": "Appearance",
+    "appearanceSubtitle": "Choose how Helpy looks from day one",
+    "appearanceLight": "Light",
+    "appearanceDark": "Dark",
+    "appearanceSystem": "System",
+    "permissionsTitle": "macOS Permissions (Approved Once)",
+    "permissionsSubtitle": "Grant once so Helpy never interrupts while recording.",
+    "permMic": "Microphone",
+    "permScreen": "System Audio (Calls)",
+    "permSpeech": "Apple Speech",
+    "permCalendar": "Apple Calendar",
+    "permContacts": "Apple Contacts (Optional)",
+    "permGranted": "Granted",
+    "permPending": "Not Granted",
+    "permGrantOnce": "Allow Once"
   },
   "sidebar": {
     "navAriaLabel": "Workspace navigation",
@@ -212,7 +229,14 @@
     "speakerMe": "Me",
     "speakerOthers": "Others",
     "memoryTitle": "Past Agreements & Open Commitments",
-    "memoryEmpty": "No prior related agreements found yet."
+    "memoryEmpty": "No prior related agreements found yet.",
+    "newNoteButton": "New Note",
+    "deleteNoteButton": "Delete Note",
+    "confirmDeleteNote": "Confirm Delete",
+    "cancelDelete": "Cancel",
+    "deleteSegmentAria": "Delete transcript segment",
+    "clearTranscript": "Clear Transcript",
+    "dictatingLivePill": "Streaming straight into note..."
   },
   "insights": {
     "emptySelect": "Select a meeting from History or record a new meeting to inspect insights.",
@@ -294,7 +318,11 @@
     "engineLocalAi": "Local AI · {model}",
     "engineCloudAi": "Cloud AI · {model}",
     "engineOfflineStructured": "Quick Offline Mode",
-    "upgradeLocalAi": "Install / Upgrade Local AI"
+    "upgradeLocalAi": "Install / Upgrade Local AI",
+    "clearSummaryButton": "Delete Summary",
+    "confirmClearSummary": "Confirm Delete Summary",
+    "deleteNoteButton": "Delete Note",
+    "confirmDeleteNote": "Confirm Delete Note"
   },
   "smartActions": {
     "sectionTitle": "Smart Actions",
@@ -308,6 +336,8 @@
     "saveContact": "Save Contact",
     "contactSaved": "Contact saved",
     "searchingContacts": "Looking up contacts...",
+    "syncMacosContacts": "Import Apple Contacts",
+    "syncingMacosContacts": "Importing Contacts...",
     "suggestionsLabel": "Suggested contacts:",
     "sourceHelpy": "Helpy Directory",
     "sourceMacos": "macOS Contacts",
@@ -424,6 +454,10 @@
     "searchPlaceholder": "Search titles, notes, summaries, transcripts...",
     "noMatchingMeetings": "No matching meetings found.",
     "untitledMeeting": "Untitled Meeting",
+    "deleteMeetingButton": "Delete",
+    "confirmDeleteMeeting": "Confirm Delete",
+    "permissionsCardTitle": "macOS Permissions (Approved Once)",
+    "permissionsCardSubtitle": "Review and approve Microphone, System Audio, Calendar, or Contacts once so Helpy never re-prompts.",
     "aiSettingsTitle": "AI & Audio Preferences",
     "aiSettingsSubtitle": "Everything stays private on your Mac. API tokens are saved safely in macOS Keychain.",
     "testLlm": "Test LLM",

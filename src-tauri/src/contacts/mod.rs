@@ -16,10 +16,9 @@ pub struct ResolvedContact {
     pub source: String,
 }
 
-/// Searches contacts across local SQLite `contacts`, macOS `Contacts.app` (via safe `osascript`
-/// with a 2.5s timeout), and upcoming Calendar attendees, deduplicating case-insensitively by
-/// email and ranking exact/prefix first-name matches first.
-pub fn search_contacts(query: &str, repo: &MeetingRepository) -> Vec<ResolvedContact> {
+/// Searches contacts strictly locally (SQLite `contacts` directory + upcoming Calendar
+/// attendees) with ZERO AppleScript / Automation / Contacts TCC prompts.
+pub fn search_contacts_local_only(query: &str, repo: &MeetingRepository) -> Vec<ResolvedContact> {
     let trimmed = query.trim();
     let mut candidates = Vec::new();
 
@@ -35,11 +34,6 @@ pub fn search_contacts(query: &str, repo: &MeetingRepository) -> Vec<ResolvedCon
     }
 
     if !trimmed.is_empty() {
-        #[cfg(target_os = "macos")]
-        {
-            candidates.extend(search_macos_contacts(trimmed));
-        }
-
         for (display_name, email, _event_title) in crate::calendar::search_attendee_contacts(trimmed)
         {
             candidates.push(ResolvedContact {
@@ -54,8 +48,34 @@ pub fn search_contacts(query: &str, repo: &MeetingRepository) -> Vec<ResolvedCon
     dedup_and_rank_contacts(trimmed, candidates)
 }
 
+/// Default non-prompting contact lookup (local SQLite + cached Calendar attendees).
+pub fn search_contacts(query: &str, repo: &MeetingRepository) -> Vec<ResolvedContact> {
+    search_contacts_local_only(query, repo)
+}
+
+/// Explicitly imports Apple Contacts into Helpy's local SQLite directory when requested by user.
+pub fn sync_macos_contacts(repo: &MeetingRepository) -> crate::error::HelpyResult<Vec<ResolvedContact>> {
+    #[cfg(target_os = "macos")]
+    {
+        let fetched = fetch_all_macos_contacts()?;
+        for contact in &fetched {
+            let _ = repo.upsert_contact(
+                &contact.display_name,
+                &contact.email,
+                contact.organization.as_deref(),
+                "macos_contacts",
+            );
+        }
+        return Ok(search_contacts_local_only("", repo));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(search_contacts_local_only("", repo))
+    }
+}
+
 /// Fills missing `recipient_email` on `email_drafts` and appends resolved `attendee_emails` on
-/// `calendar_events` when a clear, strong contact match exists.
+/// `calendar_events` strictly from local cached contacts without triggering OS prompts.
 pub fn enrich_insights_with_contacts(insights: &mut MeetingInsights, repo: &MeetingRepository) {
     for draft in &mut insights.email_drafts {
         let has_email = draft
@@ -70,7 +90,7 @@ pub fn enrich_insights_with_contacts(insights: &mut MeetingInsights, repo: &Meet
         if recipient.is_empty() {
             continue;
         }
-        let matches = search_contacts(recipient, repo);
+        let matches = search_contacts_local_only(recipient, repo);
         if let Some(best) = pick_strong_match(recipient, &matches) {
             draft.recipient_email = Some(best.email.clone());
         }
@@ -89,7 +109,7 @@ pub fn enrich_insights_with_contacts(insights: &mut MeetingInsights, repo: &Meet
             if name.is_empty() {
                 continue;
             }
-            let matches = search_contacts(name, repo);
+            let matches = search_contacts_local_only(name, repo);
             if let Some(best) = pick_strong_match(name, &matches) {
                 let lower = best.email.trim().to_ascii_lowercase();
                 if !lower.is_empty() && seen_emails.insert(lower) {
@@ -217,27 +237,13 @@ fn source_priority(source: &str) -> u8 {
 }
 
 #[cfg(target_os = "macos")]
-fn search_macos_contacts(query: &str) -> Vec<ResolvedContact> {
-    let sanitized: String = query
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect::<String>()
-        .trim()
-        .trim_start_matches('-')
-        .chars()
-        .take(120)
-        .collect();
-    if sanitized.is_empty() {
-        return Vec::new();
-    }
-
-    const APPLESCRIPT: &str = r#"on run argv
-    set q to item 1 of argv
+fn fetch_all_macos_contacts() -> crate::error::HelpyResult<Vec<ResolvedContact>> {
+    const APPLESCRIPT: &str = r#"on run
     set outLines to {}
     tell application "Contacts"
-        set matchedPeople to (every person whose name contains q)
-        repeat with p in matchedPeople
-            if (count of outLines) >= 20 then exit repeat
+        set allPeople to every person
+        repeat with p in allPeople
+            if (count of outLines) >= 250 then exit repeat
             set pName to ""
             try
                 set pName to (name of p) as text
@@ -261,45 +267,49 @@ fn search_macos_contacts(query: &str) -> Vec<ResolvedContact> {
     return outLines as text
 end run"#;
 
-    let mut child = match Command::new("/usr/bin/osascript")
+    let mut child = Command::new("/usr/bin/osascript")
         .arg("-e")
         .arg(APPLESCRIPT)
-        .arg(&sanitized)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
-    {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
-    };
+        .map_err(|e| crate::error::HelpyError::Connector(format!("failed to launch osascript: {e}")))?;
 
-    let deadline = Instant::now() + Duration::from_millis(2500);
+    let deadline = Instant::now() + Duration::from_millis(4500);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
+                let output = child
+                    .wait_with_output()
+                    .map_err(|e| crate::error::HelpyError::Connector(format!("contacts sync wait error: {e}")))?;
                 if !status.success() {
-                    return Vec::new();
+                    let err_txt = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                    return Err(crate::error::HelpyError::Connector(if err_txt.is_empty() {
+                        "Apple Contacts access denied or Contacts app unavailable".to_string()
+                    } else {
+                        err_txt
+                    }));
                 }
-                let output = match child.wait_with_output() {
-                    Ok(out) => out,
-                    Err(_) => return Vec::new(),
-                };
                 let stdout = String::from_utf8_lossy(&output.stdout);
-                return parse_osascript_contact_lines(&stdout);
+                return Ok(parse_osascript_contact_lines(&stdout));
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Vec::new();
+                    return Err(crate::error::HelpyError::Connector(
+                        "Timed out waiting for Apple Contacts access".to_string(),
+                    ));
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
-            Err(_) => {
+            Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Vec::new();
+                return Err(crate::error::HelpyError::Connector(format!(
+                    "failed polling Contacts sync: {e}"
+                )));
             }
         }
     }

@@ -1,4 +1,5 @@
 #import <AVFoundation/AVFoundation.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <CoreMedia/CoreMedia.h>
 #import <Foundation/Foundation.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
@@ -34,6 +35,56 @@ static SCStream *g_sck_stream = nil;
 static HelpySckStreamDelegate *g_sck_delegate = nil;
 static dispatch_queue_t g_sck_queue = nil;
 static BOOL g_sck_running = NO;
+static BOOL g_sck_prompted_once = NO;
+static BOOL g_mic_prompted_once = NO;
+
+int helpy_sck_preflight_access(void) {
+    return CGPreflightScreenCaptureAccess() ? 1 : 0;
+}
+
+int helpy_sck_request_access_once(void) {
+    if (CGPreflightScreenCaptureAccess()) {
+        return 1;
+    }
+    if (g_sck_prompted_once) {
+        return 0;
+    }
+    g_sck_prompted_once = YES;
+    return CGRequestScreenCaptureAccess() ? 1 : 0;
+}
+
+int helpy_mic_auth_status(void) {
+    AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    if (status == AVAuthorizationStatusAuthorized) {
+        return 1;
+    }
+    if (status == AVAuthorizationStatusNotDetermined) {
+        return 0;
+    }
+    return 2;
+}
+
+int helpy_mic_request_auth(void) {
+    AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    if (status == AVAuthorizationStatusAuthorized) {
+        return 1;
+    }
+    if (status != AVAuthorizationStatusNotDetermined) {
+        return 2;
+    }
+    if (g_mic_prompted_once) {
+        return 0;
+    }
+    g_mic_prompted_once = YES;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block BOOL grantedAccess = NO;
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
+        grantedAccess = granted;
+        dispatch_semaphore_signal(sem);
+    }];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 15LL * NSEC_PER_SEC));
+    return grantedAccess ? 1 : 2;
+}
 
 __attribute__((constructor))
 static void helpy_sck_init_lock(void) {
@@ -223,6 +274,11 @@ int helpy_sck_start(
     if (callback == NULL) {
         helpy_write_error(err_buf, err_buf_len, "ScreenCaptureKit audio callback must not be null");
         return -1;
+    }
+
+    if (!CGPreflightScreenCaptureAccess()) {
+        helpy_write_error(err_buf, err_buf_len, "Screen Recording permission not granted");
+        return -2;
     }
 
     if (@available(macOS 13.0, *)) {

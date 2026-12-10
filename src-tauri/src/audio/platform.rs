@@ -30,6 +30,26 @@ mod macos {
         ) -> c_int;
         fn helpy_sck_stop();
         fn helpy_sck_is_running() -> bool;
+        fn helpy_sck_preflight_access() -> c_int;
+        fn helpy_sck_request_access_once() -> c_int;
+        fn helpy_mic_auth_status() -> c_int;
+        fn helpy_mic_request_auth() -> c_int;
+    }
+
+    pub fn macos_mic_auth_status() -> i32 {
+        unsafe { helpy_mic_auth_status() }
+    }
+
+    pub fn macos_mic_request_auth() -> i32 {
+        unsafe { helpy_mic_request_auth() }
+    }
+
+    pub fn macos_sck_preflight_access() -> bool {
+        unsafe { helpy_sck_preflight_access() == 1 }
+    }
+
+    pub fn macos_sck_request_access_once() -> bool {
+        unsafe { helpy_sck_request_access_once() == 1 }
     }
 
     struct FrameAccumulator {
@@ -95,6 +115,7 @@ mod macos {
     /// Dual-channel macOS audio capturer using `cpal` for microphone (`Speaker::Me`)
     /// and ScreenCaptureKit FFI for system audio (`Speaker::Others`).
     pub struct MacOsAudioCapturer {
+        capture_system_audio: bool,
         running: Arc<AtomicBool>,
         mic_rms_bits: Arc<AtomicU32>,
         system_rms_bits: Arc<AtomicU32>,
@@ -116,7 +137,16 @@ mod macos {
 
     impl MacOsAudioCapturer {
         pub fn new() -> Self {
+            Self::with_mode(true)
+        }
+
+        pub fn new_mic_only() -> Self {
+            Self::with_mode(false)
+        }
+
+        fn with_mode(capture_system_audio: bool) -> Self {
             Self {
+                capture_system_audio,
                 running: Arc::new(AtomicBool::new(false)),
                 mic_rms_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
                 system_rms_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
@@ -284,6 +314,12 @@ mod macos {
 
             self.start_mic_thread(frame_tx.clone())?;
 
+            if !self.capture_system_audio {
+                self.sck_ctx_ptr = None;
+                self.running.store(true, Ordering::Release);
+                return Ok(());
+            }
+
             let sck_ctx = Box::new(SckCallbackContext {
                 accumulator: Mutex::new(FrameAccumulator::new(
                     Speaker::Others,
@@ -375,7 +411,10 @@ mod macos {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::MacOsAudioCapturer;
+pub use macos::{
+    macos_mic_auth_status, macos_mic_request_auth, macos_sck_preflight_access,
+    macos_sck_request_access_once, MacOsAudioCapturer,
+};
 
 #[cfg(target_os = "macos")]
 pub type PlatformAudioCapturer = MacOsAudioCapturer;
@@ -393,6 +432,10 @@ mod windows {
 
     impl WindowsAudioCapturer {
         pub fn new() -> Self {
+            Self
+        }
+
+        pub fn new_mic_only() -> Self {
             Self
         }
     }
@@ -437,6 +480,10 @@ mod linux {
 
     impl LinuxAudioCapturer {
         pub fn new() -> Self {
+            Self
+        }
+
+        pub fn new_mic_only() -> Self {
             Self
         }
     }

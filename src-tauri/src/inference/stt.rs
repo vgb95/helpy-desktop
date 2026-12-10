@@ -653,6 +653,30 @@ extern "C" {
         out_buf: *mut c_char,
         out_buf_len: usize,
     ) -> c_int;
+    fn helpy_apple_speech_auth_status() -> c_int;
+    fn helpy_apple_speech_request_auth() -> c_int;
+}
+
+pub fn apple_speech_auth_status() -> i32 {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe { helpy_apple_speech_auth_status() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        2
+    }
+}
+
+pub fn apple_speech_request_auth() -> i32 {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe { helpy_apple_speech_request_auth() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        2
+    }
 }
 
 /// Native macOS Speech.framework on-device transcription engine requiring zero downloads.
@@ -660,6 +684,7 @@ extern "C" {
 pub struct AppleSpeechStt {
     pub locale: String,
     loaded: bool,
+    auth_denied_for_session: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AppleSpeechStt {
@@ -673,12 +698,19 @@ impl AppleSpeechStt {
         Self {
             locale: clean,
             loaded: false,
+            auth_denied_for_session: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
     fn transcribe_wav_file(&self, wav_path: &std::path::Path) -> HelpyResult<String> {
         #[cfg(target_os = "macos")]
         {
+            if self
+                .auth_denied_for_session
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return Ok(String::new());
+            }
             let path_cstr = CString::new(wav_path.to_string_lossy().as_ref()).map_err(|_| {
                 HelpyError::Inference("WAV path contains an interior null byte".to_string())
             })?;
@@ -703,6 +735,10 @@ impl AppleSpeechStt {
             }
             if rc == 1 {
                 return Ok(String::new());
+            }
+            if rc == -2 {
+                self.auth_denied_for_session
+                    .store(true, std::sync::atomic::Ordering::Release);
             }
             let detail = unsafe { CStr::from_ptr(out_buf.as_ptr()) }
                 .to_string_lossy()

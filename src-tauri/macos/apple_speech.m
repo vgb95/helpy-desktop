@@ -4,6 +4,54 @@
 #include <stddef.h>
 #include <string.h>
 
+static BOOL g_speech_prompted_once = NO;
+
+int helpy_apple_speech_auth_status(void) {
+    SFSpeechRecognizerAuthorizationStatus status = [SFSpeechRecognizer authorizationStatus];
+    if (status == SFSpeechRecognizerAuthorizationStatusAuthorized) {
+        return 1;
+    }
+    if (status == SFSpeechRecognizerAuthorizationStatusNotDetermined) {
+        return 0;
+    }
+    return 2;
+}
+
+int helpy_apple_speech_request_auth(void) {
+    SFSpeechRecognizerAuthorizationStatus status = [SFSpeechRecognizer authorizationStatus];
+    if (status == SFSpeechRecognizerAuthorizationStatusAuthorized) {
+        return 1;
+    }
+    if (status != SFSpeechRecognizerAuthorizationStatusNotDetermined) {
+        return 2;
+    }
+    if (g_speech_prompted_once) {
+        return 0;
+    }
+    g_speech_prompted_once = YES;
+    dispatch_semaphore_t authSem = dispatch_semaphore_create(0);
+    __block SFSpeechRecognizerAuthorizationStatus resolvedStatus = status;
+    void (^askBlock)(void) = ^{
+        [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus nextStatus) {
+            resolvedStatus = nextStatus;
+            dispatch_semaphore_signal(authSem);
+        }];
+    };
+    if ([NSThread isMainThread]) {
+        askBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), askBlock);
+    }
+    dispatch_semaphore_wait(authSem, dispatch_time(DISPATCH_TIME_NOW, 15LL * NSEC_PER_SEC));
+    if (resolvedStatus == SFSpeechRecognizerAuthorizationStatusAuthorized) {
+        return 1;
+    }
+    if (resolvedStatus == SFSpeechRecognizerAuthorizationStatusNotDetermined) {
+        return 0;
+    }
+    return 2;
+}
+
 static void helpy_copy_cstr(const char *src, char *dst, size_t dst_len) {
     if (dst == NULL || dst_len == 0) {
         return;
@@ -128,7 +176,8 @@ int helpy_apple_speech_transcribe_wav(
         }
 
         SFSpeechRecognizerAuthorizationStatus status = [SFSpeechRecognizer authorizationStatus];
-        if (status == SFSpeechRecognizerAuthorizationStatusNotDetermined) {
+        if (status == SFSpeechRecognizerAuthorizationStatusNotDetermined && !g_speech_prompted_once) {
+            g_speech_prompted_once = YES;
             dispatch_semaphore_t authSem = dispatch_semaphore_create(0);
             __block SFSpeechRecognizerAuthorizationStatus resolvedStatus = status;
             void (^askBlock)(void) = ^{

@@ -259,6 +259,34 @@ def main() -> int:
         rw_dmg = tmp_path / "Helpy_rw.dmg"
 
         shutil.copytree(APP_BUNDLE, stage / "Helpy.app", symlinks=True)
+        signed_app = stage / "Helpy.app"
+        identity = os.environ.get("HELPY_CODESIGN_IDENTITY", "-")
+        # Clear quarantine/resource xattrs and sign nested binaries inside-out with stable bundle identifier.
+        subprocess.run(["/usr/bin/xattr", "-cr", str(signed_app)], check=False)
+        nested_targets: list[Path] = []
+        for pattern in ("*.dylib", "*.so"):
+            nested_targets.extend(sorted(signed_app.rglob(pattern)))
+        for exe_name in ("llama-server", "whisper-cli"):
+            nested_targets.extend(sorted(signed_app.rglob(exe_name)))
+        for target in nested_targets:
+            if target.is_file() and not target.is_symlink():
+                subprocess.run(
+                    ["/usr/bin/codesign", "--force", "--sign", identity, str(target)],
+                    check=False,
+                )
+        subprocess.run(
+            [
+                "/usr/bin/codesign",
+                "--force",
+                "--deep",
+                "--sign",
+                identity,
+                "--identifier",
+                "ai.helpy.desktop",
+                str(signed_app),
+            ],
+            check=True,
+        )
         os.symlink("/Applications", stage / "Applications")
         if UNINSTALL_SCRIPT.exists():
             uninstall_dst = stage / "Uninstall Helpy.command"

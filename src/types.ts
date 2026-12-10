@@ -176,6 +176,15 @@ export type ExecutionMode = "local" | "cloud" | "hybrid";
 export type ThemeOption = "dark" | "light" | "system";
 export type UiLanguage = "en" | "es";
 export type SubscriptionStatus = "active" | "trialing" | "past_due" | "unpaid" | "canceled";
+export type MacOsPermissionState = "granted" | "denied" | "not_determined";
+
+export interface MacOsPermissionsStatus {
+  microphone: MacOsPermissionState;
+  screen_recording: MacOsPermissionState;
+  speech_recognition: MacOsPermissionState;
+  calendar: MacOsPermissionState;
+  contacts: MacOsPermissionState;
+}
 
 export interface HardwareProfile {
   os: string;

@@ -306,7 +306,7 @@ export function Sidebar({
               const displayTitle =
                 m.title?.trim() ||
                 (isNote ? t("meeting.untitledNote") : t("meeting.untitledMeeting"));
-              const canDelete = !(isRecording && isActive);
+              const canDelete = m.status !== "RECORDING";
 
               return (
                 <div
@@ -357,7 +357,7 @@ export function Sidebar({
                       e.stopPropagation();
                       onDeleteMeeting(m.id);
                     }}
-                    className="shrink-0 rounded-md p-1 text-stone-400 opacity-70 transition hover:bg-rose-50 hover:text-rose-600 hover:opacity-100 disabled:opacity-30 group-hover:opacity-100 dark:text-zinc-500 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
+                    className="shrink-0 rounded-md p-1 text-stone-500 opacity-90 transition hover:bg-rose-50 hover:text-rose-600 hover:opacity-100 disabled:opacity-30 dark:text-zinc-400 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
                   >
                     <Trash2 className="h-3 w-3" aria-hidden="true" />
                   </button>
