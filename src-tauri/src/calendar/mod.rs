@@ -67,6 +67,18 @@ impl MacOsEventKitProvider {
         Self
     }
 
+    /// Returns EventKit authorization state: 0 = not_determined, 1 = granted, 2 = denied/restricted.
+    pub fn auth_status(&self) -> i32 {
+        #[cfg(target_os = "macos")]
+        {
+            unsafe { macos_ffi::helpy_eventkit_auth_status() }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            2
+        }
+    }
+
     /// Requests interactive Calendar permission on macOS when triggered explicitly by the user.
     pub fn request_access(&self) -> bool {
         #[cfg(target_os = "macos")]
@@ -90,6 +102,7 @@ mod macos_ffi {
             lookback_secs: i64,
             lookahead_secs: i64,
         ) -> *mut c_char;
+        pub fn helpy_eventkit_auth_status() -> c_int;
         pub fn helpy_eventkit_request_access() -> bool;
         pub fn helpy_eventkit_free_string(ptr: *mut c_char);
         pub fn helpy_eventkit_create_event(

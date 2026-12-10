@@ -1,12 +1,14 @@
 import { useState } from "react";
-import { ArrowUpRight, KeyRound, Lock, Mail } from "lucide-react";
+import { ArrowUpRight, KeyRound, Lock, Mail, Moon, Sun } from "lucide-react";
 import { useI18n } from "../i18n";
-import type { SignInRequest } from "../types";
+import type { SignInRequest, ThemeOption } from "../types";
 import { HelpyMascot } from "./HelpyMascot";
 
 interface AuthGateProps {
   isBusy: boolean;
   errorMessage: string | null;
+  theme?: ThemeOption;
+  onToggleTheme?: () => void;
   onSignIn: (request: SignInRequest) => Promise<void>;
 }
 
@@ -14,8 +16,20 @@ type AuthTab = "email" | "license";
 
 const WEB_PORTAL_SIGNUP_URL = "http://127.0.0.1:8787/signup";
 
-export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
+export function AuthGate({
+  isBusy,
+  errorMessage,
+  theme = "dark",
+  onToggleTheme,
+  onSignIn,
+}: AuthGateProps) {
   const { language, setLanguage, t } = useI18n();
+  const isDarkActive =
+    theme === "dark" ||
+    (theme === "system" &&
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches);
   const [activeTab, setActiveTab] = useState<AuthTab>("email");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -60,26 +74,46 @@ export function AuthGate({ isBusy, errorMessage, onSignIn }: AuthGateProps) {
         aria-hidden="true"
       />
 
-      {/* Top-right EN / ES language switcher */}
-      <div
-        data-testid="language-switcher"
-        className="fixed top-3.5 right-4 z-10 inline-flex items-center gap-0.5 rounded-full border border-[#E8E6E1] bg-white/90 p-0.5 shadow-2xs backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/90"
-      >
-        {(["en", "es"] as const).map((lang) => (
+      {/* Top-right Theme + EN / ES switchers */}
+      <div className="fixed top-3.5 right-4 z-10 flex items-center gap-2">
+        {onToggleTheme && (
           <button
-            key={lang}
             type="button"
-            aria-pressed={language === lang}
-            onClick={() => setLanguage(lang)}
-            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase transition ${
-              language === lang
-                ? "bg-[#181613] text-white dark:bg-indigo-600"
-                : "text-stone-600 hover:text-stone-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-            }`}
+            data-testid="auth-theme-toggle"
+            aria-label={
+              isDarkActive ? t("auth.switchLight") : t("auth.switchDark")
+            }
+            onClick={onToggleTheme}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#E8E6E1] bg-white/90 text-stone-700 shadow-2xs backdrop-blur transition hover:bg-stone-100 dark:border-zinc-800 dark:bg-zinc-900/90 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
-            {lang.toUpperCase()}
+            {isDarkActive ? (
+              <Sun className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+            ) : (
+              <Moon className="h-3.5 w-3.5 text-indigo-500" aria-hidden="true" />
+            )}
           </button>
-        ))}
+        )}
+
+        <div
+          data-testid="language-switcher"
+          className="inline-flex items-center gap-0.5 rounded-full border border-[#E8E6E1] bg-white/90 p-0.5 shadow-2xs backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/90"
+        >
+          {(["en", "es"] as const).map((lang) => (
+            <button
+              key={lang}
+              type="button"
+              aria-pressed={language === lang}
+              onClick={() => setLanguage(lang)}
+              className={`rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase transition ${
+                language === lang
+                  ? "bg-[#181613] text-white dark:bg-indigo-600"
+                  : "text-stone-600 hover:text-stone-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+              }`}
+            >
+              {lang.toUpperCase()}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="helpy-animate-fade-up w-full max-w-[400px] space-y-5">

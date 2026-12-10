@@ -54,7 +54,12 @@ export function MenuHeader({
     status === "GENERATING_INSIGHTS" ||
     status === "DISPATCHING";
 
-  const isDarkActive = theme !== "light";
+  const isDarkActive =
+    theme === "dark" ||
+    (theme === "system" &&
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches);
 
   const viewTitles: Record<ViewTab, { title: string; subtitle: string }> = {
     meeting: {

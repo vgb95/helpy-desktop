@@ -36,6 +36,7 @@ interface SmartActionCardsProps {
     email: string,
     organization?: string | null
   ) => Promise<ResolvedContact>;
+  onSyncMacOsContacts?: () => Promise<ResolvedContact[]>;
   onExecuteEmailAction: (
     request: EmailActionRequest
   ) => Promise<ActionCardExecutionReceipt>;
@@ -135,6 +136,7 @@ function SmartEmailCard({
   hasSmtpConnector,
   onSearchContacts,
   onSaveContact,
+  onSyncMacOsContacts,
   onExecuteEmailAction,
 }: {
   index: number;
@@ -147,6 +149,7 @@ function SmartEmailCard({
     email: string,
     organization?: string | null
   ) => Promise<ResolvedContact>;
+  onSyncMacOsContacts?: () => Promise<ResolvedContact[]>;
   onExecuteEmailAction: (
     request: EmailActionRequest
   ) => Promise<ActionCardExecutionReceipt>;
@@ -158,6 +161,8 @@ function SmartEmailCard({
   const [body, setBody] = useState(draft.body);
   const [suggestions, setSuggestions] = useState<ResolvedContact[]>([]);
   const [searching, setSearching] = useState(false);
+  const [syncingContacts, setSyncingContacts] = useState(false);
+  const [searchDebounceTimer, setSearchDebounceTimer] = useState<number | null>(null);
   const [busyTarget, setBusyTarget] = useState<EmailActionTarget | null>(null);
   const [receipt, setReceipt] = useState<ActionCardExecutionReceipt | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -226,25 +231,59 @@ function SmartEmailCard({
     return source;
   };
 
+  useEffect(() => {
+    return () => {
+      if (searchDebounceTimer !== null) {
+        window.clearTimeout(searchDebounceTimer);
+      }
+    };
+  }, [searchDebounceTimer]);
+
   const handleEmailInputChange = (value: string) => {
     setToEmail(value);
     setContactSaved(false);
     const query = value.trim() || toName.trim();
+    if (searchDebounceTimer !== null) {
+      window.clearTimeout(searchDebounceTimer);
+    }
     if (!query) {
       setSuggestions([]);
       return;
     }
-    setSearching(true);
-    void onSearchContacts(query)
-      .then((results) => {
-        setSuggestions(results);
-      })
-      .catch(() => {
-        setSuggestions([]);
-      })
-      .finally(() => {
-        setSearching(false);
-      });
+    const timerId = window.setTimeout(() => {
+      setSearching(true);
+      void onSearchContacts(query)
+        .then((results) => {
+          setSuggestions(results);
+        })
+        .catch(() => {
+          setSuggestions([]);
+        })
+        .finally(() => {
+          setSearching(false);
+        });
+    }, 250);
+    setSearchDebounceTimer(timerId);
+  };
+
+  const handleSyncMacContacts = async () => {
+    if (!onSyncMacOsContacts) {
+      return;
+    }
+    setSyncingContacts(true);
+    setErrorMsg(null);
+    try {
+      await onSyncMacOsContacts();
+      const query = toName.trim() || toEmail.trim();
+      if (query) {
+        const refreshed = await onSearchContacts(query);
+        setSuggestions(refreshed);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncingContacts(false);
+    }
   };
 
   const handleSelectSuggestion = (contact: ResolvedContact) => {
@@ -363,6 +402,22 @@ function SmartEmailCard({
                   {contactSaved
                     ? t("smartActions.contactSaved")
                     : t("smartActions.saveContact")}
+                </span>
+              </button>
+            )}
+            {onSyncMacOsContacts && (
+              <button
+                type="button"
+                data-testid={`smart-email-sync-contacts-${index}`}
+                disabled={syncingContacts}
+                onClick={() => void handleSyncMacContacts()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[#E8E6E1] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#181613] hover:bg-stone-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <Users className="h-3.5 w-3.5 text-[#0A66FF]" aria-hidden="true" />
+                <span className="hidden sm:inline">
+                  {syncingContacts
+                    ? t("smartActions.syncingMacosContacts")
+                    : t("smartActions.syncMacosContacts")}
                 </span>
               </button>
             )}
@@ -876,6 +931,7 @@ export function SmartActionCards({
   hasSmtpConnector = false,
   onSearchContacts,
   onSaveContact,
+  onSyncMacOsContacts,
   onExecuteEmailAction,
   onExecuteCalendarAction,
 }: SmartActionCardsProps) {
@@ -921,6 +977,7 @@ export function SmartActionCards({
                 hasSmtpConnector={hasSmtpConnector}
                 onSearchContacts={onSearchContacts}
                 onSaveContact={onSaveContact}
+                onSyncMacOsContacts={onSyncMacOsContacts}
                 onExecuteEmailAction={onExecuteEmailAction}
               />
             ))}

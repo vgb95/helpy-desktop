@@ -13,6 +13,7 @@ import {
   Save,
   Sparkles,
   Square,
+  Trash2,
 } from "lucide-react";
 import type { HelpyClient } from "../api";
 import { useI18n } from "../i18n";
@@ -54,6 +55,12 @@ interface ActiveMeetingViewProps {
   onStopDictation?: (meetingId?: string | null) => void;
   onGenerateNoteInsights?: (meetingId: string) => void;
   onOpenInsights?: () => void;
+  onDeleteMeeting?: (meetingId: string) => void | Promise<void>;
+  onDeleteTranscriptSegment?: (
+    meetingId: string,
+    segmentId: number
+  ) => void | Promise<void>;
+  onClearTranscript?: (meetingId: string) => void | Promise<void>;
 }
 
 function formatTimer(
@@ -103,6 +110,9 @@ export function ActiveMeetingView({
   onStopDictation,
   onGenerateNoteInsights,
   onOpenInsights,
+  onDeleteMeeting,
+  onDeleteTranscriptSegment,
+  onClearTranscript,
 }: ActiveMeetingViewProps) {
   const { t } = useI18n();
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
@@ -112,6 +122,7 @@ export function ActiveMeetingView({
   const [liveMicRms, setLiveMicRms] = useState(initialAudioLevels.mic_rms);
   const [transcriptExpanded, setTranscriptExpanded] = useState(true);
   const [isSavingExplicit, setIsSavingExplicit] = useState(false);
+  const [confirmDeleteNote, setConfirmDeleteNote] = useState(false);
   const [saveStatusKey, setSaveStatusKey] = useState<
     "meeting.synced" | "meeting.saving" | "meeting.saved" | "meeting.savedLocally"
   >("meeting.synced");
@@ -121,6 +132,10 @@ export function ActiveMeetingView({
   titleDraftRef.current = titleDraft;
   const notesDraftRef = useRef(notesDraft);
   notesDraftRef.current = notesDraft;
+  const notesDebounceRef = useRef<number | null>(null);
+  const lastLocalSentNotesRef = useRef<string>(meeting?.manual_notes ?? "");
+  const lastServerNotesRef = useRef<string>(meeting?.manual_notes ?? "");
+  const notesTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     const currentId = meeting?.id ?? null;
@@ -128,14 +143,75 @@ export function ActiveMeetingView({
       prevMeetingIdRef.current = currentId;
       setTitleDraft(meeting?.title ?? "");
       setTitleDirty(false);
+      setConfirmDeleteNote(false);
+      if (notesDebounceRef.current !== null) {
+        window.clearTimeout(notesDebounceRef.current);
+        notesDebounceRef.current = null;
+      }
+      const nextNotes = meeting?.manual_notes ?? "";
+      lastLocalSentNotesRef.current = nextNotes;
+      lastServerNotesRef.current = nextNotes;
+      setNotesDraft(nextNotes);
     } else if (!titleDirty) {
       setTitleDraft(meeting?.title ?? "");
     }
-  }, [meeting?.id, meeting?.title, titleDirty]);
+  }, [meeting?.id, meeting?.title, meeting?.manual_notes, titleDirty]);
 
   useEffect(() => {
-    setNotesDraft(meeting?.manual_notes ?? "");
-  }, [meeting?.id, meeting?.manual_notes]);
+    const incomingNotes = meeting?.manual_notes ?? "";
+    const prevServerNotes = lastServerNotesRef.current;
+    lastServerNotesRef.current = incomingNotes;
+
+    if (incomingNotes === notesDraftRef.current) {
+      return;
+    }
+    if (incomingNotes === lastLocalSentNotesRef.current) {
+      return;
+    }
+    if (isDictating) {
+      const hasPendingUserEdit =
+        notesDebounceRef.current !== null ||
+        notesDraftRef.current !== lastLocalSentNotesRef.current;
+      if (!hasPendingUserEdit) {
+        notesDraftRef.current = incomingNotes;
+        lastLocalSentNotesRef.current = incomingNotes;
+        setNotesDraft(incomingNotes);
+        const el = notesTextareaRef.current;
+        if (el) {
+          el.scrollTop = el.scrollHeight;
+        }
+        return;
+      }
+      // Preserve live typing while appending only newly dictated speech delta.
+      const delta = incomingNotes.startsWith(prevServerNotes)
+        ? incomingNotes.slice(prevServerNotes.length).trim()
+        : "";
+      if (delta && !notesDraftRef.current.includes(delta)) {
+        const trimmed = notesDraftRef.current.trimEnd();
+        const combined = trimmed ? `${trimmed} ${delta}` : delta;
+        notesDraftRef.current = combined;
+        setNotesDraft(combined);
+        const el = notesTextareaRef.current;
+        if (el) {
+          el.scrollTop = el.scrollHeight;
+        }
+      }
+      return;
+    }
+    if (notesDebounceRef.current === null) {
+      notesDraftRef.current = incomingNotes;
+      lastLocalSentNotesRef.current = incomingNotes;
+      setNotesDraft(incomingNotes);
+    }
+  }, [meeting?.id, meeting?.manual_notes, isDictating]);
+
+  useEffect(() => {
+    return () => {
+      if (notesDebounceRef.current !== null) {
+        window.clearTimeout(notesDebounceRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isRecording) {
@@ -168,11 +244,16 @@ export function ActiveMeetingView({
     if (!meeting) {
       return;
     }
+    if (notesDebounceRef.current !== null) {
+      window.clearTimeout(notesDebounceRef.current);
+      notesDebounceRef.current = null;
+    }
     setIsSavingExplicit(true);
     setSaveStatusKey("meeting.saving");
     try {
       const latestTitle = titleDraftRef.current;
       const latestNotes = notesDraftRef.current;
+      lastLocalSentNotesRef.current = latestNotes;
       if (onSaveNoteSession) {
         await onSaveNoteSession(meeting.id, latestTitle, latestNotes);
       } else {
@@ -207,9 +288,37 @@ export function ActiveMeetingView({
       return;
     }
     setSaveStatusKey("meeting.saving");
-    onUpdateManualNotes(meeting.id, value);
-    window.setTimeout(() => setSaveStatusKey("meeting.savedLocally"), 120);
+    if (notesDebounceRef.current !== null) {
+      window.clearTimeout(notesDebounceRef.current);
+    }
+    const targetId = meeting.id;
+    notesDebounceRef.current = window.setTimeout(() => {
+      notesDebounceRef.current = null;
+      lastLocalSentNotesRef.current = value;
+      onUpdateManualNotes(targetId, value);
+      setSaveStatusKey("meeting.savedLocally");
+    }, 120);
   };
+
+  const flushPendingNotes = useCallback(() => {
+    if (!meeting || notesDebounceRef.current === null) {
+      return;
+    }
+    window.clearTimeout(notesDebounceRef.current);
+    notesDebounceRef.current = null;
+    const latestNotes = notesDraftRef.current;
+    lastLocalSentNotesRef.current = latestNotes;
+    onUpdateManualNotes(meeting.id, latestNotes);
+    setSaveStatusKey("meeting.savedLocally");
+  }, [meeting, onUpdateManualNotes]);
+
+  useEffect(() => {
+    const handleFlushSignal = () => {
+      flushPendingNotes();
+    };
+    window.addEventListener("helpy:flush-notes", handleFlushSignal);
+    return () => window.removeEventListener("helpy:flush-notes", handleFlushSignal);
+  }, [flushPendingNotes]);
 
   const handleInsertChip = (prefix: string) => {
     const line = `${notesDraft.trim() ? "\n" : ""}- ${prefix}: `;
@@ -495,8 +604,68 @@ export function ActiveMeetingView({
                 )}
                 <span>{t("meeting.saveButton")}</span>
               </button>
+
+              {onCreateSoloNote && (
+                <button
+                  type="button"
+                  data-testid="workspace-new-note-button"
+                  disabled={isRecording}
+                  onClick={() => onCreateSoloNote(null)}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#181613] transition hover:bg-[#FAF9F6] disabled:opacity-45 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  <FilePlus2 className="h-3.5 w-3.5 text-[#0A66FF]" aria-hidden="true" />
+                  <span>{t("meeting.newNoteButton")}</span>
+                </button>
+              )}
+
+              {onDeleteMeeting && (
+                confirmDeleteNote ? (
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid="confirm-delete-note-button"
+                      disabled={isRecording}
+                      onClick={() => {
+                        setConfirmDeleteNote(false);
+                        void onDeleteMeeting(meeting.id);
+                      }}
+                      className="rounded-full bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-rose-500 disabled:opacity-45"
+                    >
+                      {t("meeting.confirmDeleteNote")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteNote(false)}
+                      className="rounded-full border border-[#E8E6E1] px-2.5 py-1 text-[11px] font-medium text-[#6f6c66] hover:bg-[#FAF9F6] dark:border-zinc-700 dark:text-zinc-300"
+                    >
+                      {t("meeting.cancelDelete")}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="delete-note-button"
+                    disabled={isRecording}
+                    onClick={() => setConfirmDeleteNote(true)}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-white px-2.5 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 disabled:opacity-45 dark:border-zinc-700 dark:bg-zinc-900 dark:text-rose-400 dark:hover:bg-rose-500/15"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t("meeting.deleteNoteButton")}</span>
+                  </button>
+                )
+              )}
             </div>
           </div>
+
+          {isDictating && (
+            <div
+              data-testid="live-dictation-stream-pill"
+              className="mb-3 inline-flex w-fit items-center gap-2 rounded-full border border-[#0A66FF]/30 bg-[#0A66FF]/10 px-3 py-1 text-[11px] font-semibold text-[#0A66FF] dark:text-sky-300"
+            >
+              <span className="h-2 w-2 animate-pulse rounded-full bg-[#0A66FF]" />
+              <span>{t("meeting.dictatingLivePill")}</span>
+            </div>
+          )}
 
           {/* Formatting & Dictation Toolbar */}
           <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
@@ -526,11 +695,14 @@ export function ActiveMeetingView({
                   type="button"
                   data-testid="note-dictate-button"
                   disabled={isRecording && !isDictating}
-                  onClick={() =>
-                    isDictating
-                      ? onStopDictation?.(meeting.id)
-                      : onStartDictation?.(meeting.id)
-                  }
+                  onClick={() => {
+                    flushPendingNotes();
+                    if (isDictating) {
+                      onStopDictation?.(meeting.id);
+                    } else {
+                      onStartDictation?.(meeting.id);
+                    }
+                  }}
                   className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold shadow-2xs transition disabled:opacity-45 ${
                     isDictating
                       ? "bg-rose-600 text-white hover:bg-rose-500"
@@ -604,7 +776,10 @@ export function ActiveMeetingView({
                 <button
                   type="button"
                   disabled={!canEnhanceNotes}
-                  onClick={() => onGenerateNoteInsights(meeting.id)}
+                  onClick={() => {
+                    flushPendingNotes();
+                    onGenerateNoteInsights(meeting.id);
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-full bg-[#0A66FF] px-3.5 py-1 text-[11px] font-semibold text-white shadow-2xs transition hover:bg-blue-600 disabled:opacity-45"
                 >
                   <Sparkles className="h-3 w-3" aria-hidden="true" />
@@ -617,11 +792,13 @@ export function ActiveMeetingView({
           </div>
 
           <textarea
+            ref={notesTextareaRef}
             id="manual-notes-editor"
             aria-label={t("meeting.manualNotesAria")}
             rows={14}
             value={notesDraft}
             onChange={(e) => handleNotesChange(e.target.value)}
+            onBlur={flushPendingNotes}
             placeholder={t("meeting.manualNotesPlaceholder")}
             className="min-h-[340px] w-full flex-1 rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 font-sans text-[15px] leading-relaxed text-[#181613] placeholder:text-stone-400 focus:border-[#0A66FF] focus:bg-white focus:outline-none dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-950"
           />
@@ -674,25 +851,45 @@ export function ActiveMeetingView({
           </section>
 
           <section className="rounded-3xl border border-[#E8E6E1] bg-white shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/85">
-            <button
-              type="button"
-              onClick={() => setTranscriptExpanded((prev) => !prev)}
-              className="flex w-full items-center justify-between px-5 py-3.5 text-left"
-            >
-              <div className="flex items-center gap-2">
+            <div className="flex items-center justify-between px-5 py-3.5">
+              <button
+                type="button"
+                onClick={() => setTranscriptExpanded((prev) => !prev)}
+                className="flex flex-1 items-center gap-2 text-left"
+              >
                 <span className="text-sm font-semibold text-[#181613] dark:text-zinc-100">
                   {t("meeting.liveTranscript")}
                 </span>
                 <span className="rounded-full bg-[#FAF9F6] px-2 py-0.5 text-xs text-[#57544f] dark:bg-zinc-800 dark:text-zinc-300">
                   {t("meeting.segmentsCount", { count: safeSegments.length })}
                 </span>
+              </button>
+              <div className="flex items-center gap-2">
+                {onClearTranscript && safeSegments.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="clear-transcript-button"
+                    disabled={isRecording}
+                    onClick={() => void onClearTranscript(meeting.id)}
+                    className="rounded-full border border-[#E8E6E1] px-2.5 py-1 text-[11px] font-medium text-rose-600 transition hover:bg-rose-50 disabled:opacity-45 dark:border-zinc-700 dark:text-rose-400 dark:hover:bg-rose-500/15"
+                  >
+                    {t("meeting.clearTranscript")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setTranscriptExpanded((prev) => !prev)}
+                  aria-label={t("meeting.liveTranscript")}
+                  className="p-0.5 text-stone-500 dark:text-zinc-400"
+                >
+                  {transcriptExpanded ? (
+                    <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
               </div>
-              {transcriptExpanded ? (
-                <ChevronUp className="h-4 w-4 text-stone-500 dark:text-zinc-400" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="h-4 w-4 text-stone-500 dark:text-zinc-400" aria-hidden="true" />
-              )}
-            </button>
+            </div>
 
             {transcriptExpanded && (
               <div className="max-h-72 overflow-y-auto border-t border-[#E8E6E1] px-4 py-3.5 dark:border-zinc-800">
@@ -726,6 +923,20 @@ export function ActiveMeetingView({
                             {seg.text}
                           </span>
                         </div>
+                        {onDeleteTranscriptSegment && (
+                          <button
+                            type="button"
+                            disabled={isRecording}
+                            data-testid={`delete-segment-${seg.id}`}
+                            aria-label={t("meeting.deleteSegmentAria")}
+                            onClick={() =>
+                              void onDeleteTranscriptSegment(meeting.id, seg.id)
+                            }
+                            className="shrink-0 rounded-md p-1 text-stone-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-35 dark:text-zinc-500 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
                       </li>
                     ))}
                   </ul>

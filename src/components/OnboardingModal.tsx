@@ -3,8 +3,11 @@ import {
   Cloud,
   Cpu,
   KeyRound,
+  Monitor,
   Mic,
+  Moon,
   ShieldCheck,
+  Sun,
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
@@ -12,8 +15,10 @@ import type {
   AppSettings,
   AudioDiagnosticReport,
   LocalRuntimeStatus,
+  MacOsPermissionsStatus,
   ModelPreset,
   RuntimeProgressEvent,
+  ThemeOption,
 } from "../types";
 import { HelpyMascot } from "./HelpyMascot";
 import { OnboardingStepper } from "./OnboardingStepper";
@@ -29,6 +34,10 @@ interface OnboardingModalProps {
   onSaveSecret: (key: string, value: string) => Promise<void>;
   onProvisionLocalRuntime: (packId?: string | null) => Promise<LocalRuntimeStatus>;
   onTestAudio?: () => Promise<AudioDiagnosticReport>;
+  permissionsStatus?: MacOsPermissionsStatus | null;
+  onRequestPermission?: (
+    kind: keyof MacOsPermissionsStatus
+  ) => Promise<void> | void;
 }
 
 type SetupChoice = "bundled" | "cloud" | "local";
@@ -44,12 +53,15 @@ export function OnboardingModal({
   onSaveSecret,
   onProvisionLocalRuntime,
   onTestAudio,
+  permissionsStatus = null,
+  onRequestPermission,
 }: OnboardingModalProps) {
   const { language, setLanguage, t } = useI18n();
   const [step, setStep] = useState<1 | 2>(1);
   const [selectedChoice, setSelectedChoice] = useState<SetupChoice>(
     settings.execution_mode === "cloud" ? "cloud" : "bundled"
   );
+  const [selectedTheme, setSelectedTheme] = useState<ThemeOption>(settings.theme);
   const [selectedPackId, setSelectedPackId] = useState<string>(
     settings.local_runtime_pack || "auto"
   );
@@ -88,6 +100,18 @@ export function OnboardingModal({
   useEffect(() => {
     setSttLanguage(settings.stt_language || "auto");
   }, [settings.stt_language]);
+
+  useEffect(() => {
+    setSelectedTheme(settings.theme);
+  }, [settings.theme]);
+
+  const handleSelectTheme = (nextTheme: ThemeOption) => {
+    setSelectedTheme(nextTheme);
+    void onSaveSettings({
+      ...settings,
+      theme: nextTheme,
+    });
+  };
 
   if (!isOpen) {
     return null;
@@ -313,6 +337,68 @@ export function OnboardingModal({
 
         {step === 1 ? (
           <div key="step-1" className="helpy-animate-fade-up mt-5 space-y-3">
+            {/* First-Run Visual Light / Dark / System Appearance Picker */}
+            <div
+              data-testid="onboarding-theme-picker"
+              className="rounded-2xl border border-stone-200/80 bg-stone-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60"
+            >
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-stone-900 dark:text-zinc-100">
+                  {t("onboarding.appearanceTitle")}
+                </p>
+                <span className="text-[11px] text-stone-500 dark:text-zinc-400">
+                  {t("onboarding.appearanceSubtitle")}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    {
+                      id: "light" as ThemeOption,
+                      label: t("onboarding.appearanceLight"),
+                      Icon: Sun,
+                      previewBg: "bg-[#FAF9F6] border-[#E8E6E1] text-[#181613]",
+                    },
+                    {
+                      id: "dark" as ThemeOption,
+                      label: t("onboarding.appearanceDark"),
+                      Icon: Moon,
+                      previewBg: "bg-zinc-950 border-zinc-700 text-zinc-100",
+                    },
+                    {
+                      id: "system" as ThemeOption,
+                      label: t("onboarding.appearanceSystem"),
+                      Icon: Monitor,
+                      previewBg: "bg-gradient-to-r from-[#FAF9F6] to-zinc-900 border-stone-300 text-stone-800",
+                    },
+                  ]
+                ).map(({ id, label, Icon, previewBg }) => {
+                  const active = selectedTheme === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      data-testid={`onboarding-theme-${id}`}
+                      aria-pressed={active}
+                      onClick={() => handleSelectTheme(id)}
+                      className={`flex items-center gap-2 rounded-xl border p-2.5 text-left text-xs font-semibold transition ${
+                        active
+                          ? "border-[#0A66FF] bg-[#0A66FF]/10 text-[#0A66FF] ring-1 ring-[#0A66FF] dark:text-sky-300"
+                          : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
+                      }`}
+                    >
+                      <span
+                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border ${previewBg}`}
+                      >
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                      </span>
+                      <span className="truncate">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <p className="text-xs font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
               {t("onboarding.step1Heading")}
             </p>
@@ -737,6 +823,62 @@ export function OnboardingModal({
                 <option value="en">{t("history.sttLangEn")}</option>
               </select>
             </div>
+
+            {permissionsStatus && (
+              <div
+                data-testid="onboarding-permissions-panel"
+                className="rounded-xl border border-stone-200/80 bg-stone-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60"
+              >
+                <p className="text-xs font-semibold text-stone-900 dark:text-zinc-100">
+                  {t("onboarding.permissionsTitle")}
+                </p>
+                <p className="mt-0.5 text-[11px] text-stone-500 dark:text-zinc-400">
+                  {t("onboarding.permissionsSubtitle")}
+                </p>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  {(
+                    [
+                      ["microphone", t("onboarding.permMic")],
+                      ["speech_recognition", t("onboarding.permSpeech")],
+                      ["screen_recording", t("onboarding.permScreen")],
+                      ["calendar", t("onboarding.permCalendar")],
+                    ] as Array<[keyof MacOsPermissionsStatus, string]>
+                  ).map(([permKey, label]) => {
+                    const granted = permissionsStatus[permKey] === "granted";
+                    return (
+                      <div
+                        key={permKey}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-900"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-medium text-stone-800 dark:text-zinc-200">
+                            {label}
+                          </p>
+                          <span
+                            className={
+                              granted
+                                ? "text-[10px] font-semibold text-emerald-600 dark:text-emerald-400"
+                                : "text-[10px] text-amber-600 dark:text-amber-400"
+                            }
+                          >
+                            {granted ? t("onboarding.permGranted") : t("onboarding.permPending")}
+                          </span>
+                        </div>
+                        {!granted && onRequestPermission && (
+                          <button
+                            type="button"
+                            onClick={() => void onRequestPermission(permKey)}
+                            className="shrink-0 rounded-md bg-[#0A66FF]/10 px-2 py-1 text-[10px] font-semibold text-[#0A66FF] hover:bg-[#0A66FF]/20 dark:text-sky-300"
+                          >
+                            {t("onboarding.permGrantOnce")}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
               <button

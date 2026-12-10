@@ -155,6 +155,28 @@ char *helpy_eventkit_upcoming_json(int64_t lookback_secs, int64_t lookahead_secs
     }
 }
 
+int helpy_eventkit_auth_status(void) {
+    @autoreleasepool {
+        EKAuthorizationStatus authStatus =
+            [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
+        if (@available(macOS 14.0, *)) {
+            if (authStatus == EKAuthorizationStatusFullAccess ||
+                authStatus == EKAuthorizationStatusWriteOnly) {
+                return 1;
+            }
+            if (authStatus == EKAuthorizationStatusNotDetermined) {
+                return 0;
+            }
+            return 2;
+        } else {
+            NSInteger raw = (NSInteger)authStatus;
+            if (raw == 3) return 1;
+            if (raw == 0) return 0;
+            return 2;
+        }
+    }
+}
+
 bool helpy_eventkit_request_access(void) {
     @autoreleasepool {
         EKAuthorizationStatus authStatus =

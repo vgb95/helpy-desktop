@@ -23,6 +23,7 @@ import type {
   DetectedCallEvent,
   DispatchReceipt,
   LocalRuntimeStatus,
+  MacOsPermissionsStatus,
   Meeting,
   MeetingDetail,
   MeetingInsights,
@@ -33,6 +34,7 @@ import type {
   RuntimeProgressEvent,
   SignInRequest,
   TeamAdminOverview,
+  ThemeOption,
   UiLanguage,
   ViewTab,
   WorkspaceAnalytics,
@@ -71,7 +73,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   stt_secret_key: "groq_api_key",
   call_detector_enabled: true,
   calendar_sync_enabled: true,
-  theme: "light",
+  theme: "dark",
   custom_vocabulary: null,
   ui_language: "en",
   stt_language: "auto",
@@ -80,6 +82,48 @@ const DEFAULT_SETTINGS: AppSettings = {
   low_impact_mode: true,
   tour_completed: true,
 };
+
+const HELPY_THEME_STORAGE_KEY = "helpy_theme";
+
+function readStoredThemePreference(): ThemeOption | null {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) {
+      return null;
+    }
+    const raw = window.localStorage.getItem(HELPY_THEME_STORAGE_KEY);
+    if (raw === "light" || raw === "dark" || raw === "system") {
+      return raw;
+    }
+  } catch {
+    // Ignore storage access restrictions
+  }
+  return null;
+}
+
+function persistThemePreference(theme: ThemeOption) {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(HELPY_THEME_STORAGE_KEY, theme);
+    }
+  } catch {
+    // Ignore storage access restrictions
+  }
+}
+
+function appendDictatedSegmentText(existing: string, segmentText: string): string {
+  const cleanAdd = segmentText.trim();
+  if (!cleanAdd) {
+    return existing;
+  }
+  const trimmedEnd = existing.trimEnd();
+  if (!trimmedEnd) {
+    return cleanAdd;
+  }
+  if (existing.endsWith("\n")) {
+    return `${existing}${cleanAdd}`;
+  }
+  return `${trimmedEnd} ${cleanAdd}`;
+}
 
 function parseTrackerKeywords(raw: string): string[] {
   return raw
@@ -105,7 +149,17 @@ export function App({ client: injectedClient }: AppProps) {
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [activeDetail, setActiveDetail] = useState<MeetingDetail | null>(null);
   const [connectors, setConnectors] = useState<Connector[]>([]);
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<AppSettings>(() => ({
+    ...DEFAULT_SETTINGS,
+    theme: readStoredThemePreference() ?? DEFAULT_SETTINGS.theme,
+  }));
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : true
+  );
+  const [permissionsStatus, setPermissionsStatus] =
+    useState<MacOsPermissionsStatus | null>(null);
   const [initialAudioLevels, setInitialAudioLevels] = useState<AudioLevels>({
     mic_rms: 0,
     system_rms: 0,
@@ -137,10 +191,17 @@ export function App({ client: injectedClient }: AppProps) {
   );
   const [memoryRecall, setMemoryRecall] = useState<MemoryRecallResponse | null>(null);
 
+  const selectionSeqRef = useRef<number>(0);
+  const tabSelectionSeqRef = useRef<number>(0);
   const activeMeetingIdRef = useRef<string | null>(null);
-  activeMeetingIdRef.current = activeDetail?.meeting.id ?? null;
+  const pendingNotesWriteRef = useRef<Map<string, Promise<unknown>>>(new Map());
 
   const activeDictationIdRef = useRef<string | null>(null);
+  const mergedDictationSegIdsRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    activeMeetingIdRef.current = activeDetail?.meeting.id ?? null;
+  }, [activeDetail?.meeting.id]);
 
   const trackerKeywordsRef = useRef<string[]>(parseTrackerKeywords(trackerInput));
   trackerKeywordsRef.current = parseTrackerKeywords(trackerInput);
@@ -187,6 +248,15 @@ export function App({ client: injectedClient }: AppProps) {
     }
   }, [client]);
 
+  const refreshPermissionsStatus = useCallback(async () => {
+    try {
+      const perms = await client.getMacOsPermissionsStatus();
+      setPermissionsStatus(perms);
+    } catch {
+      // Ignore non-fatal permission probe errors
+    }
+  }, [client]);
+
   const refreshCalendarBrief = useCallback(async () => {
     try {
       const resp = await client.getUpcomingCalendarEvents();
@@ -209,9 +279,13 @@ export function App({ client: injectedClient }: AppProps) {
     setMeetings(snap.meetings);
     setActiveDetail(snap.active_meeting);
     setConnectors(snap.connectors);
+    const storedTheme = readStoredThemePreference();
+    const resolvedTheme = storedTheme ?? snap.settings.theme ?? DEFAULT_SETTINGS.theme;
+    persistThemePreference(resolvedTheme);
     setSettings({
       ...DEFAULT_SETTINGS,
       ...snap.settings,
+      theme: resolvedTheme,
       ui_language: snap.settings.ui_language ?? "en",
       stt_language: snap.settings.stt_language ?? "auto",
       local_runtime_pack: snap.settings.local_runtime_pack ?? "auto",
@@ -257,6 +331,7 @@ export function App({ client: injectedClient }: AppProps) {
             }
           });
           void refreshRuntimeStatus();
+          void refreshPermissionsStatus();
           void refreshCalendarBrief();
           void refreshAnalytics();
           void refreshTeamOverview();
@@ -281,23 +356,55 @@ export function App({ client: injectedClient }: AppProps) {
               setIsDictating(false);
             }
 
-            if (activeMeetingIdRef.current === meeting.id || !activeMeetingIdRef.current) {
-              void client.getMeetingDetail(meeting.id).then((detail) => {
-                setActiveDetail(detail);
+            if (
+              activeMeetingIdRef.current === meeting.id ||
+              (!activeMeetingIdRef.current && meeting.status === "RECORDING")
+            ) {
+              const requestedForId = meeting.id;
+              const capturedSeq = selectionSeqRef.current;
+              void client.getMeetingDetail(requestedForId).then((detail) => {
+                if (
+                  capturedSeq === selectionSeqRef.current &&
+                  (activeMeetingIdRef.current === detail.meeting.id ||
+                    (!activeMeetingIdRef.current && detail.meeting.status === "RECORDING"))
+                ) {
+                  activeMeetingIdRef.current = detail.meeting.id;
+                  setActiveDetail(detail);
+                }
               });
             }
           }),
           await client.onTranscriptSegment((segment) => {
+            if (
+              activeMeetingIdRef.current &&
+              activeMeetingIdRef.current !== segment.meeting_id
+            ) {
+              return;
+            }
+            const shouldAppendLiveToNote =
+              activeDictationIdRef.current === segment.meeting_id &&
+              !mergedDictationSegIdsRef.current.has(segment.id) &&
+              segment.text.trim().length > 0;
+            if (shouldAppendLiveToNote) {
+              mergedDictationSegIdsRef.current.add(segment.id);
+            }
             setActiveDetail((prev) => {
               if (!prev || prev.meeting.id !== segment.meeting_id) {
                 return prev;
               }
-              if (prev.segments.some((s) => s.id === segment.id)) {
-                return prev;
-              }
+              const nextSegments = prev.segments.some((s) => s.id === segment.id)
+                ? prev.segments
+                : [...prev.segments, segment];
+              const nextManualNotes = shouldAppendLiveToNote
+                ? appendDictatedSegmentText(prev.meeting.manual_notes, segment.text)
+                : prev.meeting.manual_notes;
               return {
                 ...prev,
-                segments: [...prev.segments, segment],
+                meeting:
+                  nextManualNotes !== prev.meeting.manual_notes
+                    ? { ...prev.meeting, manual_notes: nextManualNotes }
+                    : prev.meeting,
+                segments: nextSegments,
               };
             });
           }),
@@ -344,6 +451,7 @@ export function App({ client: injectedClient }: AppProps) {
     client,
     refreshAnalytics,
     refreshCalendarBrief,
+    refreshPermissionsStatus,
     refreshRuntimeStatus,
     refreshSnapshot,
     refreshTeamOverview,
@@ -394,6 +502,18 @@ export function App({ client: injectedClient }: AppProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [authSession]);
 
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const listener = (evt: MediaQueryListEvent) => {
+      setSystemPrefersDark(evt.matches);
+    };
+    mq.addEventListener("change", listener);
+    return () => mq.removeEventListener("change", listener);
+  }, []);
+
   const isDarkTheme = useMemo(() => {
     if (settings.theme === "light") {
       return false;
@@ -401,11 +521,8 @@ export function App({ client: injectedClient }: AppProps) {
     if (settings.theme === "dark") {
       return true;
     }
-    return typeof window !== "undefined" &&
-      typeof window.matchMedia === "function"
-      ? window.matchMedia("(prefers-color-scheme: dark)").matches
-      : true;
-  }, [settings.theme]);
+    return systemPrefersDark;
+  }, [settings.theme, systemPrefersDark]);
 
   useEffect(() => {
     if (typeof document !== "undefined") {
@@ -438,6 +555,7 @@ export function App({ client: injectedClient }: AppProps) {
       setPresets(presetList);
       await Promise.all([
         refreshRuntimeStatus(),
+        refreshPermissionsStatus(),
         refreshCalendarBrief(),
         refreshAnalytics(),
         refreshTeamOverview(),
@@ -511,8 +629,11 @@ export function App({ client: injectedClient }: AppProps) {
   const handleStartMeeting = async (title?: string | null) => {
     setErrorBanner(null);
     setIsBusy(true);
+    selectionSeqRef.current += 1;
     try {
+      setMemoryRecall(null);
       const detail = await client.startMeeting(title ?? null, false);
+      activeMeetingIdRef.current = detail.meeting.id;
       setActiveDetail(detail);
       setIsRecording(true);
       setDetectedCall(null);
@@ -531,13 +652,24 @@ export function App({ client: injectedClient }: AppProps) {
   const handleStartDictation = async (meetingId?: string | null) => {
     setErrorBanner(null);
     setIsBusy(true);
+    selectionSeqRef.current += 1;
     try {
       let targetId = meetingId ?? null;
       if (!targetId) {
+        setMemoryRecall(null);
         const created = await client.createSoloNote(null);
         targetId = created.meeting.id;
+        activeMeetingIdRef.current = targetId;
+        setActiveDetail(created);
+      } else {
+        const pendingWrite = pendingNotesWriteRef.current.get(targetId);
+        if (pendingWrite) {
+          await pendingWrite.catch(() => undefined);
+        }
       }
+      mergedDictationSegIdsRef.current = new Set();
       activeDictationIdRef.current = targetId;
+      activeMeetingIdRef.current = targetId;
       const detail = await client.startNoteDictation(targetId, false);
       setActiveDetail(detail);
       setIsDictating(true);
@@ -556,17 +688,30 @@ export function App({ client: injectedClient }: AppProps) {
   const handleStopDictation = async (meetingId?: string | null) => {
     setErrorBanner(null);
     setIsBusy(true);
+    selectionSeqRef.current += 1;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("helpy:flush-notes"));
+    }
     try {
       const targetId =
         meetingId ?? activeDictationIdRef.current ?? activeDetail?.meeting.id ?? null;
+      if (targetId) {
+        const pendingWrite = pendingNotesWriteRef.current.get(targetId);
+        if (pendingWrite) {
+          await pendingWrite.catch(() => undefined);
+        }
+      }
       const detail = await client.stopNoteDictation(targetId);
       activeDictationIdRef.current = null;
+      mergedDictationSegIdsRef.current = new Set();
+      activeMeetingIdRef.current = detail.meeting.id;
       setActiveDetail(detail);
       setIsDictating(false);
       setIsRecording(false);
       setMeetings(await client.listMeetings());
     } catch (err) {
       activeDictationIdRef.current = null;
+      mergedDictationSegIdsRef.current = new Set();
       setIsDictating(false);
       setIsRecording(false);
       setErrorBanner(err instanceof Error ? err.message : String(err));
@@ -583,8 +728,16 @@ export function App({ client: injectedClient }: AppProps) {
     }
     setErrorBanner(null);
     setIsBusy(true);
+    selectionSeqRef.current += 1;
     try {
-      const detail = await client.stopMeeting(activeDetail?.meeting.id ?? null);
+      const targetId = activeDetail?.meeting.id ?? null;
+      if (targetId) {
+        const pendingWrite = pendingNotesWriteRef.current.get(targetId);
+        if (pendingWrite) {
+          await pendingWrite.catch(() => undefined);
+        }
+      }
+      const detail = await client.stopMeeting(targetId);
       setActiveDetail(detail);
       setIsRecording(false);
       setActiveTab("insights");
@@ -603,8 +756,11 @@ export function App({ client: injectedClient }: AppProps) {
   const handleCreateSoloNote = async (title?: string | null) => {
     setErrorBanner(null);
     setIsBusy(true);
+    selectionSeqRef.current += 1;
     try {
+      setMemoryRecall(null);
       const detail = await client.createSoloNote(title ?? null);
+      activeMeetingIdRef.current = detail.meeting.id;
       setActiveDetail(detail);
       setActiveTab("meeting");
       setMeetings(await client.listMeetings());
@@ -618,8 +774,14 @@ export function App({ client: injectedClient }: AppProps) {
   const handleGenerateNoteInsights = async (meetingId: string) => {
     setErrorBanner(null);
     setIsAiGenerating(true);
+    selectionSeqRef.current += 1;
     try {
+      const pendingWrite = pendingNotesWriteRef.current.get(meetingId);
+      if (pendingWrite) {
+        await pendingWrite.catch(() => undefined);
+      }
       const detail = await client.generateNoteInsights(meetingId);
+      activeMeetingIdRef.current = detail.meeting.id;
       setActiveDetail(detail);
       setMeetings(await client.listMeetings());
       setActiveTab("insights");
@@ -636,6 +798,9 @@ export function App({ client: injectedClient }: AppProps) {
     setErrorBanner(null);
     setIsBusy(true);
     try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        window.localStorage.removeItem(HELPY_THEME_STORAGE_KEY);
+      }
       const snap = await client.factoryResetWorkspace();
       setMeetings(snap.meetings);
       setActiveDetail(snap.active_meeting);
@@ -660,7 +825,7 @@ export function App({ client: injectedClient }: AppProps) {
   };
 
   const handleUpdateManualNotes = (meetingId: string, notes: string) => {
-    void client
+    const req = client
       .updateManualNotes(meetingId, notes)
       .then((updated) => {
         setActiveDetail((prev) =>
@@ -674,7 +839,13 @@ export function App({ client: injectedClient }: AppProps) {
       })
       .catch((err) => {
         setErrorBanner(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (pendingNotesWriteRef.current.get(meetingId) === req) {
+          pendingNotesWriteRef.current.delete(meetingId);
+        }
       });
+    pendingNotesWriteRef.current.set(meetingId, req);
   };
 
   const handleSaveNoteSession = async (
@@ -700,17 +871,71 @@ export function App({ client: injectedClient }: AppProps) {
 
   const handleDeleteMeeting = async (meetingId: string) => {
     setErrorBanner(null);
+    selectionSeqRef.current += 1;
     try {
       await client.deleteMeeting(meetingId);
       const list = await client.listMeetings();
       setMeetings(list);
       if (activeDetail?.meeting.id === meetingId) {
+        activeMeetingIdRef.current = null;
         setActiveDetail(null);
         setMemoryRecall(null);
-        setActiveTab("meeting");
+        if (activeTab !== "history") {
+          setActiveTab("meeting");
+        }
       }
       void refreshAnalytics();
       void refreshTeamOverview();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDeleteTranscriptSegment = async (
+    meetingId: string,
+    segmentId: number
+  ) => {
+    setErrorBanner(null);
+    try {
+      const detail = await client.deleteTranscriptSegment(meetingId, segmentId);
+      setActiveDetail(detail);
+      setMeetings(await client.listMeetings());
+      void refreshAnalytics();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleClearTranscript = async (meetingId: string) => {
+    setErrorBanner(null);
+    try {
+      const detail = await client.clearTranscript(meetingId);
+      setActiveDetail(detail);
+      setMeetings(await client.listMeetings());
+      void refreshAnalytics();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleClearMeetingInsights = async (meetingId: string) => {
+    setErrorBanner(null);
+    try {
+      const detail = await client.clearMeetingInsights(meetingId);
+      setActiveDetail(detail);
+      setMeetings(await client.listMeetings());
+      void refreshAnalytics();
+      void refreshTeamOverview();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRequestPermission = async (kind: keyof MacOsPermissionsStatus) => {
+    setErrorBanner(null);
+    try {
+      const nextPerms = await client.requestMacOsPermission(kind);
+      setPermissionsStatus(nextPerms);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
@@ -793,8 +1018,19 @@ export function App({ client: injectedClient }: AppProps) {
   };
 
   const handleSelectMeeting = async (meetingId: string, preferredTab?: ViewTab) => {
+    const seq = ++selectionSeqRef.current;
+    const capturedTabSeq = tabSelectionSeqRef.current;
+    activeMeetingIdRef.current = meetingId;
+    setMemoryRecall(null);
     const detail = await client.getMeetingDetail(meetingId);
+    if (seq !== selectionSeqRef.current) {
+      return;
+    }
+    activeMeetingIdRef.current = detail.meeting.id;
     setActiveDetail(detail);
+    if (capturedTabSeq !== tabSelectionSeqRef.current) {
+      return;
+    }
     if (preferredTab) {
       setActiveTab(preferredTab);
       return;
@@ -805,6 +1041,7 @@ export function App({ client: injectedClient }: AppProps) {
   };
 
   const handleSaveSettings = async (next: AppSettings) => {
+    persistThemePreference(next.theme);
     const saved = await client.saveSettings(next);
     latestSettingsRef.current = saved;
     setSettings(saved);
@@ -859,9 +1096,13 @@ export function App({ client: injectedClient }: AppProps) {
 
   const handleToggleTheme = () => {
     const nextTheme = isDarkTheme ? "light" : "dark";
-    const nextSettings: AppSettings = { ...settings, theme: nextTheme };
+    persistThemePreference(nextTheme);
+    const nextSettings: AppSettings = { ...latestSettingsRef.current, theme: nextTheme };
+    latestSettingsRef.current = nextSettings;
     setSettings(nextSettings);
-    void client.saveSettings(nextSettings);
+    void client.saveSettings(nextSettings).catch(() => {
+      // Ignore pre-auth theme save errors; stored locally via helpy_theme
+    });
   };
 
   const handleDismissDetectedCall = async (appName: string) => {
@@ -913,6 +1154,8 @@ export function App({ client: injectedClient }: AppProps) {
           <AuthGate
             isBusy={authBusy}
             errorMessage={authError}
+            theme={settings.theme}
+            onToggleTheme={handleToggleTheme}
             onSignIn={handleSignIn}
           />
         </div>
@@ -997,6 +1240,7 @@ export function App({ client: injectedClient }: AppProps) {
             <Sidebar
               activeTab={activeTab}
               onSelectTab={(tab) => {
+                tabSelectionSeqRef.current += 1;
                 setActiveTab(tab);
                 if (tab === "admin") {
                   void refreshTeamOverview();
@@ -1081,6 +1325,11 @@ export function App({ client: injectedClient }: AppProps) {
                     onStopDictation={(id) => void handleStopDictation(id)}
                     onGenerateNoteInsights={(id) => void handleGenerateNoteInsights(id)}
                     onOpenInsights={() => setActiveTab("insights")}
+                    onDeleteMeeting={(id) => void handleDeleteMeeting(id)}
+                    onDeleteTranscriptSegment={(mId, sId) =>
+                      void handleDeleteTranscriptSegment(mId, sId)
+                    }
+                    onClearTranscript={(mId) => void handleClearTranscript(mId)}
                   />
                 )}
 
@@ -1103,6 +1352,7 @@ export function App({ client: injectedClient }: AppProps) {
                     onSaveContact={(displayName, email, organization) =>
                       client.saveContact(displayName, email, organization)
                     }
+                    onSyncMacOsContacts={() => client.syncMacOsContacts()}
                     onExecuteEmailAction={async (request) => {
                       const receipt = await client.executeEmailAction(request);
                       if (receipt.mode === "connector" && request.meeting_id) {
@@ -1118,6 +1368,8 @@ export function App({ client: injectedClient }: AppProps) {
                     onSetMeetingProject={handleSetMeetingProject}
                     onBackToNotes={() => setActiveTab("meeting")}
                     onGenerateNoteInsights={(id) => void handleGenerateNoteInsights(id)}
+                    onClearInsights={(id) => void handleClearMeetingInsights(id)}
+                    onDeleteMeeting={(id) => void handleDeleteMeeting(id)}
                     isAiGenerating={isAiGenerating}
                   />
                 )}
@@ -1204,6 +1456,9 @@ export function App({ client: injectedClient }: AppProps) {
                     onTestLlm={() => client.testLlmConnection()}
                     onProvisionLocalRuntime={handleProvisionLocalRuntime}
                     onFactoryReset={handleFactoryReset}
+                    onDeleteMeeting={handleDeleteMeeting}
+                    permissionsStatus={permissionsStatus}
+                    onRequestPermission={handleRequestPermission}
                     onOpenOnboarding={() => setOnboardingOpen(true)}
                     onOpenTour={() => setTourOpen(true)}
                   />
@@ -1223,6 +1478,8 @@ export function App({ client: injectedClient }: AppProps) {
             onSaveSecret={(k, v) => client.saveSecret(k, v)}
             onProvisionLocalRuntime={handleProvisionLocalRuntime}
             onTestAudio={() => client.testAudioCapture()}
+            permissionsStatus={permissionsStatus}
+            onRequestPermission={handleRequestPermission}
           />
 
           <GuidedTour

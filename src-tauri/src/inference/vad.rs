@@ -449,6 +449,16 @@ impl SpeechChunkerConfig {
             sample_rate: TARGET_SAMPLE_RATE_HZ,
         }
     }
+
+    /// Low-latency streaming chunking window for real-time note dictation inside the editor.
+    pub fn live_dictation() -> Self {
+        Self {
+            min_burst_ms: 850,
+            max_burst_ms: 4_500,
+            hangover_ms: 480,
+            sample_rate: TARGET_SAMPLE_RATE_HZ,
+        }
+    }
 }
 
 const PRE_ROLL_MAX_MS: u64 = 300;

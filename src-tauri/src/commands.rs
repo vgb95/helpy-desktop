@@ -323,6 +323,15 @@ pub struct CalendarActionRequest {
     pub notes: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacOsPermissionsStatus {
+    pub microphone: String,
+    pub screen_recording: String,
+    pub speech_recognition: String,
+    pub calendar: String,
+    pub contacts: String,
+}
+
 /// Complete meeting view returned to the UI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeetingDetail {
@@ -433,6 +442,7 @@ pub struct ActiveRecordingHandle {
     pub monitor_stop: Arc<AtomicBool>,
     pub monitor_thread: Option<JoinHandle<()>>,
     pub baseline_segment_id: Option<i64>,
+    pub last_merged_segment_id: Arc<Mutex<Option<i64>>>,
 }
 
 /// Shared Tauri application state managed across commands and tray handlers.
@@ -651,6 +661,78 @@ pub async fn delete_meeting(state: State<'_, AppState>, meeting_id: String) -> H
     let repo = state.repo()?;
     let active_arc = Arc::clone(&state.active_recording);
     delete_meeting_sync(&repo, &active_arc, &meeting_id)
+}
+
+/// Deletes a single transcript segment from a note/meeting and updates FTS5.
+#[tauri::command]
+pub async fn delete_transcript_segment(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    segment_id: i64,
+) -> HelpyResult<MeetingDetail> {
+    let repo = state.repo()?;
+    let active_arc = Arc::clone(&state.active_recording);
+    delete_transcript_segment_sync(
+        &repo,
+        &active_arc,
+        Some(&state.app_handle),
+        &meeting_id,
+        segment_id,
+    )
+}
+
+/// Deletes all transcript segments belonging to a note/meeting.
+#[tauri::command]
+pub async fn clear_transcript(
+    state: State<'_, AppState>,
+    meeting_id: String,
+) -> HelpyResult<MeetingDetail> {
+    let repo = state.repo()?;
+    let active_arc = Arc::clone(&state.active_recording);
+    clear_transcript_sync(&repo, &active_arc, Some(&state.app_handle), &meeting_id)
+}
+
+/// Clears AI-generated summary and smart actions for a note/meeting.
+#[tauri::command]
+pub async fn clear_meeting_insights(
+    state: State<'_, AppState>,
+    meeting_id: String,
+) -> HelpyResult<MeetingDetail> {
+    let repo = state.repo()?;
+    let active_arc = Arc::clone(&state.active_recording);
+    clear_meeting_insights_sync(&repo, &active_arc, Some(&state.app_handle), &meeting_id)
+}
+
+/// Explicitly imports Apple Contacts into Helpy's SQLite contact directory on user request.
+#[tauri::command]
+pub async fn sync_macos_contacts(
+    state: State<'_, AppState>,
+) -> HelpyResult<Vec<crate::contacts::ResolvedContact>> {
+    let repo = state.repo()?;
+    tokio::task::spawn_blocking(move || crate::contacts::sync_macos_contacts(&repo))
+        .await
+        .map_err(|e| HelpyError::Connector(format!("contacts sync worker failed: {e}")))?
+}
+
+/// Queries macOS permission states non-intrusively without triggering OS prompts.
+#[tauri::command]
+pub async fn get_macos_permissions_status(
+    state: State<'_, AppState>,
+) -> HelpyResult<MacOsPermissionsStatus> {
+    let repo = state.repo()?;
+    Ok(get_macos_permissions_status_sync(&repo))
+}
+
+/// Requests a specific macOS TCC permission once on explicit user interaction.
+#[tauri::command]
+pub async fn request_macos_permission(
+    state: State<'_, AppState>,
+    kind: String,
+) -> HelpyResult<MacOsPermissionsStatus> {
+    let repo = state.repo()?;
+    tokio::task::spawn_blocking(move || request_macos_permission_sync(&repo, &kind))
+        .await
+        .map_err(|e| HelpyError::Audio(format!("permission request worker failed: {e}")))?
 }
 
 /// Saves edited structured insights and optional action-item checkbox states.
@@ -1701,12 +1783,16 @@ pub fn start_meeting_sync_with_runtime(
 
     let pipeline_arc = Arc::new(Mutex::new(Some(pipeline)));
     let monitor_stop = Arc::new(AtomicBool::new(false));
+    let last_merged_segment_id = Arc::new(Mutex::new(None));
     let monitor_thread = spawn_recording_monitor(
         repo.clone(),
         meeting_id.clone(),
         Arc::clone(&pipeline_arc),
         Arc::clone(&monitor_stop),
         app_handle.cloned(),
+        0,
+        false,
+        Arc::clone(&last_merged_segment_id),
     );
 
     {
@@ -1719,6 +1805,7 @@ pub fn start_meeting_sync_with_runtime(
             monitor_stop,
             monitor_thread,
             baseline_segment_id: None,
+            last_merged_segment_id,
         });
     }
 
@@ -2296,6 +2383,152 @@ pub fn delete_meeting_sync(
     repo.delete_meeting(meeting_id)?;
     let _ = repo.delete_setting(&format!("{ACTION_CHECKS_KEY_PREFIX}{meeting_id}"));
     Ok(())
+}
+
+fn ensure_not_actively_recording(
+    active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
+    meeting_id: &str,
+    action_label: &str,
+) -> HelpyResult<()> {
+    let guard = active_recording
+        .lock()
+        .map_err(|_| HelpyError::Inference("active recording lock poisoned".to_string()))?;
+    if let Some(handle) = guard.as_ref() {
+        if handle.meeting_id == meeting_id {
+            return Err(HelpyError::Validation(format!(
+                "cannot {action_label} while meeting '{meeting_id}' is actively recording"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn delete_transcript_segment_sync(
+    repo: &MeetingRepository,
+    active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
+    app_handle: Option<&AppHandle>,
+    meeting_id: &str,
+    segment_id: i64,
+) -> HelpyResult<MeetingDetail> {
+    ensure_not_actively_recording(active_recording, meeting_id, "delete transcript segment")?;
+    let updated = repo.delete_transcript_segment(meeting_id, segment_id)?;
+    emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &updated);
+    load_meeting_detail(repo, meeting_id)
+}
+
+pub fn clear_transcript_sync(
+    repo: &MeetingRepository,
+    active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
+    app_handle: Option<&AppHandle>,
+    meeting_id: &str,
+) -> HelpyResult<MeetingDetail> {
+    ensure_not_actively_recording(active_recording, meeting_id, "clear transcript")?;
+    let updated = repo.clear_transcript(meeting_id)?;
+    emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &updated);
+    load_meeting_detail(repo, meeting_id)
+}
+
+pub fn clear_meeting_insights_sync(
+    repo: &MeetingRepository,
+    active_recording: &Arc<Mutex<Option<ActiveRecordingHandle>>>,
+    app_handle: Option<&AppHandle>,
+    meeting_id: &str,
+) -> HelpyResult<MeetingDetail> {
+    ensure_not_actively_recording(active_recording, meeting_id, "clear meeting insights")?;
+    let updated = repo.clear_meeting_insights(meeting_id)?;
+    emit_event(app_handle, EVENT_MEETING_STATE_CHANGED, &updated);
+    load_meeting_detail(repo, meeting_id)
+}
+
+fn permission_code_to_state(code: i32) -> String {
+    match code {
+        1 => "granted".to_string(),
+        0 => "not_determined".to_string(),
+        _ => "denied".to_string(),
+    }
+}
+
+pub fn get_macos_permissions_status_sync(repo: &MeetingRepository) -> MacOsPermissionsStatus {
+    let has_synced_contacts = repo
+        .search_saved_contacts("")
+        .map(|rows| rows.iter().any(|r| r.source == "macos_contacts"))
+        .unwrap_or(false);
+    let contacts_state = if has_synced_contacts {
+        "granted".to_string()
+    } else {
+        "not_determined".to_string()
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        let microphone = permission_code_to_state(crate::audio::platform::macos_mic_auth_status());
+        let screen_recording = if crate::audio::platform::macos_sck_preflight_access() {
+            "granted".to_string()
+        } else {
+            "not_determined".to_string()
+        };
+        let speech_recognition =
+            permission_code_to_state(crate::inference::stt::apple_speech_auth_status());
+        let calendar =
+            permission_code_to_state(crate::calendar::MacOsEventKitProvider::new().auth_status());
+        MacOsPermissionsStatus {
+            microphone,
+            screen_recording,
+            speech_recognition,
+            calendar,
+            contacts: contacts_state,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = permission_code_to_state(1);
+        MacOsPermissionsStatus {
+            microphone: "granted".to_string(),
+            screen_recording: "granted".to_string(),
+            speech_recognition: "granted".to_string(),
+            calendar: "granted".to_string(),
+            contacts: contacts_state,
+        }
+    }
+}
+
+pub fn request_macos_permission_sync(
+    repo: &MeetingRepository,
+    kind: &str,
+) -> HelpyResult<MacOsPermissionsStatus> {
+    let normalized = kind.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "microphone" => {
+            #[cfg(target_os = "macos")]
+            {
+                let _ = crate::audio::platform::macos_mic_request_auth();
+            }
+        }
+        "screen_recording" => {
+            #[cfg(target_os = "macos")]
+            {
+                let _ = crate::audio::platform::macos_sck_request_access_once();
+            }
+        }
+        "speech_recognition" => {
+            #[cfg(target_os = "macos")]
+            {
+                let _ = crate::inference::stt::apple_speech_request_auth();
+            }
+        }
+        "calendar" => {
+            let _ = crate::calendar::MacOsEventKitProvider::new().request_access();
+        }
+        "contacts" => {
+            let _ = crate::contacts::sync_macos_contacts(repo)?;
+        }
+        other => {
+            return Err(HelpyError::Validation(format!(
+                "unsupported macOS permission kind: {other}"
+            )));
+        }
+    }
+    Ok(get_macos_permissions_status_sync(repo))
 }
 
 pub fn get_auth_session_sync(repo: &MeetingRepository) -> HelpyResult<Option<AuthSession>> {
@@ -3659,6 +3892,17 @@ fn build_audio_capturer(use_fixture_audio: bool) -> HelpyResult<Box<dyn AudioCap
     Ok(Box::new(PlatformAudioCapturer::new()))
 }
 
+fn build_mic_only_audio_capturer(use_fixture_audio: bool) -> HelpyResult<Box<dyn AudioCapturer>> {
+    if use_fixture_audio {
+        if let Some((me_wav, others_wav)) = find_fixture_wav_pair() {
+            return Ok(Box::new(MicOnlyAudioCapturer::new(Box::new(
+                WavFileAudioCapturer::new(me_wav, others_wav, true),
+            ))));
+        }
+    }
+    Ok(Box::new(PlatformAudioCapturer::new_mic_only()))
+}
+
 fn find_fixture_wav_pair() -> Option<(PathBuf, PathBuf)> {
     let candidates = [
         PathBuf::from("tests/fixtures"),
@@ -3733,18 +3977,38 @@ fn query_default_mic_device() -> (bool, Option<String>) {
     }
 }
 
+fn append_dictated_text_into_notes(existing: &str, addition: &str) -> String {
+    let clean_add = addition.trim();
+    if clean_add.is_empty() {
+        return existing.to_string();
+    }
+    let trimmed_end = existing.trim_end();
+    if trimmed_end.is_empty() {
+        return clean_add.to_string();
+    }
+    if existing.ends_with('\n') {
+        format!("{existing}{clean_add}")
+    } else {
+        format!("{trimmed_end} {clean_add}")
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_recording_monitor(
     repo: MeetingRepository,
     meeting_id: String,
     pipeline: Arc<Mutex<Option<AudioInferencePipeline>>>,
     monitor_stop: Arc<AtomicBool>,
     app_handle: Option<AppHandle>,
+    baseline_segment_id: i64,
+    is_dictation: bool,
+    last_merged_segment_id: Arc<Mutex<Option<i64>>>,
 ) -> Option<JoinHandle<()>> {
     let app = app_handle?;
     thread::Builder::new()
         .name("helpy-recording-monitor".to_string())
         .spawn(move || {
-            let mut last_segment_id: i64 = 0;
+            let mut last_segment_id: i64 = baseline_segment_id;
             while !monitor_stop.load(Ordering::Acquire) {
                 if let Ok(guard) = pipeline.try_lock() {
                     if let Some(ref active) = *guard {
@@ -3758,11 +4022,27 @@ fn spawn_recording_monitor(
                         if seg.id > last_segment_id {
                             last_segment_id = seg.id;
                             let _ = app.emit(EVENT_TRANSCRIPT_SEGMENT, &seg);
+                            if is_dictation && !seg.text.trim().is_empty() {
+                                if let Ok(current) = repo.get_meeting(&meeting_id) {
+                                    let updated_notes = append_dictated_text_into_notes(
+                                        &current.manual_notes,
+                                        &seg.text,
+                                    );
+                                    if let Ok(saved_meeting) =
+                                        repo.update_manual_notes(&meeting_id, &updated_notes)
+                                    {
+                                        if let Ok(mut mg) = last_merged_segment_id.lock() {
+                                            *mg = Some(seg.id);
+                                        }
+                                        let _ = app.emit(EVENT_MEETING_STATE_CHANGED, &saved_meeting);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
-                thread::sleep(Duration::from_millis(150));
+                thread::sleep(Duration::from_millis(120));
             }
         })
         .ok()
@@ -5199,7 +5479,7 @@ pub fn start_note_dictation_sync_with_runtime(
         (
             Box::new(SileroOnnxVad::load_or_live_fallback(vad_path.as_deref())?),
             Box::new(SileroOnnxVad::load_or_live_fallback(vad_path.as_deref())?),
-            SpeechChunkerConfig::live_interactive(),
+            SpeechChunkerConfig::live_dictation(),
         )
     };
 
@@ -5224,14 +5504,13 @@ pub fn start_note_dictation_sync_with_runtime(
             return Err(err);
         }
     };
-    let raw_capturer = match build_audio_capturer(use_fixture_audio) {
+    let capturer = match build_mic_only_audio_capturer(use_fixture_audio) {
         Ok(cap) => cap,
         Err(err) => {
             let _ = repo.finish_note_dictation(meeting_id, restore_status);
             return Err(err);
         }
     };
-    let capturer: Box<dyn AudioCapturer> = Box::new(MicOnlyAudioCapturer::new(raw_capturer));
 
     let mut pipeline = AudioInferencePipeline::new(
         repo.clone(),
@@ -5256,12 +5535,16 @@ pub fn start_note_dictation_sync_with_runtime(
 
     let pipeline_arc = Arc::new(Mutex::new(Some(pipeline)));
     let monitor_stop = Arc::new(AtomicBool::new(false));
+    let last_merged_segment_id = Arc::new(Mutex::new(None));
     let monitor_thread = spawn_recording_monitor(
         repo.clone(),
         meeting_id.to_string(),
         Arc::clone(&pipeline_arc),
         Arc::clone(&monitor_stop),
         app_handle.cloned(),
+        baseline_segment_id,
+        true,
+        Arc::clone(&last_merged_segment_id),
     );
 
     {
@@ -5274,6 +5557,7 @@ pub fn start_note_dictation_sync_with_runtime(
             monitor_stop,
             monitor_thread,
             baseline_segment_id: Some(baseline_segment_id),
+            last_merged_segment_id,
         });
     }
 
@@ -5317,6 +5601,13 @@ pub fn stop_note_dictation_sync(
     if let Some(thread_handle) = handle.monitor_thread.take() {
         let _ = thread_handle.join();
     }
+    let already_merged_id = handle
+        .last_merged_segment_id
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .unwrap_or(0);
+    let merge_after_id = baseline_id.max(already_merged_id);
 
     let existing_segments = repo.list_transcript_segments(&target_id)?;
     let last_seen_id = existing_segments.iter().map(|s| s.id).max().unwrap_or(0);
@@ -5349,19 +5640,14 @@ pub fn stop_note_dictation_sync(
     let current = repo.get_meeting(&target_id)?;
     let dictated_chunks: Vec<String> = all_segments
         .iter()
-        .filter(|s| s.id > baseline_id)
+        .filter(|s| s.id > merge_after_id)
         .map(|s| s.text.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
 
     if !dictated_chunks.is_empty() {
         let addition = dictated_chunks.join(" ");
-        let prior = current.manual_notes.trim_end();
-        let merged = if prior.is_empty() {
-            addition
-        } else {
-            format!("{prior}\n{addition}")
-        };
+        let merged = append_dictated_text_into_notes(&current.manual_notes, &addition);
         let _ = repo.update_manual_notes(&target_id, &merged);
     }
 
@@ -7695,6 +7981,7 @@ mod tests {
                 monitor_stop: Arc::new(AtomicBool::new(true)),
                 monitor_thread: None,
                 baseline_segment_id: None,
+                last_merged_segment_id: Arc::new(Mutex::new(None)),
             });
         }
         let blocked = delete_meeting_sync(&repo, &active_recording, "mtg-v12-edit");
@@ -8148,5 +8435,62 @@ mod tests {
         assert_eq!(effective_stt_language(&settings), "es");
         settings.stt_language = Some("en".to_string());
         assert_eq!(effective_stt_language(&settings), "en");
+    }
+
+    #[test]
+    fn v14_deletion_commands_and_non_prompting_contacts_work() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+        let active_recording: Arc<Mutex<Option<ActiveRecordingHandle>>> =
+            Arc::new(Mutex::new(None));
+
+        let m = repo
+            .create_meeting("mtg-v14-del", Some("Nota para borrar"), 1_700_000_000)
+            .unwrap();
+        let seg1 = repo
+            .append_transcript_segment(&m.id, Speaker::Me, 0, 1200, "Primer segmento")
+            .unwrap();
+        let seg2 = repo
+            .append_transcript_segment(&m.id, Speaker::Me, 1300, 2400, "Segundo segmento")
+            .unwrap();
+        let insights = MeetingInsights {
+            title: "Nota borrable".to_string(),
+            language: MeetingLanguage::Es,
+            executive_summary: "sintesis limpia.".to_string(),
+            ..Default::default()
+        };
+        repo.set_insights_json(&m.id, &serde_json::to_string(&insights).unwrap())
+            .unwrap();
+
+        let after_seg_del = delete_transcript_segment_sync(
+            &repo,
+            &active_recording,
+            None,
+            &m.id,
+            seg1.id,
+        )
+        .unwrap();
+        assert_eq!(after_seg_del.segments.len(), 1);
+        assert_eq!(after_seg_del.segments[0].id, seg2.id);
+
+        let after_clear_insights =
+            clear_meeting_insights_sync(&repo, &active_recording, None, &m.id).unwrap();
+        assert!(after_clear_insights.meeting.insights_json.is_none());
+        assert_eq!(after_clear_insights.meeting.status, MeetingStatus::Idle);
+
+        let after_clear_tx =
+            clear_transcript_sync(&repo, &active_recording, None, &m.id).unwrap();
+        assert!(after_clear_tx.segments.is_empty());
+
+        let merged_once = append_dictated_text_into_notes("Hola mundo", "seguimos probando");
+        assert_eq!(merged_once, "Hola mundo seguimos probando");
+
+        let chunker = SpeechChunkerConfig::live_dictation();
+        assert_eq!(chunker.min_burst_ms, 850);
+        assert_eq!(chunker.max_burst_ms, 4_500);
+        assert_eq!(chunker.hangover_ms, 480);
+
+        let perms = get_macos_permissions_status_sync(&repo);
+        assert_eq!(perms.contacts, "not_determined");
     }
 }

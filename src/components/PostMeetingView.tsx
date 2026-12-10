@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Send,
   Sparkles,
+  Trash2,
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
@@ -86,10 +87,13 @@ interface PostMeetingViewProps {
   onExecuteCalendarAction?: (
     request: CalendarActionRequest
   ) => Promise<ActionCardExecutionReceipt>;
+  onSyncMacOsContacts?: () => Promise<ResolvedContact[]>;
   onOpenOnboarding?: () => void;
   onSetMeetingProject?: (meetingId: string, projectName: string) => Promise<string>;
   onBackToNotes?: () => void;
   onGenerateNoteInsights?: (meetingId: string) => void;
+  onClearInsights?: (meetingId: string) => Promise<void> | void;
+  onDeleteMeeting?: (meetingId: string) => Promise<void> | void;
   isAiGenerating?: boolean;
 }
 
@@ -136,15 +140,20 @@ export function PostMeetingView({
   onExecuteActionCard,
   onSearchContacts,
   onSaveContact,
+  onSyncMacOsContacts,
   onExecuteEmailAction,
   onExecuteCalendarAction,
   onOpenOnboarding,
   onSetMeetingProject,
   onBackToNotes,
   onGenerateNoteInsights,
+  onClearInsights,
+  onDeleteMeeting,
   isAiGenerating = false,
 }: PostMeetingViewProps) {
   const { t } = useI18n();
+  const [confirmClearSummary, setConfirmClearSummary] = useState(false);
+  const [confirmDeleteNote, setConfirmDeleteNote] = useState(false);
   const parsedInsights = useMemo<MeetingInsights | null>(() => {
     if (!meeting?.insights_json) {
       return null;
@@ -192,6 +201,8 @@ export function PostMeetingView({
     setProjectStatus(null);
     setActionReceipt(null);
     setActionError(null);
+    setConfirmClearSummary(false);
+    setConfirmDeleteNote(false);
   }, [meeting?.id]);
 
   if (!meeting) {
@@ -626,6 +637,56 @@ export function PostMeetingView({
                 >
                   {editingSummary ? t("insights.done") : t("insights.editSummary")}
                 </button>
+                {onClearInsights && (
+                  confirmClearSummary ? (
+                    <button
+                      type="button"
+                      data-testid="confirm-clear-summary-button"
+                      onClick={() => {
+                        setConfirmClearSummary(false);
+                        void onClearInsights(meeting.id);
+                      }}
+                      className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
+                    >
+                      {t("insights.confirmClearSummary")}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="clear-summary-button"
+                      onClick={() => setConfirmClearSummary(true)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-stone-200 px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:border-zinc-700 dark:text-rose-400 dark:hover:bg-rose-500/15"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t("insights.clearSummaryButton")}</span>
+                    </button>
+                  )
+                )}
+                {onDeleteMeeting && (
+                  confirmDeleteNote ? (
+                    <button
+                      type="button"
+                      data-testid="confirm-delete-insights-note-button"
+                      onClick={() => {
+                        setConfirmDeleteNote(false);
+                        void onDeleteMeeting(meeting.id);
+                      }}
+                      className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
+                    >
+                      {t("insights.confirmDeleteNote")}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="delete-insights-note-button"
+                      onClick={() => setConfirmDeleteNote(true)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-stone-200 px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:border-zinc-700 dark:text-rose-400 dark:hover:bg-rose-500/15"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t("insights.deleteNoteButton")}</span>
+                    </button>
+                  )
+                )}
               </div>
             </div>
 
@@ -936,6 +997,7 @@ export function PostMeetingView({
                 hasSmtpConnector={hasSmtpConnector}
                 onSearchContacts={onSearchContacts}
                 onSaveContact={onSaveContact}
+                onSyncMacOsContacts={onSyncMacOsContacts}
                 onExecuteEmailAction={onExecuteEmailAction}
                 onExecuteCalendarAction={onExecuteCalendarAction}
               />
