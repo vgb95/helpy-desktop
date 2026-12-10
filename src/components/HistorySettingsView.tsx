@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AudioLines,
   Check,
@@ -32,25 +32,15 @@ import type {
   ThemeOption,
   UiLanguage,
   UninstallRuntimeReceipt,
-  WorkspaceAnalytics,
 } from "../types";
-
-const AnalyticsPanel = lazy(() =>
-  import("./AnalyticsPanel").then((m) => ({ default: m.AnalyticsPanel }))
-);
 
 interface HistorySettingsViewProps {
   meetings: Meeting[];
   connectors: Connector[];
   settings: AppSettings;
   presets: ModelPreset[];
-  analytics: WorkspaceAnalytics | null;
   runtimeStatus?: LocalRuntimeStatus | null;
   runtimeProgress?: RuntimeProgressEvent | null;
-  trackerInput: string;
-  onChangeTrackerInput: (val: string) => void;
-  onApplyTrackers: () => void;
-  onExportTelemetry: () => Promise<string>;
   onSelectMeeting: (meetingId: string) => void;
   onSearchMeetings: (query: string) => Promise<MeetingSearchResult[]>;
   onSaveSettings: (settings: AppSettings) => Promise<void>;
@@ -72,7 +62,7 @@ interface HistorySettingsViewProps {
   onOpenTour?: () => void;
 }
 
-type SectionFilter = "all" | "history" | "analytics" | "ai" | "connectors";
+type SectionFilter = "all" | "history" | "ai" | "connectors";
 
 const CONNECTOR_CONFIG_TEMPLATES: Record<string, string> = {
   markdown: JSON.stringify({ output_dir: "~/Documents/HelpyNotes" }, null, 2),
@@ -193,13 +183,8 @@ export function HistorySettingsView({
   connectors,
   settings,
   presets,
-  analytics,
   runtimeStatus = null,
   runtimeProgress = null,
-  trackerInput,
-  onChangeTrackerInput,
-  onApplyTrackers,
-  onExportTelemetry,
   onSelectMeeting,
   onSearchMeetings,
   onSaveSettings,
@@ -236,6 +221,8 @@ export function HistorySettingsView({
   const [uninstallBusy, setUninstallBusy] = useState(false);
   const [confirmUninstallAi, setConfirmUninstallAi] = useState(false);
   const [uninstallFeedback, setUninstallFeedback] = useState<string | null>(null);
+  const searchDebounceRef = useRef<number | null>(null);
+  const searchSeqRef = useRef(0);
   const [localRuntime, setLocalRuntime] = useState<LocalRuntimeStatus | null>(
     runtimeStatus
   );
@@ -270,14 +257,33 @@ export function HistorySettingsView({
     setLocalRuntime(runtimeStatus);
   }, [runtimeStatus]);
 
-  const handleSearchChange = async (value: string) => {
+  useEffect(() => {
+    return () => {
+      if (searchDebounceRef.current !== null) {
+        window.clearTimeout(searchDebounceRef.current);
+      }
+    };
+  }, []);
+
+  const handleSearchChange = (value: string) => {
     setSearchQuery(value);
+    if (searchDebounceRef.current !== null) {
+      window.clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+    const seq = ++searchSeqRef.current;
     if (!value.trim()) {
       setSearchHits(null);
       return;
     }
-    const hits = await onSearchMeetings(value);
-    setSearchHits(hits);
+    searchDebounceRef.current = window.setTimeout(() => {
+      searchDebounceRef.current = null;
+      void onSearchMeetings(value).then((hits) => {
+        if (seq === searchSeqRef.current) {
+          setSearchHits(hits);
+        }
+      });
+    }, 180);
   };
 
   const applyPreset = (preset: ModelPreset) => {
@@ -290,7 +296,7 @@ export function HistorySettingsView({
         llm_model: preset.model,
         byok_secret_key: preset.secret_key,
       }));
-      setSettingsFeedback(`Applied LLM preset: ${preset.name}. Click Save Settings to persist.`);
+      setSettingsFeedback(`${preset.name}: ${t("history.settingsSaved")}`);
     } else {
       setSettingsDraft((prev) => ({
         ...prev,
@@ -300,7 +306,7 @@ export function HistorySettingsView({
           preset.backend === "groq_whisper" ? preset.model : prev.stt_cloud_model,
         stt_secret_key: preset.secret_key ?? prev.stt_secret_key,
       }));
-      setSettingsFeedback(`Applied STT preset: ${preset.name}. Click Save Settings to persist.`);
+      setSettingsFeedback(`${preset.name}: ${t("history.settingsSaved")}`);
     }
   };
 
@@ -532,7 +538,6 @@ export function HistorySettingsView({
             [
               ["all", t("history.filterAll")],
               ["history", t("history.filterHistory")],
-              ["analytics", t("history.filterAnalytics")],
               ["ai", t("history.filterAi")],
               ["connectors", t("history.filterConnectors")],
             ] as Array<[SectionFilter, string]>
@@ -620,7 +625,7 @@ export function HistorySettingsView({
                       )}
                     </div>
                     <span className="shrink-0 rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-medium text-stone-700 dark:bg-zinc-800 dark:text-zinc-300">
-                      {meeting.status}
+                      {t(`status.${meeting.status}`)}
                     </span>
                   </button>
                   {onDeleteMeeting && (
@@ -657,24 +662,6 @@ export function HistorySettingsView({
             )}
           </ul>
         </section>
-      )}
-
-      {showSection("analytics") && (
-        <Suspense
-          fallback={
-            <div className="rounded-2xl border border-stone-200 bg-white p-5 text-xs text-stone-500 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-zinc-400">
-              {t("app.loadingView")}
-            </div>
-          }
-        >
-          <AnalyticsPanel
-            analytics={analytics}
-            trackerInput={trackerInput}
-            onChangeTrackerInput={onChangeTrackerInput}
-            onApplyTrackers={onApplyTrackers}
-            onExportTelemetry={onExportTelemetry}
-          />
-        </Suspense>
       )}
 
       {showSection("ai") && (
@@ -924,11 +911,6 @@ export function HistorySettingsView({
               <p className="font-medium text-stone-900 dark:text-zinc-100">
                 {audioReport.message}
               </p>
-              <p className="mt-0.5 font-mono text-[11px] text-stone-500 dark:text-zinc-400">
-                Mic RMS: {audioReport.levels.mic_rms.toFixed(3)} · System RMS:{" "}
-                {audioReport.levels.system_rms.toFixed(3)} · Fixture:{" "}
-                {audioReport.fixture_available ? "ready" : "missing"}
-              </p>
             </div>
           )}
 
@@ -1034,250 +1016,260 @@ export function HistorySettingsView({
               </select>
             </div>
 
-            <div>
-              <label
-                htmlFor="local-runtime-pack-select"
-                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                {t("history.localRuntimePack")}
-              </label>
-              <select
-                id="local-runtime-pack-select"
-                value={settingsDraft.local_runtime_pack}
-                onChange={(e) =>
-                  setSettingsDraft({
-                    ...settingsDraft,
-                    local_runtime_pack: e.target.value,
-                  })
-                }
-                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              >
-                <option value="auto">{t("history.packAuto")}</option>
-                {(activeRuntime?.available_packs ?? []).map((pack) => (
-                  <option key={pack.id} value={pack.id}>
-                    {pack.name} ({pack.stt_component} + {pack.llm_component})
-                  </option>
-                ))}
-              </select>
-              <p className="mt-1 text-[10px] text-stone-500 dark:text-zinc-400">
-                {t("onboarding.packTiersSummary")}
-              </p>
-            </div>
+            <details className="sm:col-span-2 rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+              <summary className="cursor-pointer select-none text-xs font-semibold text-stone-800 dark:text-zinc-200">
+                {t("history.advancedAiToggle")}{" "}
+                <span className="ml-1 font-normal text-stone-500 dark:text-zinc-400">
+                  — {t("history.advancedAiHint")}
+                </span>
+              </summary>
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="local-runtime-pack-select"
+                    className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+                  >
+                    {t("history.localRuntimePack")}
+                  </label>
+                  <select
+                    id="local-runtime-pack-select"
+                    value={settingsDraft.local_runtime_pack}
+                    onChange={(e) =>
+                      setSettingsDraft({
+                        ...settingsDraft,
+                        local_runtime_pack: e.target.value,
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  >
+                    <option value="auto">{t("history.packAuto")}</option>
+                    {(activeRuntime?.available_packs ?? []).map((pack) => (
+                      <option key={pack.id} value={pack.id}>
+                        {pack.name}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="mt-1 text-[10px] text-stone-500 dark:text-zinc-400">
+                    {t("onboarding.packTiersSummary")}
+                  </p>
+                </div>
 
-            <div>
-              <label
-                htmlFor="stt-model-select"
-                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                {t("history.localWhisperModel")}
-              </label>
-              <select
-                id="stt-model-select"
-                value={settingsDraft.stt_model}
-                onChange={(e) =>
-                  setSettingsDraft({
-                    ...settingsDraft,
-                    stt_model: e.target.value as SttModelOption,
-                  })
-                }
-                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              >
-                <option value="large-v3-turbo-q5">large-v3-turbo-q5 (Recommended)</option>
-                <option value="small-q5">small-q5 (Lightweight)</option>
-              </select>
-            </div>
+                <div>
+                  <label
+                    htmlFor="stt-model-select"
+                    className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+                  >
+                    {t("history.localWhisperModel")}
+                  </label>
+                  <select
+                    id="stt-model-select"
+                    value={settingsDraft.stt_model}
+                    onChange={(e) =>
+                      setSettingsDraft({
+                        ...settingsDraft,
+                        stt_model: e.target.value as SttModelOption,
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  >
+                    <option value="large-v3-turbo-q5">High Accuracy (Recommended)</option>
+                    <option value="small-q5">Fast & Lightweight</option>
+                  </select>
+                </div>
 
-            <div>
-              <label
-                htmlFor="stt-backend-select"
-                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                {t("history.sttBackend")}
-              </label>
-              <select
-                id="stt-backend-select"
-                value={settingsDraft.stt_backend}
-                onChange={(e) =>
-                  setSettingsDraft({
-                    ...settingsDraft,
-                    stt_backend: e.target.value as SttBackendOption,
-                  })
-                }
-                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              >
-                <option value="bundled_local">{t("history.sttBundledLocal")}</option>
-                <option value="whisper_cpp">whisper.cpp</option>
-                <option value="mlx_whisper">mlx-whisper (Apple Silicon)</option>
-                <option value="groq_whisper">Groq Whisper Turbo (Cloud)</option>
-                <option value="openai_whisper">OpenAI Whisper (Cloud)</option>
-                <option value="mock">Deterministic Mock STT</option>
-              </select>
-            </div>
+                <div>
+                  <label
+                    htmlFor="stt-backend-select"
+                    className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+                  >
+                    {t("history.sttBackend")}
+                  </label>
+                  <select
+                    id="stt-backend-select"
+                    value={settingsDraft.stt_backend}
+                    onChange={(e) =>
+                      setSettingsDraft({
+                        ...settingsDraft,
+                        stt_backend: e.target.value as SttBackendOption,
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  >
+                    <option value="bundled_local">{t("history.sttBundledLocal")}</option>
+                    <option value="whisper_cpp">whisper.cpp</option>
+                    <option value="mlx_whisper">mlx-whisper (Apple Silicon)</option>
+                    <option value="groq_whisper">Groq Whisper Turbo (Cloud)</option>
+                    <option value="openai_whisper">OpenAI Whisper (Cloud)</option>
+                    <option value="mock">Deterministic Mock STT</option>
+                  </select>
+                </div>
 
-            <div>
-              <label
-                htmlFor="llm-backend-select"
-                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                {t("history.llmBackend")}
-              </label>
-              <select
-                id="llm-backend-select"
-                value={settingsDraft.llm_backend}
-                onChange={(e) =>
-                  setSettingsDraft({
-                    ...settingsDraft,
-                    llm_backend: e.target.value as LlmBackendOption,
-                  })
-                }
-                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              >
-                <option value="ollama">Ollama (keep_alive=&quot;0&quot;)</option>
-                <option value="openrouter">OpenRouter (Free / Cloud)</option>
-                <option value="llama_server">llama-server</option>
-                <option value="remote">BYOK OpenAI-Compatible Remote</option>
-              </select>
-            </div>
+                <div>
+                  <label
+                    htmlFor="llm-backend-select"
+                    className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+                  >
+                    {t("history.llmBackend")}
+                  </label>
+                  <select
+                    id="llm-backend-select"
+                    value={settingsDraft.llm_backend}
+                    onChange={(e) =>
+                      setSettingsDraft({
+                        ...settingsDraft,
+                        llm_backend: e.target.value as LlmBackendOption,
+                      })
+                    }
+                    className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  >
+                    <option value="ollama">Local Ollama</option>
+                    <option value="openrouter">OpenRouter (Free / Cloud)</option>
+                    <option value="llama_server">Local Built-in AI</option>
+                    <option value="remote">Custom OpenAI-Compatible API</option>
+                  </select>
+                </div>
 
-            <div>
-              <label
-                htmlFor="llm-model-select"
-                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                {t("history.llmModel")}
-              </label>
-              <input
-                id="llm-model-select"
-                type="text"
-                list="helpy-llm-models"
-                value={settingsDraft.llm_model}
-                onChange={(e) =>
-                  setSettingsDraft({ ...settingsDraft, llm_model: e.target.value })
-                }
-                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-              <datalist id="helpy-llm-models">
-                <option value="openrouter/free" />
-                <option value="qwen2.5:7b-instruct-q4_K_M" />
-                <option value="gemma3:4b" />
-              </datalist>
-            </div>
+                <div>
+                  <label
+                    htmlFor="llm-model-select"
+                    className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+                  >
+                    {t("history.llmModel")}
+                  </label>
+                  <input
+                    id="llm-model-select"
+                    type="text"
+                    list="helpy-llm-models"
+                    value={settingsDraft.llm_model}
+                    onChange={(e) =>
+                      setSettingsDraft({ ...settingsDraft, llm_model: e.target.value })
+                    }
+                    className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                  <datalist id="helpy-llm-models">
+                    <option value="openrouter/free" />
+                    <option value="qwen2.5:7b-instruct-q4_K_M" />
+                    <option value="gemma3:4b" />
+                  </datalist>
+                </div>
 
-            <div>
-              <label
-                htmlFor="llm-base-url"
-                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                {t("history.llmBaseUrl")}
-              </label>
-              <input
-                id="llm-base-url"
-                type="url"
-                value={settingsDraft.llm_base_url}
-                onChange={(e) =>
-                  setSettingsDraft({ ...settingsDraft, llm_base_url: e.target.value })
-                }
-                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-            </div>
+                <div>
+                  <label
+                    htmlFor="llm-base-url"
+                    className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+                  >
+                    {t("history.llmBaseUrl")}
+                  </label>
+                  <input
+                    id="llm-base-url"
+                    type="url"
+                    value={settingsDraft.llm_base_url}
+                    onChange={(e) =>
+                      setSettingsDraft({ ...settingsDraft, llm_base_url: e.target.value })
+                    }
+                    className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
 
-            <div>
-              <label
-                htmlFor="byok-key-name"
-                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                {t("history.byokKeyName")}
-              </label>
-              <input
-                id="byok-key-name"
-                type="text"
-                value={settingsDraft.byok_secret_key ?? ""}
-                onChange={(e) =>
-                  setSettingsDraft({
-                    ...settingsDraft,
-                    byok_secret_key: e.target.value || null,
-                  })
-                }
-                placeholder="byok_api_key"
-                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-            </div>
+                <div>
+                  <label
+                    htmlFor="byok-key-name"
+                    className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+                  >
+                    {t("history.byokKeyName")}
+                  </label>
+                  <input
+                    id="byok-key-name"
+                    type="text"
+                    value={settingsDraft.byok_secret_key ?? ""}
+                    onChange={(e) =>
+                      setSettingsDraft({
+                        ...settingsDraft,
+                        byok_secret_key: e.target.value || null,
+                      })
+                    }
+                    placeholder="byok_api_key"
+                    className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
 
-            <div>
-              <label
-                htmlFor="openrouter-secret-value"
-                className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                <KeyRound className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-                {t("history.openRouterKey")}
-              </label>
-              <input
-                id="openrouter-secret-value"
-                type="password"
-                value={openRouterKeyValue}
-                onChange={(e) => setOpenRouterKeyValue(e.target.value)}
-                placeholder="Stored as openrouter_api_key in Keychain"
-                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-            </div>
+                <div>
+                  <label
+                    htmlFor="openrouter-secret-value"
+                    className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+                    {t("history.openRouterKey")}
+                  </label>
+                  <input
+                    id="openrouter-secret-value"
+                    type="password"
+                    value={openRouterKeyValue}
+                    onChange={(e) => setOpenRouterKeyValue(e.target.value)}
+                    placeholder="sk-or-v1-..."
+                    className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
 
-            <div>
-              <label
-                htmlFor="groq-secret-value"
-                className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                <KeyRound className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-                {t("history.groqKey")}
-              </label>
-              <input
-                id="groq-secret-value"
-                type="password"
-                value={groqKeyValue}
-                onChange={(e) => setGroqKeyValue(e.target.value)}
-                placeholder="Stored as groq_api_key in Keychain"
-                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-            </div>
+                <div>
+                  <label
+                    htmlFor="groq-secret-value"
+                    className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                    {t("history.groqKey")}
+                  </label>
+                  <input
+                    id="groq-secret-value"
+                    type="password"
+                    value={groqKeyValue}
+                    onChange={(e) => setGroqKeyValue(e.target.value)}
+                    placeholder="gsk_..."
+                    className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
 
-            <div className="sm:col-span-2">
-              <label
-                htmlFor="sync-api-url"
-                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                {t("history.syncApiUrl")}
-              </label>
-              <input
-                id="sync-api-url"
-                type="url"
-                value={settingsDraft.sync_api_url ?? ""}
-                onChange={(e) =>
-                  setSettingsDraft({
-                    ...settingsDraft,
-                    sync_api_url: e.target.value || null,
-                  })
-                }
-                placeholder="http://127.0.0.1:8787"
-                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-            </div>
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="sync-api-url"
+                    className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+                  >
+                    {t("history.syncApiUrl")}
+                  </label>
+                  <input
+                    id="sync-api-url"
+                    type="url"
+                    value={settingsDraft.sync_api_url ?? ""}
+                    onChange={(e) =>
+                      setSettingsDraft({
+                        ...settingsDraft,
+                        sync_api_url: e.target.value || null,
+                      })
+                    }
+                    placeholder="http://127.0.0.1:8787"
+                    className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
 
-            <div className="sm:col-span-2">
-              <label
-                htmlFor="byok-secret-value"
-                className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                <KeyRound className="h-3.5 w-3.5 text-stone-500 dark:text-zinc-400" aria-hidden="true" />
-                {t("history.byokSecretLabel")}
-              </label>
-              <input
-                id="byok-secret-value"
-                type="password"
-                value={byokSecretValue}
-                onChange={(e) => setByokSecretValue(e.target.value)}
-                placeholder="Enter secret token to store in Keychain (never written to SQLite)"
-                className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-            </div>
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="byok-secret-value"
+                    className="flex items-center gap-1.5 text-xs font-medium text-stone-700 dark:text-zinc-300"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-stone-500 dark:text-zinc-400" aria-hidden="true" />
+                    {t("history.byokSecretLabel")}
+                  </label>
+                  <input
+                    id="byok-secret-value"
+                    type="password"
+                    value={byokSecretValue}
+                    onChange={(e) => setByokSecretValue(e.target.value)}
+                    placeholder="Saved safely in macOS Keychain"
+                    className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                </div>
+              </div>
+            </details>
 
             <div className="sm:col-span-2">
               <label
@@ -1786,208 +1778,208 @@ export function HistorySettingsView({
             </div>
           </div>
 
-          <ul className="mt-3 divide-y divide-stone-100 dark:divide-zinc-800">
-            {connectors.map((c) => (
-              <li
-                key={c.id}
-                className="flex flex-wrap items-center justify-between gap-3 py-2.5"
-              >
-                <div>
-                  <p className="text-sm font-medium text-stone-900 dark:text-zinc-100">
-                    {c.name}{" "}
-                    <span className="ml-1 rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[11px] text-stone-600 dark:bg-zinc-800 dark:text-zinc-300">
-                      {c.connector_type}
-                    </span>
-                  </p>
-                  <p className="font-mono text-[11px] text-stone-500 dark:text-zinc-400">
-                    {c.config_json}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleTestConnector(c.id)}
-                    className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                  >
-                    {t("history.testConnection")}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Delete ${c.name}`}
-                    onClick={() => void onDeleteConnector(c.id)}
-                    className="rounded-lg border border-stone-200 p-1.5 text-stone-500 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-red-500/10 dark:hover:text-red-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
+          <details className="rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+            <summary className="cursor-pointer select-none text-xs font-semibold text-stone-800 dark:text-zinc-200">
+              {t("history.customConnectorsToggle")}
+            </summary>
 
-          {connectorFeedback && (
-            <p
-              data-testid="connector-feedback"
-              className="mt-3 rounded-lg bg-stone-100 px-3 py-2 text-xs text-stone-700 dark:bg-zinc-800 dark:text-zinc-200"
-            >
-              {connectorFeedback}
-            </p>
-          )}
-
-          <div className="mt-4 border-t border-stone-100 pt-4 dark:border-zinc-800">
-            <p className="text-[11px] font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
-              {t("history.quickPresetsLabel")}
-            </p>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {QUICK_CONNECTOR_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => {
-                    setConnId(preset.id);
-                    setConnType(preset.type);
-                    setConnName(preset.name);
-                    setConnConfigJson(CONNECTOR_CONFIG_TEMPLATES[preset.type] ?? "{}");
-                    setConnSecretKey(preset.secretKey);
-                  }}
-                  className="rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            <ul className="mt-3 divide-y divide-stone-100 dark:divide-zinc-800">
+              {connectors.map((c) => (
+                <li
+                  key={c.id}
+                  className="flex flex-wrap items-center justify-between gap-3 py-2.5"
                 >
-                  {t(preset.labelKey)}
-                </button>
+                  <div>
+                    <p className="text-sm font-medium text-stone-900 dark:text-zinc-100">
+                      {c.name}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleTestConnector(c.id)}
+                      className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    >
+                      {t("history.testConnection")}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${c.name}`}
+                      onClick={() => void onDeleteConnector(c.id)}
+                      className="rounded-lg border border-stone-200 p-1.5 text-stone-500 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-red-500/10 dark:hover:text-red-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </li>
               ))}
-            </div>
-          </div>
+            </ul>
 
-          <form
-            onSubmit={(e) => void handleSaveConnectorSubmit(e)}
-            className="mt-4 grid gap-3 sm:grid-cols-3"
-          >
-            <div>
-              <label
-                htmlFor="conn-id"
-                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+            {connectorFeedback && (
+              <p
+                data-testid="connector-feedback"
+                className="mt-3 rounded-lg bg-stone-100 px-3 py-2 text-xs text-stone-700 dark:bg-zinc-800 dark:text-zinc-200"
               >
-                {t("history.connectorId")}
-              </label>
-              <input
-                id="conn-id"
-                type="text"
-                value={connId}
-                onChange={(e) => setConnId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="conn-type"
-                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                {t("history.connectorType")}
-              </label>
-              <select
-                id="conn-type"
-                value={connType}
-                onChange={(e) => {
-                  const nextType = e.target.value;
-                  setConnType(nextType);
-                  setConnConfigJson(CONNECTOR_CONFIG_TEMPLATES[nextType] ?? "{}");
-                }}
-                className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              >
-                <option value="markdown">markdown</option>
-                <option value="slack_webhook">slack_webhook</option>
-                <option value="telegram">telegram</option>
-                <option value="teams_webhook">teams_webhook</option>
-                <option value="smtp">smtp</option>
-                <option value="email_draft">email_draft</option>
-                <option value="webhook">webhook</option>
-                <option value="whatsapp">whatsapp</option>
-                <option value="linear">linear</option>
-                <option value="jira">jira</option>
-              </select>
-            </div>
-            <div>
-              <label
-                htmlFor="conn-name"
-                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                {t("history.displayName")}
-              </label>
-              <input
-                id="conn-name"
-                type="text"
-                value={connName}
-                onChange={(e) => setConnName(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              />
+                {connectorFeedback}
+              </p>
+            )}
+
+            <div className="mt-4 border-t border-stone-100 pt-4 dark:border-zinc-800">
+              <p className="text-[11px] font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
+                {t("history.quickPresetsLabel")}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {QUICK_CONNECTOR_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      setConnId(preset.id);
+                      setConnType(preset.type);
+                      setConnName(preset.name);
+                      setConnConfigJson(CONNECTOR_CONFIG_TEMPLATES[preset.type] ?? "{}");
+                      setConnSecretKey(preset.secretKey);
+                    }}
+                    className="rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  >
+                    {t(preset.labelKey)}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            <div className="sm:col-span-3">
-              <label
-                htmlFor="conn-config-json"
-                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                {t("history.configJson")}
-              </label>
-              <textarea
-                id="conn-config-json"
-                rows={3}
-                value={connConfigJson}
-                onChange={(e) => setConnConfigJson(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-stone-200 bg-stone-50 p-2.5 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="conn-secret-key"
-                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                {t("history.secretKeyOpt")}
-              </label>
-              <input
-                id="conn-secret-key"
-                type="text"
-                value={connSecretKey}
-                onChange={(e) => setConnSecretKey(e.target.value)}
-                placeholder="e.g. telegram_bot_token"
-                className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label
-                htmlFor="conn-secret-val"
-                className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
-              >
-                {t("history.secretValOpt")}
-              </label>
-              <input
-                id="conn-secret-val"
-                type="password"
-                value={connSecretValue}
-                onChange={(e) => setConnSecretValue(e.target.value)}
-                placeholder="Secret token or password"
-                className="mt-1 w-full rounded-lg border border-stone-200 px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-            </div>
-
-            <div className="flex items-center justify-between sm:col-span-3">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-stone-700 dark:text-zinc-300">
+            <form
+              onSubmit={(e) => void handleSaveConnectorSubmit(e)}
+              className="mt-4 grid gap-3 sm:grid-cols-3"
+            >
+              <div>
+                <label
+                  htmlFor="conn-id"
+                  className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+                >
+                  {t("history.connectorId")}
+                </label>
                 <input
-                  type="checkbox"
-                  checked={connAutoDispatch}
-                  onChange={(e) => setConnAutoDispatch(e.target.checked)}
-                  className="h-4 w-4 rounded border-stone-300 dark:border-zinc-700"
+                  id="conn-id"
+                  type="text"
+                  value={connId}
+                  onChange={(e) => setConnId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />
-                {t("history.autoDispatchHelp")}
-              </label>
-              <button
-                type="submit"
-                className="rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
-              >
-                {t("history.saveConnector")}
-              </button>
-            </div>
-          </form>
+              </div>
+              <div>
+                <label
+                  htmlFor="conn-type"
+                  className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+                >
+                  {t("history.connectorType")}
+                </label>
+                <select
+                  id="conn-type"
+                  value={connType}
+                  onChange={(e) => {
+                    const nextType = e.target.value;
+                    setConnType(nextType);
+                    setConnConfigJson(CONNECTOR_CONFIG_TEMPLATES[nextType] ?? "{}");
+                  }}
+                  className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                >
+                  <option value="markdown">markdown</option>
+                  <option value="slack_webhook">slack_webhook</option>
+                  <option value="telegram">telegram</option>
+                  <option value="teams_webhook">teams_webhook</option>
+                  <option value="smtp">smtp</option>
+                  <option value="email_draft">email_draft</option>
+                  <option value="webhook">webhook</option>
+                  <option value="whatsapp">whatsapp</option>
+                  <option value="linear">linear</option>
+                  <option value="jira">jira</option>
+                </select>
+              </div>
+              <div>
+                <label
+                  htmlFor="conn-name"
+                  className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+                >
+                  {t("history.displayName")}
+                </label>
+                <input
+                  id="conn-name"
+                  type="text"
+                  value={connName}
+                  onChange={(e) => setConnName(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="conn-config-json"
+                  className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+                >
+                  {t("history.configJson")}
+                </label>
+                <textarea
+                  id="conn-config-json"
+                  rows={3}
+                  value={connConfigJson}
+                  onChange={(e) => setConnConfigJson(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-stone-200 bg-white p-2.5 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="conn-secret-key"
+                  className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+                >
+                  {t("history.secretKeyOpt")}
+                </label>
+                <input
+                  id="conn-secret-key"
+                  type="text"
+                  value={connSecretKey}
+                  onChange={(e) => setConnSecretKey(e.target.value)}
+                  placeholder="e.g. telegram_bot_token"
+                  className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="conn-secret-val"
+                  className="block text-xs font-medium text-stone-700 dark:text-zinc-300"
+                >
+                  {t("history.secretValOpt")}
+                </label>
+                <input
+                  id="conn-secret-val"
+                  type="password"
+                  value={connSecretValue}
+                  onChange={(e) => setConnSecretValue(e.target.value)}
+                  placeholder="Secret token or password"
+                  className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+              </div>
+
+              <div className="flex items-center justify-between sm:col-span-3">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-stone-700 dark:text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={connAutoDispatch}
+                    onChange={(e) => setConnAutoDispatch(e.target.checked)}
+                    className="h-4 w-4 rounded border-stone-300 dark:border-zinc-700"
+                  />
+                  {t("history.autoDispatchHelp")}
+                </label>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+                >
+                  {t("history.saveConnector")}
+                </button>
+              </div>
+            </form>
+          </details>
         </section>
       )}
     </div>

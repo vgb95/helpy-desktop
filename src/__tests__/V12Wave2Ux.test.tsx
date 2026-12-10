@@ -65,7 +65,7 @@ describe("Helpy Wave 2 Flagship Notion/Apple UX Overhaul", () => {
     fireEvent.change(screen.getByLabelText(/License Key/i), {
       target: { value: "HLP-ENT-9988" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /^Sign In$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Unlock Helpy$/i }));
 
     await waitFor(() => {
       expect(signInSpy).toHaveBeenCalledWith({
@@ -76,9 +76,9 @@ describe("Helpy Wave 2 Flagship Notion/Apple UX Overhaul", () => {
       expect(screen.getByTestId("welcome-greeting-card")).toBeInTheDocument();
     });
 
-    // Empty home view has 2 cards (Start Live Meeting & New Dictated Note) and zero 2-Min Demo controls
-    expect(screen.getByText("Start Live Meeting")).toBeInTheDocument();
-    expect(screen.getByText("New Dictated Note")).toBeInTheDocument();
+    // Empty home view has 2 cards (Record a Meeting & Start a Quick Note) and zero 2-Min Demo controls
+    expect(screen.getByText("Record a Meeting")).toBeInTheDocument();
+    expect(screen.getByText("Start a Quick Note")).toBeInTheDocument();
     expect(screen.queryByText(/2-Min Demo/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Simulate 2-Min Call/i)).not.toBeInTheDocument();
     expect(
@@ -128,10 +128,10 @@ describe("Helpy Wave 2 Flagship Notion/Apple UX Overhaul", () => {
     const gate = await waitFor(() => screen.getByTestId("subscription-gate"));
     expect(gate).toBeInTheDocument();
     expect(
-      screen.getByText(/Subscription Activation Required/i)
+      screen.getByText(/License Activation Required/i)
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: /Complete Checkout on Web Portal/i })
+      screen.getByRole("link", { name: /Get License \(€7\.99 one-time\)/i })
     ).toHaveAttribute("href", "http://127.0.0.1:8787/app/billing");
 
     // Refresh while still unpaid -> stays blocked with informative message
@@ -139,7 +139,7 @@ describe("Helpy Wave 2 Flagship Notion/Apple UX Overhaul", () => {
     await waitFor(() => {
       expect(refreshSpy).toHaveBeenCalledTimes(1);
       expect(
-        screen.getByText(/Subscription is still pending activation/i)
+        screen.getByText(/Your license is not active yet/i)
       ).toBeInTheDocument();
     });
 

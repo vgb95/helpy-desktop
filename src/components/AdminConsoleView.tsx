@@ -21,6 +21,7 @@ import type {
   SyncReceipt,
   TeamAdminOverview,
 } from "../types";
+import { formatHumanDuration } from "../utils/format";
 
 interface AdminConsoleViewProps {
   authSession: AuthSession;
@@ -49,12 +50,19 @@ export function AdminConsoleView({
   const [syncError, setSyncError] = useState<string | null>(null);
 
   const isMemberTier = authSession.role === "member";
+  const membersList = overview?.members ?? [];
+  const hasSpeechMetrics = membersList.some(
+    (m) => m.total_meetings > 0 && m.avg_talk_to_listen_ratio > 0
+  );
+  const hasActionMetrics = membersList.some(
+    (m) => m.total_meetings > 0 && m.action_completion_rate > 0
+  );
   const teamTalkPct = Math.round((overview?.team_avg_talk_to_listen_ratio ?? 0) * 100);
   const teamActionPct = Math.round((overview?.team_action_completion_rate ?? 0) * 100);
   const followUpAvg =
     overview?.team_avg_speed_to_follow_up_seconds != null
-      ? `${Math.round(overview.team_avg_speed_to_follow_up_seconds)}s`
-      : "N/A";
+      ? formatHumanDuration(overview.team_avg_speed_to_follow_up_seconds)
+      : t("admin.pending");
 
   const maxTrackerHits = Math.max(
     1,
@@ -189,7 +197,7 @@ export function AdminConsoleView({
             {overview?.team_total_meetings ?? 0}
           </p>
           <p className="mt-1 text-[11px] text-stone-500 dark:text-zinc-400">
-            {t("admin.kpiSeats", { count: overview?.members.length ?? 4 })}
+            {t("admin.kpiSeats", { count: overview?.members.length ?? 0 })}
           </p>
         </div>
 
@@ -216,7 +224,9 @@ export function AdminConsoleView({
             <Activity className="h-4 w-4 text-indigo-400" aria-hidden="true" />
           </div>
           <p className="mt-2 font-mono text-2xl font-bold text-indigo-600 dark:text-indigo-400">
-            {teamTalkPct}% / {100 - teamTalkPct}%
+            {hasSpeechMetrics || (overview?.team_avg_talk_to_listen_ratio ?? 0) > 0
+              ? `${teamTalkPct}% / ${100 - teamTalkPct}%`
+              : t("admin.pending")}
           </p>
           <p className="mt-1 text-[11px] text-stone-500 dark:text-zinc-400">
             {t("admin.kpiTalkBalance")}
@@ -231,7 +241,9 @@ export function AdminConsoleView({
             <CheckCircle2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
           </div>
           <p className="mt-2 font-mono text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-            {teamActionPct}%{" "}
+            {hasActionMetrics || (overview?.team_action_completion_rate ?? 0) > 0
+              ? `${teamActionPct}%`
+              : t("admin.pending")}{" "}
             <span className="text-sm font-semibold text-amber-500">· {followUpAvg}</span>
           </p>
           <p className="mt-1 text-[11px] text-stone-500 dark:text-zinc-400">
@@ -304,7 +316,7 @@ export function AdminConsoleView({
                         <div className="h-2 w-24 overflow-hidden rounded-full bg-stone-200 dark:bg-zinc-800">
                           <div
                             className="h-full rounded-full bg-indigo-500"
-                            style={{ width: `${Math.max(4, talkPct)}%` }}
+                            style={{ width: `${talkPct}%` }}
                           />
                         </div>
                         <span className="font-mono text-[11px] text-stone-600 dark:text-zinc-300">
@@ -317,7 +329,7 @@ export function AdminConsoleView({
                     </td>
                     <td className="pl-3 py-3 text-right font-mono text-amber-600 dark:text-amber-400">
                       {member.avg_speed_to_follow_up_seconds != null
-                        ? `${Math.round(member.avg_speed_to_follow_up_seconds)}s`
+                        ? formatHumanDuration(member.avg_speed_to_follow_up_seconds)
                         : t("admin.pending")}
                     </td>
                   </tr>
@@ -384,7 +396,13 @@ export function AdminConsoleView({
                 {t("admin.trackerMatrixTitle")}
               </h3>
             </div>
-            <div className="flex items-center gap-2">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                onRefreshOverview();
+              }}
+              className="flex items-center gap-2"
+            >
               <input
                 type="text"
                 aria-label={t("admin.trackerKeywordsAria")}
@@ -393,18 +411,20 @@ export function AdminConsoleView({
                 className="w-48 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs text-stone-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
               />
               <button
-                type="button"
-                onClick={onRefreshOverview}
+                type="submit"
                 className="rounded-lg bg-stone-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-stone-800 dark:bg-zinc-800 dark:hover:bg-zinc-700"
               >
                 {t("admin.apply")}
               </button>
-            </div>
+            </form>
           </div>
 
           <div className="mt-4 space-y-2.5">
             {(overview?.team_tracker_hits ?? []).map((hit) => {
-              const pct = Math.max(8, Math.round((hit.match_count / maxTrackerHits) * 100));
+              const pct =
+                hit.match_count === 0
+                  ? 0
+                  : Math.max(6, Math.round((hit.match_count / maxTrackerHits) * 100));
               return (
                 <div key={hit.keyword} className="space-y-1">
                   <div className="flex items-center justify-between text-xs">

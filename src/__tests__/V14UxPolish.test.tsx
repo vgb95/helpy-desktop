@@ -40,8 +40,12 @@ describe("Helpy v1.4 Zero-Leak Notes, Streaming Dictation, Full Deletion & Theme
     fireEvent.click(workspaceNewNoteBtn);
 
     await waitFor(() => {
-      expect(screen.getByText(/0 segments/i)).toBeInTheDocument();
       expect(screen.getByLabelText(/Manual Notes/i)).toHaveValue("");
+      const drawerToggle = screen.queryByTestId("toggle-transcript-drawer-button");
+      if (drawerToggle) {
+        fireEvent.click(drawerToggle);
+      }
+      expect(screen.getByText(/0 entries/i)).toBeInTheDocument();
     });
 
     // Click Dictate on the blank note and emit live segments before stopping.
@@ -69,7 +73,7 @@ describe("Helpy v1.4 Zero-Leak Notes, Streaming Dictation, Full Deletion & Theme
       const editorVal = (screen.getByLabelText(/Manual Notes/i) as HTMLTextAreaElement)
         .value;
       expect(editorVal).toContain("Send proposal to Noelia");
-      expect(screen.getByText(/2 segments/i)).toBeInTheDocument();
+      expect(screen.getByText(/2 entries/i)).toBeInTheDocument();
     });
 
     // Cross-meeting stale segment from another meeting must NEVER leak into this note.
@@ -120,7 +124,7 @@ describe("Helpy v1.4 Zero-Leak Notes, Streaming Dictation, Full Deletion & Theme
     await waitFor(() => {
       expect(clearInsightsSpy).toHaveBeenCalledWith(activeNoteId);
       expect(
-        screen.getByText(/No structured insights generated yet/i)
+        screen.getByText(/No summary generated yet/i)
       ).toBeInTheDocument();
     });
 
@@ -165,7 +169,8 @@ describe("Helpy v1.4 Zero-Leak Notes, Streaming Dictation, Full Deletion & Theme
       expect(window.localStorage.getItem("helpy_theme")).toBe("light");
     });
 
-    // Sign in -> Onboarding Step 1 presents visual Light / Dark / System picker
+    // Switch to Account Sign In -> Onboarding Step 1 presents visual Light / Dark / System picker
+    fireEvent.click(screen.getByRole("tab", { name: /Account Sign In/i }));
     fireEvent.change(screen.getByLabelText(/Email or Username/i), {
       target: { value: "admin@helpy.ai" },
     });
@@ -195,7 +200,7 @@ describe("Helpy v1.4 Zero-Leak Notes, Streaming Dictation, Full Deletion & Theme
     expect(syncContactsSpy).not.toHaveBeenCalled();
 
     // Complete onboarding -> create note with Smart Email Card -> explicit Import Apple Contacts
-    fireEvent.click(screen.getByRole("button", { name: /Complete Setup/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Finish Setup/i }));
     await waitFor(() => {
       expect(
         screen.queryByTestId("onboarding-permissions-panel")

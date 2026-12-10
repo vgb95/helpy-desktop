@@ -37,6 +37,7 @@ import type {
 } from "../types";
 import { HelpyMascot } from "./HelpyMascot";
 import { SmartActionCards } from "./SmartActionCards";
+import { formatHumanDuration } from "../utils/format";
 
 const ACTION_CARD_TARGETS = [
   { id: "slack", labelKey: "insights.execSlack" },
@@ -50,6 +51,7 @@ const ACTION_CARD_TARGETS = [
 
 interface PostMeetingViewProps {
   meeting: Meeting | null;
+  projectName?: string | null;
   segments: TranscriptSegment[];
   actionChecks: boolean[];
   dispatchLogs: DispatchLog[];
@@ -132,6 +134,7 @@ const PRIORITY_STYLES: Record<ActionPriority, string> = {
 
 export function PostMeetingView({
   meeting,
+  projectName = null,
   segments,
   actionChecks,
   dispatchLogs,
@@ -202,13 +205,19 @@ export function PostMeetingView({
   useEffect(() => {
     setShareReceipt(null);
     setShareError(null);
-    setProjectInput("");
+    setProjectInput(projectName && projectName !== "General" ? projectName : "");
     setProjectStatus(null);
     setActionReceipt(null);
     setActionError(null);
     setConfirmClearSummary(false);
     setConfirmDeleteNote(false);
-  }, [meeting?.id]);
+  }, [meeting?.id, projectName]);
+
+  const safeConnectors = useMemo(() => connectors ?? [], [connectors]);
+  const connectorNameById = useMemo(
+    () => new Map(safeConnectors.map((c) => [c.id, c.name])),
+    [safeConnectors]
+  );
 
   if (!meeting) {
     return (
@@ -221,13 +230,13 @@ export function PostMeetingView({
     );
   }
 
-  const safeConnectors = connectors ?? [];
   const safeSegments = segments ?? [];
   const safeDispatchLogs = dispatchLogs ?? [];
   const safeChecks = checksDraft ?? [];
   const enabledConnectors = safeConnectors.filter((c) => c.enabled);
 
   // Compute per-meeting telemetry summary strip
+  const isSoloNote = meeting.id.startsWith("note-") && safeSegments.length === 0;
   const durationSec =
     meeting.ended_at != null
       ? Math.max(0, meeting.ended_at - meeting.started_at)
@@ -239,7 +248,7 @@ export function PostMeetingView({
     .filter((s) => s.speaker === "others")
     .reduce((sum, s) => sum + Math.max(0, s.end_ms - s.start_ms), 0);
   const totalTalkMs = meTalkMs + othersTalkMs;
-  const meTalkPct = totalTalkMs > 0 ? Math.round((meTalkMs / totalTalkMs) * 100) : 50;
+  const meTalkPct = totalTalkMs > 0 ? Math.round((meTalkMs / totalTalkMs) * 100) : null;
   const firstSentAt = safeDispatchLogs
     .filter((l) => l.status === "SENT" && l.sent_at != null)
     .reduce<number | null>(
@@ -248,7 +257,7 @@ export function PostMeetingView({
     );
   const followUpSpeed =
     meeting.ended_at != null && firstSentAt != null
-      ? `${Math.max(0, firstSentAt - meeting.ended_at)}s`
+      ? formatHumanDuration(Math.max(0, firstSentAt - meeting.ended_at))
       : t("insights.pending");
   const memoryMatches = memoryRecall?.matches ?? [];
 
@@ -523,40 +532,47 @@ export function PostMeetingView({
         </section>
       )}
 
-      <section className="grid gap-4 rounded-3xl border border-[#E8E6E1] bg-white p-5 shadow-xs sm:grid-cols-3 dark:border-zinc-800 dark:bg-zinc-900/80">
-        <div className="flex items-center gap-2.5">
-          <Clock className="h-4 w-4 text-indigo-400" aria-hidden="true" />
+      {!isSoloNote && (
+        <section className="grid gap-4 rounded-3xl border border-[#E8E6E1] bg-white p-5 shadow-xs sm:grid-cols-3 dark:border-zinc-800 dark:bg-zinc-900/80">
+          <div className="flex items-center gap-2.5">
+            <Clock className="h-4 w-4 text-indigo-400" aria-hidden="true" />
+            <div>
+              <p className="text-[11px] text-stone-500 dark:text-zinc-400">
+                {t("insights.duration")}
+              </p>
+              <p className="font-mono text-sm font-semibold text-stone-900 dark:text-zinc-100">
+                {durationSec > 0 ? formatHumanDuration(durationSec) : t("insights.pending")}
+              </p>
+            </div>
+          </div>
           <div>
+            <div className="flex items-center justify-between text-[11px] text-stone-500 dark:text-zinc-400">
+              <span>{t("insights.talkToListen")}</span>
+              <span className="font-mono">
+                {meTalkPct == null
+                  ? t("insights.pending")
+                  : `${t("insights.meShort")} ${meTalkPct}% / ${t("insights.othersShort")} ${100 - meTalkPct}%`}
+              </span>
+            </div>
+            <div className="mt-1.5 flex h-2 w-full overflow-hidden rounded-full bg-stone-200 dark:bg-zinc-800">
+              {meTalkPct != null && (
+                <>
+                  <div className="bg-emerald-500" style={{ width: `${meTalkPct}%` }} />
+                  <div className="bg-indigo-500" style={{ width: `${100 - meTalkPct}%` }} />
+                </>
+              )}
+            </div>
+          </div>
+          <div className="sm:text-right">
             <p className="text-[11px] text-stone-500 dark:text-zinc-400">
-              {t("insights.duration")}
+              {t("insights.followUpSpeed")}
             </p>
-            <p className="font-mono text-sm font-semibold text-stone-900 dark:text-zinc-100">
-              {Math.floor(durationSec / 60)}m {durationSec % 60}s
+            <p className="font-mono text-sm font-semibold text-amber-600 dark:text-amber-400">
+              {followUpSpeed}
             </p>
           </div>
-        </div>
-        <div>
-          <div className="flex items-center justify-between text-[11px] text-stone-500 dark:text-zinc-400">
-            <span>{t("insights.talkToListen")}</span>
-            <span className="font-mono">
-              {t("insights.meShort")} {meTalkPct}% / {t("insights.othersShort")}{" "}
-              {100 - meTalkPct}%
-            </span>
-          </div>
-          <div className="mt-1.5 flex h-2 w-full overflow-hidden rounded-full bg-stone-200 dark:bg-zinc-800">
-            <div className="bg-emerald-500" style={{ width: `${meTalkPct}%` }} />
-            <div className="bg-indigo-500" style={{ width: `${100 - meTalkPct}%` }} />
-          </div>
-        </div>
-        <div className="sm:text-right">
-          <p className="text-[11px] text-stone-500 dark:text-zinc-400">
-            {t("insights.followUpSpeed")}
-          </p>
-          <p className="font-mono text-sm font-semibold text-amber-600 dark:text-amber-400">
-            {followUpSpeed}
-          </p>
-        </div>
-      </section>
+        </section>
+      )}
 
       {!insightsDraft ? (
         <section className="rounded-3xl border border-[#E8E6E1] bg-white p-8 text-center shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/80">
@@ -604,9 +620,9 @@ export function PostMeetingView({
                 <h2 className="text-xl font-bold tracking-tight text-[#181613] dark:text-zinc-100">
                   {insightsDraft.title}
                 </h2>
-                {durationSec > 0 && (
+                {!isSoloNote && durationSec > 0 && (
                   <p className="mt-0.5 text-xs font-medium text-[#6f6c66] dark:text-zinc-400">
-                    {Math.max(1, Math.round(durationSec / 60))} min
+                    {formatHumanDuration(durationSec)}
                   </p>
                 )}
               </div>
@@ -1072,7 +1088,7 @@ export function PostMeetingView({
                     rel="noreferrer"
                     className="rounded-lg border border-emerald-500/40 px-2.5 py-1 font-mono text-[11px] font-semibold hover:bg-emerald-500/15"
                   >
-                    {actionReceipt.mode}
+                    {t("smartActions.openLink")}
                   </a>
                 )}
               </div>
@@ -1239,7 +1255,7 @@ export function PostMeetingView({
                       className="flex items-center justify-between rounded-lg bg-stone-50 px-3 py-2 text-xs dark:bg-zinc-950/60"
                     >
                       <span className="font-medium text-stone-800 dark:text-zinc-200">
-                        {log.connector_id}
+                        {connectorNameById.get(log.connector_id) ?? log.connector_id}
                       </span>
                       <span
                         className={`rounded-full px-2 py-0.5 font-medium ${
@@ -1250,7 +1266,11 @@ export function PostMeetingView({
                               : "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
                         }`}
                       >
-                        {log.status}
+                        {log.status === "SENT"
+                          ? t("status.COMPLETED")
+                          : log.status === "FAILED"
+                            ? t("status.FAILED")
+                            : t("insights.pending")}
                       </span>
                     </li>
                   ))}
@@ -1275,7 +1295,7 @@ export function PostMeetingView({
                   {t("insights.modalTitle", { name: modalConnector.name })}
                 </h3>
                 <p className="text-xs text-stone-500 dark:text-zinc-400">
-                  {t("insights.connectorType", { type: modalConnector.connector_type })}
+                  {t("insights.connectorType", { type: modalConnector.name })}
                 </p>
               </div>
               <button

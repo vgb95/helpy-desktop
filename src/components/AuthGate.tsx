@@ -14,7 +14,7 @@ interface AuthGateProps {
 
 type AuthTab = "email" | "license";
 
-const WEB_PORTAL_SIGNUP_URL = "http://127.0.0.1:8787/signup";
+const WEB_PORTAL_BUY_URL = "http://127.0.0.1:8787/#pricing";
 
 export function AuthGate({
   isBusy,
@@ -30,7 +30,7 @@ export function AuthGate({
       typeof window !== "undefined" &&
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-color-scheme: dark)").matches);
-  const [activeTab, setActiveTab] = useState<AuthTab>("email");
+  const [activeTab, setActiveTab] = useState<AuthTab>("license");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [licenseKey, setLicenseKey] = useState("");
@@ -135,8 +135,8 @@ export function AuthGate({
           >
             {(
               [
-                ["email", t("auth.tabEmail")],
                 ["license", t("auth.tabLicense")],
+                ["email", t("auth.tabEmail")],
               ] as Array<[AuthTab, string]>
             ).map(([tabId, label]) => (
               <button
@@ -251,7 +251,11 @@ export function AuthGate({
               disabled={isBusy}
               className="w-full rounded-xl bg-[#181613] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-stone-800 disabled:opacity-50 dark:bg-indigo-600 dark:hover:bg-indigo-500"
             >
-              {isBusy ? t("auth.signingIn") : t("auth.signInButton")}
+              {isBusy
+                ? t("auth.signingIn")
+                : activeTab === "license"
+                  ? t("auth.unlockButton")
+                  : t("auth.signInButton")}
             </button>
           </form>
         </section>
@@ -259,7 +263,7 @@ export function AuthGate({
         <p className="text-center text-xs text-[#6f6c66] dark:text-zinc-400">
           {t("auth.signupPrompt")}{" "}
           <a
-            href={WEB_PORTAL_SIGNUP_URL}
+            href={WEB_PORTAL_BUY_URL}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-0.5 font-semibold text-[#0A66FF] hover:underline dark:text-sky-400"

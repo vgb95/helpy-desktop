@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { Send, Sparkles, X } from "lucide-react";
 import { useI18n } from "../i18n";
-import type { CompanionMessage, CompanionMood, CompanionReply } from "../types";
+import type { CompanionMessage, CompanionMood, CompanionReply, Meeting } from "../types";
 import { HelpyMascot } from "./HelpyMascot";
 
 interface HelpyCompanionProps {
   isOpen: boolean;
   isRecording: boolean;
   activeMeetingId: string | null;
+  meetings?: Meeting[];
   onToggleOpen: () => void;
   onClose: () => void;
   onAskCompanion: (question: string, meetingId?: string | null) => Promise<CompanionReply>;
@@ -19,6 +20,7 @@ export function HelpyCompanion({
   isOpen,
   isRecording,
   activeMeetingId,
+  meetings = [],
   onToggleOpen,
   onClose,
   onAskCompanion,
@@ -103,7 +105,7 @@ export function HelpyCompanion({
           data-testid="companion-launcher"
           aria-label={t("companion.askLabel")}
           onClick={onToggleOpen}
-          className="helpy-animate-pop fixed right-5 bottom-5 z-40 inline-flex items-center gap-2.5 rounded-full border border-[#0A66FF]/35 bg-white/95 py-2 pr-4 pl-2.5 text-xs font-semibold text-[#181613] shadow-xl backdrop-blur-md transition hover:-translate-y-0.5 hover:border-[#0A66FF] dark:bg-zinc-900/95 dark:text-zinc-100"
+          className="helpy-animate-pop fixed right-5 bottom-5 z-40 inline-flex items-center gap-2.5 rounded-full border border-[#0A66FF]/35 bg-white py-2 pr-4 pl-2.5 text-xs font-semibold text-[#181613] shadow-xl transition hover:-translate-y-0.5 hover:border-[#0A66FF] dark:bg-zinc-900 dark:text-zinc-100"
         >
           <HelpyMascot mood={launcherMood} size="xs" />
           <span>{t("companion.askLabel")}</span>
@@ -123,7 +125,7 @@ export function HelpyCompanion({
           aria-modal="false"
           aria-label={t("companion.dialogLabel")}
           data-testid="companion-drawer"
-          className="helpy-animate-fade-up fixed right-5 bottom-5 z-40 flex max-h-[80vh] w-[calc(100vw-2.5rem)] max-w-md flex-col overflow-hidden rounded-3xl border border-[#E8E6E1] bg-white/95 text-[#181613] shadow-2xl backdrop-blur-xl dark:border-zinc-800 dark:bg-zinc-900/95 dark:text-zinc-100"
+          className="helpy-animate-fade-up fixed right-5 bottom-5 z-40 flex max-h-[80vh] w-[calc(100vw-2.5rem)] max-w-md flex-col overflow-hidden rounded-3xl border border-[#E8E6E1] bg-white text-[#181613] shadow-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
         >
           {/* Header */}
           <div className="flex items-center justify-between gap-3 border-b border-stone-200 bg-gradient-to-r from-[#0A66FF]/10 via-transparent to-emerald-500/10 px-4 py-3 dark:border-zinc-800">
@@ -205,16 +207,21 @@ export function HelpyCompanion({
 
                   {msg.reply && (
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {msg.reply.cited_meeting_ids.map((mtgId) => (
-                        <button
-                          key={mtgId}
-                          type="button"
-                          onClick={() => onSelectMeeting(mtgId)}
-                          className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 font-mono text-[10px] font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
-                        >
-                          {t("companion.citedPrefix")}: {mtgId}
-                        </button>
-                      ))}
+                      {msg.reply.cited_meeting_ids.map((mtgId) => {
+                        const matchedMeeting = meetings.find((m) => m.id === mtgId);
+                        const citedLabel =
+                          matchedMeeting?.title?.trim() || t("meeting.untitledMeeting");
+                        return (
+                          <button
+                            key={mtgId}
+                            type="button"
+                            onClick={() => onSelectMeeting(mtgId)}
+                            className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-[10px] font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                          >
+                            {t("companion.citedPrefix")}: {citedLabel}
+                          </button>
+                        );
+                      })}
                       {(msg.reply.suggested_actions ?? [])
                         .filter((action) => action.action_type !== "run_demo")
                         .map((action) => (

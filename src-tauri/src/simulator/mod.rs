@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 
-use crate::analytics::{compute_workspace_analytics, TrackerKeywordCount};
+use crate::analytics::{compute_workspace_analytics, TrackerKeywordCount, WorkspaceAnalytics};
 use crate::audio::AudioLevels;
 use crate::auth::{AccountPlan, AuthSession};
 use crate::commands::{
@@ -24,9 +25,9 @@ use crate::llm::schema::{
     MeetingInsights, MeetingLanguage, SuggestionType,
 };
 
-/// Privacy tier label displayed in the Team Admin Edge Telemetry dashboard.
+/// Privacy tier label displayed in the Team Admin console.
 pub const EDGE_TELEMETRY_PRIVACY_TIER: &str =
-    "Tier 1 · Edge Metrics Only (No Raw Audio/Transcripts Synced)";
+    "Private by design · Only team totals are shared (never audio or notes)";
 
 const LIVE_REPLAY_TOTAL_MS: u64 = 5_500;
 
@@ -582,14 +583,22 @@ fn execute_live_replay(
     Ok(())
 }
 
-/// Builds a PII-free Team Admin Edge Telemetry overview combining Seat 1's live workspace
-/// metrics with 3 anonymized peer benchmarks.
+/// Builds a PII-free Team Admin overview using live workspace analytics without double-scanning SQLite.
 pub fn build_team_admin_overview(
     repo: &MeetingRepository,
     session: Option<&AuthSession>,
     tracker_keywords: &[String],
 ) -> HelpyResult<TeamAdminOverview> {
     let user_analytics = compute_workspace_analytics(repo, tracker_keywords)?;
+    build_team_admin_overview_with_analytics(&user_analytics, session, tracker_keywords)
+}
+
+/// Builds a `TeamAdminOverview` from precomputed `WorkspaceAnalytics`.
+pub fn build_team_admin_overview_with_analytics(
+    user_analytics: &WorkspaceAnalytics,
+    session: Option<&AuthSession>,
+    tracker_keywords: &[String],
+) -> HelpyResult<TeamAdminOverview> {
     let user_tracker_counts: Vec<TrackerKeywordCount> = user_analytics
         .tracker_hits
         .iter()
@@ -661,10 +670,11 @@ pub fn build_team_admin_overview(
         Some(follow_up_values.iter().sum::<f64>() / follow_up_values.len() as f64)
     };
 
-    let mut team_tracker_hits: Vec<TrackerKeywordCount> = tracker_keywords
+    let mut seen_kw = HashSet::new();
+    let team_tracker_hits: Vec<TrackerKeywordCount> = tracker_keywords
         .iter()
         .map(|kw| kw.trim())
-        .filter(|kw| !kw.is_empty())
+        .filter(|kw| !kw.is_empty() && seen_kw.insert(kw.to_ascii_lowercase()))
         .map(|kw| {
             let total_matches: usize = members
                 .iter()
@@ -678,9 +688,6 @@ pub fn build_team_admin_overview(
             }
         })
         .collect();
-
-    // Ensure consistent ordering when duplicate-case keywords exist by deduplicating cleanly.
-    team_tracker_hits.dedup_by(|a, b| a.keyword.eq_ignore_ascii_case(&b.keyword));
 
         Ok(TeamAdminOverview {
         organization,

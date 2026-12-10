@@ -146,6 +146,10 @@ export function App({ client: injectedClient }: AppProps) {
   const [subscriptionNotice, setSubscriptionNotice] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<ViewTab>("meeting");
+  const activeTabRef = useRef<ViewTab>("meeting");
+  activeTabRef.current = activeTab;
+  const analyticsDirtyRef = useRef(true);
+  const adminDirtyRef = useRef(true);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [activeDetail, setActiveDetail] = useState<MeetingDetail | null>(null);
   const [connectors, setConnectors] = useState<Connector[]>([]);
@@ -187,7 +191,7 @@ export function App({ client: injectedClient }: AppProps) {
   const [teamOverview, setTeamOverview] = useState<TeamAdminOverview | null>(null);
   const [teamOverviewLoading, setTeamOverviewLoading] = useState(false);
   const [adminTrackerInput, setAdminTrackerInput] = useState(
-    "pricing, competitor, timeline, security, keychain, OpenRouter"
+    "pricing, competitor, timeline, budget, delivery"
   );
   const [memoryRecall, setMemoryRecall] = useState<MemoryRecallResponse | null>(null);
 
@@ -215,6 +219,7 @@ export function App({ client: injectedClient }: AppProps) {
   const refreshAnalytics = useCallback(
     async (keywords: string[] = trackerKeywordsRef.current) => {
       try {
+        analyticsDirtyRef.current = false;
         const data = await client.getWorkspaceAnalytics(keywords);
         setAnalytics(data);
       } catch {
@@ -228,6 +233,7 @@ export function App({ client: injectedClient }: AppProps) {
     async (keywords: string[] = adminKeywordsRef.current) => {
       setTeamOverviewLoading(true);
       try {
+        adminDirtyRef.current = false;
         const data = await client.getTeamAdminOverview(keywords);
         setTeamOverview(data);
       } catch {
@@ -238,6 +244,17 @@ export function App({ client: injectedClient }: AppProps) {
     },
     [client]
   );
+
+  const markAnalyticsDirty = useCallback(() => {
+    analyticsDirtyRef.current = true;
+    adminDirtyRef.current = true;
+    if (activeTabRef.current === "analytics") {
+      void refreshAnalytics();
+    } else if (activeTabRef.current === "admin") {
+      void refreshTeamOverview();
+      void refreshAnalytics();
+    }
+  }, [refreshAnalytics, refreshTeamOverview]);
 
   const refreshRuntimeStatus = useCallback(async () => {
     try {
@@ -333,8 +350,12 @@ export function App({ client: injectedClient }: AppProps) {
           void refreshRuntimeStatus();
           void refreshPermissionsStatus();
           void refreshCalendarBrief();
-          void refreshAnalytics();
-          void refreshTeamOverview();
+          if (activeTabRef.current === "analytics") {
+            void refreshAnalytics();
+          } else if (activeTabRef.current === "admin") {
+            void refreshTeamOverview();
+            void refreshAnalytics();
+          }
           void client.checkActiveCall().then((evt) => {
             if (active && evt) {
               setDetectedCall(evt);
@@ -356,9 +377,13 @@ export function App({ client: injectedClient }: AppProps) {
               setIsDictating(false);
             }
 
+            const isLiveDictationUpdate =
+              activeDictationIdRef.current === meeting.id &&
+              meeting.status === "RECORDING";
             if (
-              activeMeetingIdRef.current === meeting.id ||
-              (!activeMeetingIdRef.current && meeting.status === "RECORDING")
+              !isLiveDictationUpdate &&
+              (activeMeetingIdRef.current === meeting.id ||
+                (!activeMeetingIdRef.current && meeting.status === "RECORDING"))
             ) {
               const requestedForId = meeting.id;
               const capturedSeq = selectionSeqRef.current;
@@ -557,9 +582,8 @@ export function App({ client: injectedClient }: AppProps) {
         refreshRuntimeStatus(),
         refreshPermissionsStatus(),
         refreshCalendarBrief(),
-        refreshAnalytics(),
-        refreshTeamOverview(),
       ]);
+      markAnalyticsDirty();
       const evt = await client.checkActiveCall();
       if (evt) {
         setDetectedCall(evt);
@@ -640,8 +664,7 @@ export function App({ client: injectedClient }: AppProps) {
       setActiveTab("meeting");
       const list = await client.listMeetings();
       setMeetings(list);
-      void refreshAnalytics();
-      void refreshTeamOverview();
+      markAnalyticsDirty();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -743,8 +766,7 @@ export function App({ client: injectedClient }: AppProps) {
       setActiveTab("insights");
       const list = await client.listMeetings();
       setMeetings(list);
-      void refreshAnalytics();
-      void refreshTeamOverview();
+      markAnalyticsDirty();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
       await refreshSnapshot();
@@ -785,8 +807,7 @@ export function App({ client: injectedClient }: AppProps) {
       setActiveDetail(detail);
       setMeetings(await client.listMeetings());
       setActiveTab("insights");
-      void refreshAnalytics();
-      void refreshTeamOverview();
+      markAnalyticsDirty();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -884,8 +905,7 @@ export function App({ client: injectedClient }: AppProps) {
           setActiveTab("meeting");
         }
       }
-      void refreshAnalytics();
-      void refreshTeamOverview();
+      markAnalyticsDirty();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
@@ -900,7 +920,7 @@ export function App({ client: injectedClient }: AppProps) {
       const detail = await client.deleteTranscriptSegment(meetingId, segmentId);
       setActiveDetail(detail);
       setMeetings(await client.listMeetings());
-      void refreshAnalytics();
+      markAnalyticsDirty();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
@@ -912,7 +932,7 @@ export function App({ client: injectedClient }: AppProps) {
       const detail = await client.clearTranscript(meetingId);
       setActiveDetail(detail);
       setMeetings(await client.listMeetings());
-      void refreshAnalytics();
+      markAnalyticsDirty();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
@@ -924,8 +944,7 @@ export function App({ client: injectedClient }: AppProps) {
       const detail = await client.clearMeetingInsights(meetingId);
       setActiveDetail(detail);
       setMeetings(await client.listMeetings());
-      void refreshAnalytics();
-      void refreshTeamOverview();
+      markAnalyticsDirty();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     }
@@ -949,8 +968,7 @@ export function App({ client: injectedClient }: AppProps) {
     const detail = await client.updateInsights(meetingId, insights, actionChecks);
     setActiveDetail(detail);
     setMeetings(await client.listMeetings());
-    void refreshAnalytics();
-    void refreshTeamOverview();
+    markAnalyticsDirty();
   };
 
   const handleDispatchMeeting = async (params: {
@@ -965,8 +983,7 @@ export function App({ client: injectedClient }: AppProps) {
       const detail = await client.getMeetingDetail(params.meetingId);
       setActiveDetail(detail);
       setMeetings(await client.listMeetings());
-      void refreshAnalytics();
-      void refreshTeamOverview();
+      markAnalyticsDirty();
     }
     return receipt;
   };
@@ -986,8 +1003,7 @@ export function App({ client: injectedClient }: AppProps) {
     if (receipt.mode === "connector") {
       const detail = await client.getMeetingDetail(params.meetingId);
       setActiveDetail(detail);
-      void refreshAnalytics();
-      void refreshTeamOverview();
+      markAnalyticsDirty();
     }
     return receipt;
   };
@@ -997,7 +1013,7 @@ export function App({ client: injectedClient }: AppProps) {
     projectName: string
   ): Promise<string> => {
     const saved = await client.setMeetingProject(meetingId, projectName);
-    void refreshAnalytics();
+    markAnalyticsDirty();
     return saved;
   };
 
@@ -1008,8 +1024,7 @@ export function App({ client: injectedClient }: AppProps) {
       const detail = await client.retryMeeting(meetingId);
       setActiveDetail(detail);
       setMeetings(await client.listMeetings());
-      void refreshAnalytics();
-      void refreshTeamOverview();
+      markAnalyticsDirty();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1133,6 +1148,7 @@ export function App({ client: injectedClient }: AppProps) {
 
   const isSubscriptionBlocked =
     Boolean(authSession) &&
+    authSession?.auth_method !== "license" &&
     (authSession?.subscription_status === "unpaid" ||
       authSession?.subscription_status === "canceled");
 
@@ -1251,6 +1267,7 @@ export function App({ client: injectedClient }: AppProps) {
                 setActiveTab(tab);
                 if (tab === "admin") {
                   void refreshTeamOverview();
+                  void refreshAnalytics();
                 } else if (tab === "analytics") {
                   void refreshAnalytics();
                 }
@@ -1327,6 +1344,7 @@ export function App({ client: injectedClient }: AppProps) {
                     onUpdateManualNotes={handleUpdateManualNotes}
                     onSaveNoteSession={handleSaveNoteSession}
                     onStartMeeting={(title) => void handleStartMeeting(title)}
+                    onStopMeeting={() => void handleStopMeeting()}
                     onCreateSoloNote={(title) => void handleCreateSoloNote(title)}
                     onStartDictation={(id) => void handleStartDictation(id)}
                     onStopDictation={(id) => void handleStopDictation(id)}
@@ -1343,6 +1361,7 @@ export function App({ client: injectedClient }: AppProps) {
                 {activeTab === "insights" && (
                   <PostMeetingView
                     meeting={activeDetail?.meeting ?? null}
+                    projectName={activeDetail?.project_name ?? null}
                     segments={activeDetail?.segments ?? []}
                     actionChecks={activeDetail?.action_checks ?? []}
                     dispatchLogs={activeDetail?.dispatch_logs ?? []}
@@ -1427,17 +1446,8 @@ export function App({ client: injectedClient }: AppProps) {
                     connectors={connectors}
                     settings={settings}
                     presets={presets}
-                    analytics={analytics}
                     runtimeStatus={runtimeStatus}
                     runtimeProgress={runtimeProgress}
-                    trackerInput={trackerInput}
-                    onChangeTrackerInput={setTrackerInput}
-                    onApplyTrackers={() =>
-                      void refreshAnalytics(parseTrackerKeywords(trackerInput))
-                    }
-                    onExportTelemetry={() =>
-                      client.exportTelemetrySummary(parseTrackerKeywords(trackerInput))
-                    }
                     onSelectMeeting={(id) => void handleSelectMeeting(id, "insights")}
                     onSearchMeetings={(q) => client.searchMeetings(q)}
                     onSaveSettings={handleSaveSettings}
@@ -1499,6 +1509,7 @@ export function App({ client: injectedClient }: AppProps) {
               setActiveTab(tab);
               if (tab === "admin") {
                 void refreshTeamOverview();
+                void refreshAnalytics();
               } else if (tab === "analytics") {
                 void refreshAnalytics();
               }
@@ -1511,6 +1522,7 @@ export function App({ client: injectedClient }: AppProps) {
             isOpen={companionOpen}
             isRecording={isRecording}
             activeMeetingId={activeDetail?.meeting.id ?? null}
+            meetings={meetings}
             onToggleOpen={() => setCompanionOpen((prev) => !prev)}
             onClose={() => setCompanionOpen(false)}
             onAskCompanion={(q, id) => client.askHelpyCompanion(q, id)}
@@ -1531,6 +1543,7 @@ export function App({ client: injectedClient }: AppProps) {
               setActiveTab(tab);
               if (tab === "admin") {
                 void refreshTeamOverview();
+                void refreshAnalytics();
               } else if (tab === "analytics") {
                 void refreshAnalytics();
               }

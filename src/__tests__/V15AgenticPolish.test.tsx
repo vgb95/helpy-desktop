@@ -183,4 +183,94 @@ describe("Helpy v1.5 Agentic Actions, Local Runtime Uninstall & Zero-Mockup Admi
     expect(screen.queryByText("Solutions Architect")).not.toBeInTheDocument();
     expect(screen.queryByText("Customer Success Lead")).not.toBeInTheDocument();
   });
+
+  it("defaults AuthGate to License Key activation and unlocks Helpy v1 with HLP-V1 key", async () => {
+    const client = createInMemoryHelpyClient({
+      initialAuthSession: null,
+      onboardingCompleted: true,
+      tourCompleted: true,
+      seedDemoData: false,
+    });
+    const signInSpy = vi.spyOn(client, "signIn");
+
+    render(<App client={client} />);
+
+    const licenseInput = await waitFor(() => screen.getByLabelText(/License Key/i));
+    expect(screen.getByRole("tab", { name: /License Key/i })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+
+    fireEvent.change(licenseInput, { target: { value: "HLP-V1-2026-ABCD" } });
+    fireEvent.change(screen.getByLabelText(/Email for Receipt/i), {
+      target: { value: "founder@studio.es" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Unlock Helpy$/i }));
+
+    await waitFor(() => {
+      expect(signInSpy).toHaveBeenCalledWith({
+        mode: "license",
+        license_key: "HLP-V1-2026-ABCD",
+        email: "founder@studio.es",
+      });
+      expect(screen.getByTestId("welcome-greeting-card")).toBeInTheDocument();
+      expect(screen.queryByTestId("subscription-gate")).not.toBeInTheDocument();
+    });
+  });
+
+  it("renders centered Adaptive Focus canvas with Quick Starters and toggles live transcript drawer cleanly", async () => {
+    const client = createInMemoryHelpyClient({
+      onboardingCompleted: true,
+      tourCompleted: true,
+      seedDemoData: false,
+    });
+
+    render(<App client={client} />);
+
+    const newNoteBtns = await waitFor(() =>
+      screen.getAllByRole("button", { name: /New Solo Note/i })
+    );
+    fireEvent.click(newNoteBtns[0]);
+
+    const startersRow = await waitFor(() =>
+      screen.getByTestId("quick-starters-row")
+    );
+    expect(startersRow).toBeInTheDocument();
+    expect(screen.queryByTestId("meter-mic")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /1-on-1/i }));
+    await waitFor(() => {
+      const editor = screen.getByLabelText(/Manual Notes/i) as HTMLTextAreaElement;
+      expect(editor.value).toContain("Blockers");
+      expect(screen.queryByTestId("quick-starters-row")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("toggle-transcript-drawer-button"));
+    expect(screen.getByText(/Waiting for someone to speak/i)).toBeInTheDocument();
+  });
+
+  it("shows '--' instead of misleading zeros on empty analytics and toggles 14-day Minutes/Meetings units", async () => {
+    const client = createInMemoryHelpyClient({
+      onboardingCompleted: true,
+      tourCompleted: true,
+      seedDemoData: false,
+    });
+
+    render(<App client={client} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Analytics" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Analytics" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Last 14 Days Activity/i)).toBeInTheDocument();
+    });
+    expect(screen.getAllByText("--").length).toBeGreaterThanOrEqual(2);
+
+    const meetingsToggle = screen.getByRole("button", { name: /^Meetings$/i });
+    fireEvent.click(meetingsToggle);
+    expect(meetingsToggle).toHaveAttribute("aria-pressed", "true");
+  });
 });

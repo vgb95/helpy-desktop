@@ -204,6 +204,7 @@ export interface MeetingDetail {
   segments: TranscriptSegment[];
   dispatch_logs: DispatchLog[];
   action_checks: boolean[];
+  project_name?: string | null;
 }
 
 export type SttModelOption = "large-v3-turbo-q5" | "small-q5";

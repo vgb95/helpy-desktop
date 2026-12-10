@@ -3,7 +3,6 @@ import {
   BarChart3,
   Building2,
   Cloud,
-  Cpu,
   FilePlus2,
   FileText,
   LogOut,
@@ -11,6 +10,7 @@ import {
   Mic,
   Search,
   Settings2,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -160,7 +160,6 @@ export function Sidebar({
       id: "admin",
       label: t("sidebar.navAdmin"),
       icon: Building2,
-      badge: authSession.plan === "team" ? "TEAM" : "ENT",
     },
     { id: "history", label: t("sidebar.navHistory"), icon: Settings2 },
   ];
@@ -189,19 +188,17 @@ export function Sidebar({
                 Helpy
               </span>
               <span
-                className={`rounded-full border px-1.5 py-0.2 text-[10px] font-bold uppercase ${PLAN_BADGE_STYLES[authSession.plan]}`}
+                className={`rounded-full border px-1.5 py-0.2 text-[10px] font-bold ${PLAN_BADGE_STYLES[authSession.plan]}`}
               >
-                {authSession.plan}
+                v1
               </span>
               {authSession.subscription_status === "trialing" &&
                 authSession.trial_days_remaining != null && (
                   <span
                     data-testid="trial-days-badge"
-                    className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+                    className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
                   >
-                    {t("sidebar.trialDaysBadge", {
-                      days: authSession.trial_days_remaining,
-                    })}
+                    {t("sidebar.trialDaysBadge")}
                   </span>
                 )}
             </div>
@@ -212,7 +209,7 @@ export function Sidebar({
               {executionMode === "cloud" ? (
                 <Cloud className="h-3 w-3 text-indigo-400" aria-hidden="true" />
               ) : (
-                <Cpu className="h-3 w-3 text-emerald-500" aria-hidden="true" />
+                <ShieldCheck className="h-3 w-3 text-emerald-500" aria-hidden="true" />
               )}
               <span>{t("sidebar.modeSuffix", { mode: modeLabel })}</span>
             </div>
@@ -357,7 +354,7 @@ export function Sidebar({
                       e.stopPropagation();
                       onDeleteMeeting(m.id);
                     }}
-                    className="shrink-0 rounded-md p-1 text-stone-500 opacity-90 transition hover:bg-rose-50 hover:text-rose-600 hover:opacity-100 disabled:opacity-30 dark:text-zinc-400 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
+                    className="shrink-0 rounded-md p-1 text-stone-400 opacity-0 transition group-hover:opacity-100 focus:opacity-100 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-30 dark:text-zinc-500 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
                   >
                     <Trash2 className="h-3 w-3" aria-hidden="true" />
                   </button>
@@ -434,24 +431,23 @@ export function Sidebar({
               {authSession.organization}
             </p>
           </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
+            aria-label={t("sidebar.wizard")}
+            title={t("sidebar.wizard")}
             onClick={onOpenOnboarding}
-            className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#E8E6E1] bg-white px-2 py-1 text-[11px] font-medium text-[#37352f] hover:bg-[#F2F0EB] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="rounded-md p-1.5 text-[#57544f] transition hover:bg-[#F2F0EB] hover:text-[#0A66FF] dark:text-zinc-400 dark:hover:bg-zinc-800"
           >
-            <Wand2 className="h-3 w-3 text-[#0A66FF]" aria-hidden="true" />
-            {t("sidebar.wizard")}
+            <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
+            aria-label={t("sidebar.signOut")}
+            title={t("sidebar.signOut")}
             onClick={onSignOut}
-            className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#E8E6E1] bg-white px-2 py-1 text-[11px] font-medium text-[#37352f] hover:bg-rose-50 hover:text-rose-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-rose-500/10 dark:hover:text-rose-300"
+            className="rounded-md p-1.5 text-[#57544f] transition hover:bg-rose-50 hover:text-rose-600 dark:text-zinc-400 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
           >
-            <LogOut className="h-3 w-3" aria-hidden="true" />
-            {t("sidebar.signOut")}
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>

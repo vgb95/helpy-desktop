@@ -2,7 +2,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -553,6 +554,8 @@ fn clear_macos_quarantine(binary_path: &Path) {
     }
 }
 
+const MANAGED_LLAMA_IDLE_TIMEOUT_SECS: u64 = 90;
+
 struct RunningLlamaProcess {
     child: Child,
     model_path: PathBuf,
@@ -563,14 +566,36 @@ struct RunningLlamaProcess {
 /// Manages a lazily spawned local OpenAI-compatible `llama-server` sidecar process on port 11435.
 #[derive(Default)]
 pub struct ManagedLlamaServer {
-    inner: Mutex<Option<RunningLlamaProcess>>,
+    inner: Arc<Mutex<Option<RunningLlamaProcess>>>,
+    activity_seq: Arc<AtomicU64>,
 }
 
 impl ManagedLlamaServer {
     pub fn new() -> Self {
         Self {
-            inner: Mutex::new(None),
+            inner: Arc::new(Mutex::new(None)),
+            activity_seq: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Marks activity on the local AI server and schedules automatic unload after 90s idle.
+    pub fn schedule_idle_shutdown(&self) {
+        let seq = self.activity_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let inner = Arc::clone(&self.inner);
+        let seq_ref = Arc::clone(&self.activity_seq);
+        let _ = thread::Builder::new()
+            .name("helpy-llm-idle-reaper".to_string())
+            .spawn(move || {
+                thread::sleep(Duration::from_secs(MANAGED_LLAMA_IDLE_TIMEOUT_SECS));
+                if seq_ref.load(Ordering::Acquire) == seq {
+                    if let Ok(mut guard) = inner.lock() {
+                        if let Some(mut proc_state) = guard.take() {
+                            let _ = proc_state.child.kill();
+                            let _ = proc_state.child.wait();
+                        }
+                    }
+                }
+            });
     }
 
     /// Returns `true` if a healthy `llama-server` is currently responsive on port 11435.
@@ -602,6 +627,8 @@ impl ManagedLlamaServer {
                 && proc_state.model_alias == model_alias
                 && check_llama_health(proc_state.port)
             {
+                drop(guard);
+                self.schedule_idle_shutdown();
                 return Ok(MANAGED_LLAMA_BASE_URL.to_string());
             }
             let _ = proc_state.child.kill();
@@ -678,6 +705,8 @@ impl ManagedLlamaServer {
                     port: MANAGED_LLAMA_PORT,
                     model_alias: model_alias.to_string(),
                 });
+                drop(guard);
+                self.schedule_idle_shutdown();
                 return Ok(MANAGED_LLAMA_BASE_URL.to_string());
             }
             thread::sleep(Duration::from_millis(250));

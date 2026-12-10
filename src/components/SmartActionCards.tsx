@@ -88,7 +88,8 @@ interface IsoParts {
   suffix: string;
 }
 
-function parseIsoParts(iso: string): IsoParts {
+function parseIsoParts(iso: string, months?: string[]): IsoParts {
+  const monthList = months && months.length === 12 ? months : MONTH_NAMES_SHORT;
   const match =
     /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/.exec(
       iso.trim()
@@ -97,7 +98,7 @@ function parseIsoParts(iso: string): IsoParts {
     const [, year, monthStr, day, hour, minute, suffix = ""] = match;
     const monthIndex = Number(monthStr) - 1;
     return {
-      month: MONTH_NAMES_SHORT[monthIndex] ?? "CAL",
+      month: monthList[monthIndex] ?? "CAL",
       day,
       time: `${hour}:${minute}`,
       localInput: `${year}-${monthStr}-${day}T${hour}:${minute}`,
@@ -112,7 +113,7 @@ function parseIsoParts(iso: string): IsoParts {
     const hh = String(d.getHours()).padStart(2, "0");
     const min = String(d.getMinutes()).padStart(2, "0");
     return {
-      month: MONTH_NAMES_SHORT[d.getMonth()] ?? "CAL",
+      month: monthList[d.getMonth()] ?? "CAL",
       day: dd,
       time: `${hh}:${min}`,
       localInput: `${yyyy}-${mm}-${dd}T${hh}:${min}`,
@@ -666,8 +667,12 @@ function SmartCalendarCard({
     };
   }, [meetingId, event.attendees, event.attendee_emails, onSearchContacts]);
 
-  const startParts = parseIsoParts(startIso);
-  const endParts = parseIsoParts(endIso);
+  const months = t("smartActions.months")
+    .split(",")
+    .map((m) => m.trim())
+    .filter(Boolean);
+  const startParts = parseIsoParts(startIso, months);
+  const endParts = parseIsoParts(endIso, months);
   const durationMinutes = computeDurationMinutes(
     startIso,
     endIso,
@@ -1224,7 +1229,11 @@ function SmartReminderCard({
               <Bell className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
             <span className="text-xs font-semibold text-[#181613] dark:text-zinc-100">
-              {task.priority.toUpperCase()}
+              {task.priority.toLowerCase() === "high"
+                ? t("smartActions.priorityHigh")
+                : task.priority.toLowerCase() === "low"
+                ? t("smartActions.priorityLow")
+                : t("smartActions.priorityMedium")}
             </span>
           </div>
           {task.due_iso && (

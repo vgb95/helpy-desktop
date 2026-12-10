@@ -3,6 +3,7 @@ pub mod llama_server;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -180,63 +181,69 @@ pub fn curated_local_model_packs() -> Vec<LocalModelPack> {
 fn compact_local_pack() -> LocalModelPack {
     LocalModelPack {
         id: PACK_COMPACT_ID.to_string(),
-        name: "Helpy Compact Local".to_string(),
-        vad_component: "Silero VAD v5 ONNX".to_string(),
-        stt_component: "Whisper Small Q5".to_string(),
-        llm_component: "Qwen 2.5 1.5B Instruct Q4_K_M".to_string(),
+        name: "Compact (Fast & Light)".to_string(),
+        vad_component: "Voice Activity Filter".to_string(),
+        stt_component: "Fast Speech Recognition".to_string(),
+        llm_component: "Compact Summary Assistant".to_string(),
         disk_mb: 2850,
         peak_ram_mb: 1450,
         recommended_min_ram_gb: 8,
-        description: "Fast 1.1 GB local LLM stack for 8+ GB laptops: Apple Speech / Whisper STT + Qwen 2.5 1.5B GGUF via Metal.".to_string(),
+        description: "Light & fast private AI for 8+ GB Macs — quick transcription and concise summaries.".to_string(),
     }
 }
 
 fn pro_local_pack() -> LocalModelPack {
     LocalModelPack {
         id: PACK_PRO_ID.to_string(),
-        name: "Helpy Pro Local".to_string(),
-        vad_component: "Silero VAD v5 ONNX".to_string(),
-        stt_component: "Whisper Large v3 Turbo Q5".to_string(),
-        llm_component: "Qwen 2.5 3B Instruct Q4_K_M".to_string(),
+        name: "Balanced (Recommended)".to_string(),
+        vad_component: "Voice Activity Filter".to_string(),
+        stt_component: "High-Accuracy Speech Recognition".to_string(),
+        llm_component: "Balanced Summary Assistant".to_string(),
         disk_mb: 5400,
         peak_ram_mb: 1650,
         recommended_min_ram_gb: 12,
-        description: "Recommended 1.9 GB balanced local LLM stack for Apple Silicon: Apple Speech / Whisper + Qwen 2.5 3B GGUF.".to_string(),
+        description: "Recommended balance of accuracy and speed for everyday calls and action items.".to_string(),
     }
 }
 
 fn ultra_local_pack() -> LocalModelPack {
     LocalModelPack {
         id: PACK_ULTRA_ID.to_string(),
-        name: "Helpy Ultra Local (7B)".to_string(),
-        vad_component: "Silero VAD v5 ONNX".to_string(),
-        stt_component: "Whisper Large v3 Turbo Q5".to_string(),
-        llm_component: "Qwen 2.5 7B Instruct Q4_K_M".to_string(),
+        name: "High Accuracy (16+ GB Mac)".to_string(),
+        vad_component: "Voice Activity Filter".to_string(),
+        stt_component: "High-Accuracy Speech Recognition".to_string(),
+        llm_component: "Deep Summary Assistant".to_string(),
         disk_mb: 7200,
         peak_ram_mb: 4800,
         recommended_min_ram_gb: 16,
-        description: "Maximum-accuracy 4.7 GB local 7B model for 16+ GB Macs: deep meeting synthesis & bilingual Q&A via Metal.".to_string(),
+        description: "Maximum-depth private summaries and Q&A for 16+ GB Macs.".to_string(),
     }
 }
 
 /// Detects the current host OS, architecture, logical CPU core count, and physical RAM in GB.
+/// Cached once per process so repeated UI/status checks never re-spawn `sysctl`.
 pub fn detect_hardware_profile() -> HardwareProfile {
-    let os = std::env::consts::OS.to_string();
-    let arch = std::env::consts::ARCH.to_string();
-    let cpu_cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .max(1);
-    let total_ram_gb = detect_total_ram_gb(&os);
-    let is_apple_silicon = os == "macos" && arch == "aarch64";
+    static HW_CACHE: OnceLock<HardwareProfile> = OnceLock::new();
+    HW_CACHE
+        .get_or_init(|| {
+            let os = std::env::consts::OS.to_string();
+            let arch = std::env::consts::ARCH.to_string();
+            let cpu_cores = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .max(1);
+            let total_ram_gb = detect_total_ram_gb(&os);
+            let is_apple_silicon = os == "macos" && arch == "aarch64";
 
-    HardwareProfile {
-        os,
-        arch,
-        cpu_cores,
-        total_ram_gb,
-        is_apple_silicon,
-    }
+            HardwareProfile {
+                os,
+                arch,
+                cpu_cores,
+                total_ram_gb,
+                is_apple_silicon,
+            }
+        })
+        .clone()
 }
 
 fn detect_total_ram_gb(os: &str) -> u64 {
@@ -403,32 +410,32 @@ impl LocalRuntimeManager {
                     "managed_provisioned".to_string()
                 },
                 format!(
-                    "Local LLM '{}' ready on Apple Metal ({} threads, max {} MB RAM).",
-                    selected_pack.llm_component, policy.recommended_threads, policy.max_call_ram_mb
+                    "Private AI '{}' is ready on this Mac (quiet during calls).",
+                    selected_pack.name
                 ),
             )
         } else if bundle_ready && llm_engine_ready {
             (
                 "engine_ready_download_model".to_string(),
                 format!(
-                    "Embedded llama-server ready. Click Prepare Local Bundle to download {} (~{} MB) for full local AI.",
-                    spec_default.filename, spec_default.approx_size_mb
+                    "Ready to download '{}' (~{} MB) for full offline summaries.",
+                    selected_pack.name, spec_default.approx_size_mb
                 ),
             )
         } else if bundle_ready {
             (
                 "managed_provisioned".to_string(),
                 format!(
-                    "Local runtime '{}' provisioned and SHA-256 verified ({} threads, max {} MB RAM).",
-                    selected_pack.name, policy.recommended_threads, policy.max_call_ram_mb
+                    "Private AI '{}' is verified and ready on this Mac.",
+                    selected_pack.name
                 ),
             )
         } else {
             (
                 "builtin_ready".to_string(),
                 format!(
-                    "Pack '{}' ({} ~{} MB) ready to install locally in one click.",
-                    selected_pack.name, spec_default.model_alias, spec_default.approx_size_mb
+                    "'{}' (~{} MB) is ready to download and activate in one click.",
+                    selected_pack.name, spec_default.approx_size_mb
                 ),
             )
         };
@@ -565,8 +572,8 @@ impl LocalRuntimeManager {
             bundle_ready: true,
             runtime_mode,
             status_message: format!(
-                "Local runtime '{}' provisioned and SHA-256 verified ({} threads, max {} MB RAM).",
-                selected_pack.name, policy.recommended_threads, policy.max_call_ram_mb
+                "Private AI '{}' is installed and ready on this Mac.",
+                selected_pack.name
             ),
             llm_engine_ready,
             llm_model_ready,

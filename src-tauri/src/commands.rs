@@ -12,8 +12,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
 use crate::analytics::{
-    compute_workspace_analytics, export_privacy_safe_telemetry_json, set_meeting_project_setting,
-    WorkspaceAnalytics,
+    compute_workspace_analytics, export_privacy_safe_telemetry_json, infer_meeting_project,
+    record_smart_followup_timestamp, set_meeting_project_setting, WorkspaceAnalytics,
 };
 use crate::audio::wav::{read_wav_as_16khz_mono, WavFileAudioCapturer};
 use crate::audio::{compute_rms, AudioCapturer, AudioFrame, AudioLevels, PlatformAudioCapturer};
@@ -66,13 +66,13 @@ use crate::runtime::llama_server::{
     select_whisper_spec_for_hardware, spec_for_pack_id, ManagedLlamaServer, MANAGED_LLAMA_BASE_URL,
 };
 use crate::runtime::{
-    remove_local_runtime_artifacts, LocalRuntimeManager, LocalRuntimeStatus,
-    UninstallRuntimeReceipt,
+    compute_resource_guard, detect_hardware_profile, remove_local_runtime_artifacts,
+    LocalRuntimeManager, LocalRuntimeStatus, UninstallRuntimeReceipt,
 };
 use crate::secrets::{redact_known_secrets, SecretStore};
 use crate::simulator::{
-    build_team_admin_overview, parse_scenario, run_instant_simulation, start_live_simulation,
-    TeamAdminOverview,
+    build_team_admin_overview, build_team_admin_overview_with_analytics, parse_scenario,
+    run_instant_simulation, start_live_simulation, TeamAdminOverview,
 };
 
 pub const APP_SETTINGS_KEY: &str = "app_settings";
@@ -354,6 +354,8 @@ pub struct MeetingDetail {
     pub segments: Vec<TranscriptSegment>,
     pub dispatch_logs: Vec<DispatchLog>,
     pub action_checks: Vec<bool>,
+    #[serde(default)]
+    pub project_name: Option<String>,
 }
 
 /// Initial state snapshot hydrated on frontend boot.
@@ -515,7 +517,9 @@ impl AppState {
 pub async fn get_app_snapshot(state: State<'_, AppState>) -> HelpyResult<AppSnapshot> {
     let repo = state.repo()?;
     let active_arc = Arc::clone(&state.active_recording);
-    build_app_snapshot_sync(&repo, &active_arc)
+    tauri::async_runtime::spawn_blocking(move || build_app_snapshot_sync(&repo, &active_arc))
+        .await
+        .map_err(|e| HelpyError::Validation(format!("get_app_snapshot worker failed: {e}")))?
 }
 
 pub fn build_app_snapshot_sync(
@@ -656,7 +660,11 @@ pub async fn update_manual_notes(
     manual_notes: String,
 ) -> HelpyResult<Meeting> {
     let repo = state.repo()?;
-    repo.update_manual_notes(&meeting_id, &manual_notes)
+    tauri::async_runtime::spawn_blocking(move || {
+        repo.update_manual_notes(&meeting_id, &manual_notes)
+    })
+    .await
+    .map_err(|e| HelpyError::Validation(format!("update_manual_notes worker failed: {e}")))?
 }
 
 /// Updates a meeting's title, refreshes FTS5, and emits `meeting:state_changed`.
@@ -735,7 +743,9 @@ pub async fn get_macos_permissions_status(
     state: State<'_, AppState>,
 ) -> HelpyResult<MacOsPermissionsStatus> {
     let repo = state.repo()?;
-    Ok(get_macos_permissions_status_sync(&repo))
+    tauri::async_runtime::spawn_blocking(move || get_macos_permissions_status_sync(&repo))
+        .await
+        .map_err(|e| HelpyError::Audio(format!("permissions status worker failed: {e}")))
 }
 
 /// Requests a specific macOS TCC permission once on explicit user interaction.
@@ -775,11 +785,13 @@ pub async fn search_meetings(
     state: State<'_, AppState>,
     query: String,
 ) -> HelpyResult<Vec<MeetingSearchResult>> {
-    let repo = state.repo()?;
     if query.trim().is_empty() {
         return Ok(Vec::new());
     }
-    repo.search_meetings_fts(&query)
+    let repo = state.repo()?;
+    tauri::async_runtime::spawn_blocking(move || repo.search_meetings_fts(&query))
+        .await
+        .map_err(|e| HelpyError::Validation(format!("search_meetings worker failed: {e}")))?
 }
 
 /// Loads full meeting metadata, diarized transcript segments, dispatch logs, and action checks.
@@ -953,7 +965,9 @@ pub async fn get_pre_meeting_brief(
     event: CalendarEvent,
 ) -> HelpyResult<PreMeetingBrief> {
     let repo = state.repo()?;
-    build_pre_meeting_brief(&repo, &event)
+    tauri::async_runtime::spawn_blocking(move || build_pre_meeting_brief(&repo, &event))
+        .await
+        .map_err(|e| HelpyError::Validation(format!("pre_meeting_brief worker failed: {e}")))?
 }
 
 /// Polls running processes once for an active video/audio call when not currently recording.
@@ -995,10 +1009,12 @@ pub async fn get_workspace_analytics(
 ) -> HelpyResult<WorkspaceAnalytics> {
     let repo = state.repo()?;
     let keywords = tracker_keywords.unwrap_or_default();
-    compute_workspace_analytics(&repo, &keywords)
+    tauri::async_runtime::spawn_blocking(move || compute_workspace_analytics(&repo, &keywords))
+        .await
+        .map_err(|e| HelpyError::Validation(format!("workspace_analytics worker failed: {e}")))?
 }
 
-/// Exports strictly aggregate, PII-free Level 1 Enterprise Edge Telemetry JSON.
+/// Exports strictly aggregate, PII-free telemetry summary JSON.
 #[tauri::command]
 pub async fn export_telemetry_summary(
     state: State<'_, AppState>,
@@ -1006,7 +1022,9 @@ pub async fn export_telemetry_summary(
 ) -> HelpyResult<String> {
     let repo = state.repo()?;
     let keywords = tracker_keywords.unwrap_or_default();
-    export_telemetry_summary_sync(&repo, &keywords)
+    tauri::async_runtime::spawn_blocking(move || export_telemetry_summary_sync(&repo, &keywords))
+        .await
+        .map_err(|e| HelpyError::Validation(format!("export_telemetry worker failed: {e}")))?
 }
 
 /// Returns the active persisted authentication session if signed in.
@@ -1099,10 +1117,12 @@ pub async fn get_team_admin_overview(
 ) -> HelpyResult<TeamAdminOverview> {
     let repo = state.repo()?;
     let keywords = tracker_keywords.unwrap_or_else(default_team_tracker_keywords);
-    get_team_admin_overview_sync(&repo, &keywords)
+    tauri::async_runtime::spawn_blocking(move || get_team_admin_overview_sync(&repo, &keywords))
+        .await
+        .map_err(|e| HelpyError::Validation(format!("team_admin_overview worker failed: {e}")))?
 }
 
-/// Returns hardware profile, EU/ZDR ResourceGuard policy, and zero-setup local runtime status.
+/// Returns hardware profile, privacy guardrails, and local runtime status.
 #[tauri::command]
 pub async fn get_local_runtime_status(
     state: State<'_, AppState>,
@@ -1111,7 +1131,11 @@ pub async fn get_local_runtime_status(
     let db_path = state.db_path.clone();
     let resource_dir = state.resource_dir.clone();
     let managed_llm = Arc::clone(&state.managed_llm);
-    get_local_runtime_status_with_runtime(&repo, &db_path, resource_dir.as_deref(), &managed_llm)
+    tauri::async_runtime::spawn_blocking(move || {
+        get_local_runtime_status_with_runtime(&repo, &db_path, resource_dir.as_deref(), &managed_llm)
+    })
+    .await
+    .map_err(|e| HelpyError::Validation(format!("local_runtime_status worker failed: {e}")))?
 }
 
 /// Provisions, downloads if missing, starts, and verifies the local runtime pack + `llama-server` GGUF LLM.
@@ -1605,11 +1629,19 @@ pub fn load_meeting_detail(
     let segments = repo.list_transcript_segments(meeting_id)?;
     let dispatch_logs = repo.list_dispatch_logs(meeting_id)?;
     let action_checks = load_action_checks(repo, &meeting)?;
+    let display_title = meeting.title.as_deref().unwrap_or("");
+    let project_name = Some(infer_meeting_project(
+        repo,
+        meeting_id,
+        display_title,
+        &meeting.manual_notes,
+    ));
     Ok(MeetingDetail {
         meeting,
         segments,
         dispatch_logs,
         action_checks,
+        project_name,
     })
 }
 
@@ -2749,6 +2781,12 @@ pub fn verify_and_sign_in_remote(
         .build()
         .map_err(|e| HelpyError::Connector(format!("failed to build HTTP client: {e}")))?;
 
+    if mode == "license" {
+        if let Some(session) = try_external_license_provider(repo, secrets, &client, request)? {
+            return Ok(session);
+        }
+    }
+
     let (endpoint, payload, fallback_email, license_to_store, secret_refs_owned): (
         String,
         serde_json::Value,
@@ -2862,6 +2900,164 @@ pub fn verify_and_sign_in_remote(
     Ok(session)
 }
 
+fn try_external_license_provider(
+    repo: &MeetingRepository,
+    secrets: &Arc<dyn SecretStore>,
+    client: &Client,
+    request: &SignInRequest,
+) -> HelpyResult<Option<AuthSession>> {
+    let provider = std::env::var("HELPY_LICENSE_PROVIDER")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if provider != "lemonsqueezy" && provider != "polar" {
+        return Ok(None);
+    }
+
+    let raw_key = request
+        .license_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| HelpyError::Validation("License key cannot be empty.".to_string()))?;
+    let email_opt = request
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| validate_email_input(Some(s)))
+        .transpose()?;
+
+    if provider == "lemonsqueezy" {
+        let resp = client
+            .post("https://api.lemonsqueezy.com/v1/licenses/activate")
+            .header("Accept", "application/json")
+            .form(&[
+                ("license_key", raw_key),
+                ("instance_name", "Helpy for macOS"),
+            ])
+            .send()
+            .map_err(|_| {
+                HelpyError::Connector(
+                    "Could not reach Lemon Squeezy license service. Check your connection."
+                        .to_string(),
+                )
+            })?;
+        let status = resp.status();
+        let body = resp.text().unwrap_or_default();
+        let val: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
+            HelpyError::Validation("Invalid response from license service.".to_string())
+        })?;
+        let activated = val.get("activated").and_then(|v| v.as_bool()).unwrap_or(false);
+        let key_status = val
+            .get("license_key")
+            .and_then(|lk| lk.get("status"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("");
+        if !status.is_success() || (!activated && key_status != "active") {
+            let err = val
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("License key could not be activated.");
+            return Err(HelpyError::Validation(redact_known_secrets(err, &[raw_key])));
+        }
+        let customer_email = val
+            .get("meta")
+            .and_then(|m| m.get("customer_email"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase())
+            .or(email_opt)
+            .unwrap_or_else(|| "licensed@helpy.app".to_string());
+        let customer_name = val
+            .get("meta")
+            .and_then(|m| m.get("customer_name"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| derive_display_name_from_email(&customer_email));
+        let token = format!(
+            "ls-{}",
+            val.get("instance")
+                .and_then(|i| i.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("active")
+        );
+        let session = AuthSession {
+            user_id: format!("usr-ls-{}", Uuid::new_v4()),
+            email: customer_email.clone(),
+            display_name: customer_name,
+            organization: derive_organization_from_email(&customer_email),
+            plan: AccountPlan::Pro,
+            role: AccountRole::Member,
+            auth_method: "license".to_string(),
+            signed_in_at: Utc::now().timestamp(),
+            session_secret_key: AUTH_TOKEN_SECRET_KEY.to_string(),
+            subscription_status: SubscriptionStatus::Active,
+            trial_days_remaining: None,
+            seats_licensed: 1,
+        };
+        secrets.set_secret(AUTH_TOKEN_SECRET_KEY, &token)?;
+        secrets.set_secret(LICENSE_KEY_SECRET_KEY, raw_key)?;
+        repo.save_auth_session(&session)?;
+        return Ok(Some(session));
+    }
+
+    let org_id = std::env::var("HELPY_POLAR_ORG_ID")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if org_id.is_empty() {
+        return Err(HelpyError::Validation(
+            "HELPY_POLAR_ORG_ID must be set to validate Polar.sh keys directly.".to_string(),
+        ));
+    }
+    let resp = client
+        .post("https://api.polar.sh/v1/customer-portal/license-keys/validate")
+        .json(&serde_json::json!({
+            "key": raw_key,
+            "organization_id": org_id,
+        }))
+        .send()
+        .map_err(|_| {
+            HelpyError::Connector(
+                "Could not reach Polar.sh license service. Check your connection.".to_string(),
+            )
+        })?;
+    let status = resp.status();
+    let body = resp.text().unwrap_or_default();
+    let val: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
+        HelpyError::Validation("Invalid response from Polar.sh license service.".to_string())
+    })?;
+    let key_status = val.get("status").and_then(|v| v.as_str()).unwrap_or("");
+    if !status.is_success() || key_status != "granted" {
+        return Err(HelpyError::Validation(
+            "Invalid or inactive Polar.sh license key.".to_string(),
+        ));
+    }
+    let email = email_opt.unwrap_or_else(|| "licensed@helpy.app".to_string());
+    let session = AuthSession {
+        user_id: format!("usr-polar-{}", Uuid::new_v4()),
+        email: email.clone(),
+        display_name: derive_display_name_from_email(&email),
+        organization: derive_organization_from_email(&email),
+        plan: AccountPlan::Pro,
+        role: AccountRole::Member,
+        auth_method: "license".to_string(),
+        signed_in_at: Utc::now().timestamp(),
+        session_secret_key: AUTH_TOKEN_SECRET_KEY.to_string(),
+        subscription_status: SubscriptionStatus::Active,
+        trial_days_remaining: None,
+        seats_licensed: 1,
+    };
+    secrets.set_secret(AUTH_TOKEN_SECRET_KEY, "polar-active")?;
+    secrets.set_secret(LICENSE_KEY_SECRET_KEY, raw_key)?;
+    repo.save_auth_session(&session)?;
+    Ok(Some(session))
+}
+
 /// Refreshes the persisted `AuthSession` from `{base}/api/v1/auth/me` using the stored JWT.
 /// Signs out on HTTP 401; preserves the persisted session cleanly if offline or local-only.
 pub fn refresh_auth_session_sync(
@@ -2875,6 +3071,17 @@ pub fn refresh_auth_session_sync(
     let Some(token) = secrets.get_secret(AUTH_TOKEN_SECRET_KEY)? else {
         return Ok(Some(persisted));
     };
+
+    if persisted.auth_method.eq_ignore_ascii_case("license")
+        && (token.starts_with("ls-") || token.starts_with("polar-"))
+    {
+        if persisted.subscription_status != SubscriptionStatus::Active {
+            persisted.subscription_status = SubscriptionStatus::Active;
+            persisted.trial_days_remaining = None;
+            let _ = repo.save_auth_session(&persisted);
+        }
+        return Ok(Some(persisted));
+    }
 
     let base = resolve_sync_api_base(repo)?;
     let endpoint = format!("{base}/api/v1/auth/me");
@@ -3051,11 +3258,10 @@ pub fn run_simulated_meeting_sync(
 pub fn default_team_tracker_keywords() -> Vec<String> {
     vec![
         "pricing".to_string(),
-        "competitor".to_string(),
+        "budget".to_string(),
         "timeline".to_string(),
-        "security".to_string(),
-        "keychain".to_string(),
-        "OpenRouter".to_string(),
+        "proposal".to_string(),
+        "next steps".to_string(),
     ]
 }
 
@@ -3524,7 +3730,11 @@ pub fn sync_telemetry_to_webapp_sync(
     let telemetry_json = export_privacy_safe_telemetry_json(&analytics)?;
     let telemetry_val: serde_json::Value =
         serde_json::from_str(&telemetry_json).unwrap_or_else(|_| serde_json::json!({}));
-    let overview = build_team_admin_overview(repo, session.as_ref(), tracker_keywords)?;
+    let overview = build_team_admin_overview_with_analytics(
+        &analytics,
+        session.as_ref(),
+        tracker_keywords,
+    )?;
     let now = Utc::now().timestamp();
     let org_name = overview.organization.clone();
     let total_team_meetings = overview.team_total_meetings;
@@ -3541,7 +3751,8 @@ pub fn sync_telemetry_to_webapp_sync(
             org_name,
             synced_at: now,
             total_team_meetings,
-            message: "Sync API URL is not configured; telemetry kept locally.".to_string(),
+            message: "Portal sync is not connected yet; stats stay saved privately on this Mac."
+                .to_string(),
         });
     };
 
@@ -3577,7 +3788,7 @@ pub fn sync_telemetry_to_webapp_sync(
             org_name,
             synced_at: now,
             total_team_meetings,
-            message: "Tier 1 privacy-safe telemetry synced to workspace dashboard.".to_string(),
+            message: "Team activity summary synced privately to your web portal.".to_string(),
         }),
         Ok(resp) => Ok(SyncReceipt {
             synced: false,
@@ -3586,7 +3797,7 @@ pub fn sync_telemetry_to_webapp_sync(
             synced_at: now,
             total_team_meetings,
             message: format!(
-                "Sync endpoint returned HTTP {}; telemetry metrics remain saved locally.",
+                "Could not reach workspace portal (HTTP {}); stats remain saved on this Mac.",
                 resp.status().as_u16()
             ),
         }),
@@ -3596,7 +3807,8 @@ pub fn sync_telemetry_to_webapp_sync(
             org_name,
             synced_at: now,
             total_team_meetings,
-            message: "Sync endpoint is offline or unreachable; telemetry metrics remain saved locally.".to_string(),
+            message: "Workspace portal is offline right now; stats remain saved on this Mac."
+                .to_string(),
         }),
     }
 }
@@ -3729,6 +3941,9 @@ pub fn build_stt_engine_with_runtime(
     let effective_rt = runtime_root
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
+    let whisper_threads =
+        compute_resource_guard(&detect_hardware_profile(), settings.low_impact_mode)
+            .recommended_threads;
     match settings.stt_backend {
         SttBackendOption::BundledLocal => {
             let locale = match stt_lang.as_str() {
@@ -3774,7 +3989,8 @@ pub fn build_stt_engine_with_runtime(
                         Some(model),
                     )
                     .with_language(stt_lang.clone())
-                    .with_custom_vocabulary(settings.custom_vocabulary.clone()),
+                    .with_custom_vocabulary(settings.custom_vocabulary.clone())
+                    .with_max_threads(whisper_threads),
                 )
             });
             Ok(Box::new(
@@ -3854,7 +4070,8 @@ pub fn build_stt_engine_with_runtime(
                     model_path,
                 )
                 .with_language(stt_lang)
-                .with_custom_vocabulary(settings.custom_vocabulary.clone()),
+                .with_custom_vocabulary(settings.custom_vocabulary.clone())
+                .with_max_threads(whisper_threads),
             ))
         }
         SttBackendOption::MlxWhisper => {
@@ -3879,7 +4096,8 @@ pub fn build_stt_engine_with_runtime(
                     model_path,
                 )
                 .with_language(stt_lang)
-                .with_custom_vocabulary(settings.custom_vocabulary.clone()),
+                .with_custom_vocabulary(settings.custom_vocabulary.clone())
+                .with_max_threads(whisper_threads),
             ))
         }
     }
@@ -4089,40 +4307,50 @@ fn spawn_recording_monitor(
         .name("helpy-recording-monitor".to_string())
         .spawn(move || {
             let mut last_segment_id: i64 = baseline_segment_id;
+            let mut last_levels: Option<AudioLevels> = None;
             while !monitor_stop.load(Ordering::Acquire) {
                 if let Ok(guard) = pipeline.try_lock() {
                     if let Some(ref active) = *guard {
                         let levels = active.levels();
-                        let _ = app.emit(EVENT_AUDIO_LEVELS, levels);
+                        let changed = match last_levels {
+                            Some(prev) => {
+                                (levels.mic_rms - prev.mic_rms).abs() >= 0.002
+                                    || (levels.system_rms - prev.system_rms).abs() >= 0.002
+                            }
+                            None => true,
+                        };
+                        if changed {
+                            last_levels = Some(levels.clone());
+                            let _ = app.emit(EVENT_AUDIO_LEVELS, levels);
+                        }
                     }
                 }
 
-                if let Ok(segments) = repo.list_transcript_segments(&meeting_id) {
+                if let Ok(segments) = repo.list_transcript_segments_after(&meeting_id, last_segment_id)
+                {
                     for seg in segments {
-                        if seg.id > last_segment_id {
-                            last_segment_id = seg.id;
-                            let _ = app.emit(EVENT_TRANSCRIPT_SEGMENT, &seg);
-                            if is_dictation && !seg.text.trim().is_empty() {
-                                if let Ok(current) = repo.get_meeting(&meeting_id) {
-                                    let updated_notes = append_dictated_text_into_notes(
-                                        &current.manual_notes,
-                                        &seg.text,
-                                    );
-                                    if let Ok(saved_meeting) =
-                                        repo.update_manual_notes(&meeting_id, &updated_notes)
-                                    {
-                                        if let Ok(mut mg) = last_merged_segment_id.lock() {
-                                            *mg = Some(seg.id);
-                                        }
-                                        let _ = app.emit(EVENT_MEETING_STATE_CHANGED, &saved_meeting);
+                        last_segment_id = seg.id;
+                        let _ = app.emit(EVENT_TRANSCRIPT_SEGMENT, &seg);
+                        if is_dictation && !seg.text.trim().is_empty() {
+                            if let Ok(current) = repo.get_meeting(&meeting_id) {
+                                let updated_notes = append_dictated_text_into_notes(
+                                    &current.manual_notes,
+                                    &seg.text,
+                                );
+                                if let Ok(saved_meeting) =
+                                    repo.update_manual_notes(&meeting_id, &updated_notes)
+                                {
+                                    if let Ok(mut mg) = last_merged_segment_id.lock() {
+                                        *mg = Some(seg.id);
                                     }
+                                    let _ = app.emit(EVENT_MEETING_STATE_CHANGED, &saved_meeting);
                                 }
                             }
                         }
                     }
                 }
 
-                thread::sleep(Duration::from_millis(120));
+                thread::sleep(Duration::from_millis(160));
             }
         })
         .ok()
@@ -6186,8 +6414,10 @@ pub fn generate_note_insights_sync_with_runtime(
         MeetingStatus::Idle => {
             repo.transition_meeting_status(meeting_id, MeetingStatus::Recording)?;
             repo.transition_meeting_status(meeting_id, MeetingStatus::FinalizingTranscript)?;
-            let now = Utc::now().timestamp();
-            let _ = repo.update_meeting_timestamps(meeting_id, meeting.started_at, Some(now));
+            if !meeting_id.starts_with("note-") {
+                let now = Utc::now().timestamp();
+                let _ = repo.update_meeting_timestamps(meeting_id, meeting.started_at, Some(now));
+            }
             run_post_stop_insights_and_auto_dispatch_with_runtime(
                 repo,
                 secrets,
@@ -6498,6 +6728,10 @@ pub fn execute_action_card_sync(
         }
     }
 
+    if !meeting_id.trim().is_empty() {
+        let _ = record_smart_followup_timestamp(repo, meeting_id.trim(), Utc::now().timestamp());
+    }
+
     Ok(ActionCardExecutionReceipt {
         target: clean_target,
         mode: if launch_url.is_some() {
@@ -6577,6 +6811,12 @@ pub fn execute_email_action_sync(
 
     let clipboard_text = format!("To: {to_email}\nSubject: {subject}\n\n{body}");
     let exports_dir = resolve_runtime_base_dir(db_path).join("exports");
+
+    if let Some(mid) = request.meeting_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if clean_target != "copy" {
+            let _ = record_smart_followup_timestamp(repo, mid, Utc::now().timestamp());
+        }
+    }
 
     match clean_target.as_str() {
         "apple_mail" => {
@@ -7863,7 +8103,7 @@ mod tests {
         let trackers = default_team_tracker_keywords();
         let overview = get_team_admin_overview_sync(&repo, &trackers).unwrap();
         assert_eq!(overview.organization, "Acme Corp");
-        assert!(overview.privacy_tier.contains("Tier 1"));
+        assert!(overview.privacy_tier.contains("Private by design"));
         assert!(overview.team_total_meetings >= 1);
         let seat_1 = overview.members.iter().find(|m| m.is_current_user).unwrap();
         assert_eq!(seat_1.total_meetings, 1);
@@ -9165,5 +9405,38 @@ mod tests {
         // Meetings database remains untouched
         let kept = repo.get_meeting("mtg-keep-me").unwrap();
         assert_eq!(kept.title.as_deref(), Some("Keep Session"));
+    }
+
+    #[test]
+    fn v20_license_activation_persists_active_session_offline() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+
+        let session = AuthSession {
+            user_id: "usr-onetime-1".to_string(),
+            email: "buyer@indiemac.app".to_string(),
+            display_name: "Buyer".to_string(),
+            organization: "IndieMac".to_string(),
+            plan: AccountPlan::Pro,
+            role: AccountRole::Member,
+            auth_method: "license".to_string(),
+            signed_in_at: Utc::now().timestamp(),
+            session_secret_key: AUTH_TOKEN_SECRET_KEY.to_string(),
+            subscription_status: SubscriptionStatus::PastDue,
+            trial_days_remaining: Some(3),
+            seats_licensed: 1,
+        };
+        repo.save_auth_session(&session).unwrap();
+        secrets
+            .set_secret(AUTH_TOKEN_SECRET_KEY, "ls-onetime-1")
+            .unwrap();
+
+        let refreshed = refresh_auth_session_sync(&repo, &secrets)
+            .unwrap()
+            .expect("one-time license session remains unlocked");
+        assert_eq!(refreshed.auth_method, "license");
+        assert_eq!(refreshed.subscription_status, SubscriptionStatus::Active);
+        assert_eq!(refreshed.trial_days_remaining, None);
     }
 }

@@ -30,24 +30,24 @@ describe("Helpy v0.2 Modern Desktop UI & Features", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("dialog", { name: /Helpy Setup Wizard/i })
+        screen.getByRole("dialog", { name: /Helpy Welcome Setup/i })
       ).toBeInTheDocument();
     });
 
-    // Step 1: Select Cloud Fast Start (OpenRouter Free + Groq Whisper)
+    // Step 1: Select Cloud Mode
     fireEvent.click(
       screen.getByRole("button", {
-        name: /Cloud Fast Start \(OpenRouter Free \+ Groq Whisper\)/i,
+        name: /Cloud Mode/i,
       })
     );
     fireEvent.click(screen.getByRole("button", { name: /Continue/i }));
 
     // Step 2: Enter OpenRouter API key and complete setup
-    const openRouterInput = screen.getByLabelText(/OpenRouter API Key/i);
+    const openRouterInput = screen.getByLabelText(/OpenRouter Access Key/i);
     const openRouterToken = "helpy-openrouter-test-token-777";
     fireEvent.change(openRouterInput, { target: { value: openRouterToken } });
 
-    fireEvent.click(screen.getByRole("button", { name: /Complete Setup/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Finish Setup/i }));
 
     await waitFor(() => {
       expect(saveSecretSpy).toHaveBeenCalledWith(
@@ -72,7 +72,7 @@ describe("Helpy v0.2 Modern Desktop UI & Features", () => {
 
     await waitFor(() => {
       expect(
-        screen.queryByRole("dialog", { name: /Helpy Setup Wizard/i })
+        screen.queryByRole("dialog", { name: /Helpy Welcome Setup/i })
       ).not.toBeInTheDocument();
     });
   });
@@ -91,12 +91,12 @@ describe("Helpy v0.2 Modern Desktop UI & Features", () => {
     fireEvent.keyDown(window, { key: "k", metaKey: true });
 
     const paletteDialog = await waitFor(() =>
-      screen.getByRole("dialog", { name: /Command Palette/i })
+      screen.getByRole("dialog", { name: /Quick Search & Commands/i })
     );
     expect(paletteDialog).toBeInTheDocument();
 
     const paletteSearch = within(paletteDialog).getByLabelText(
-      "Command Palette Search"
+      /Search notes, meetings, or actions/i
     );
     fireEvent.change(paletteSearch, { target: { value: "Keychain" } });
 
@@ -114,7 +114,7 @@ describe("Helpy v0.2 Modern Desktop UI & Features", () => {
 
     await waitFor(() => {
       expect(
-        screen.queryByRole("dialog", { name: /Command Palette/i })
+        screen.queryByRole("dialog", { name: /Quick Search & Commands/i })
       ).not.toBeInTheDocument();
       expect(screen.getByText(/Executive Summary/i)).toBeInTheDocument();
     });
@@ -159,15 +159,15 @@ describe("Helpy v0.2 Modern Desktop UI & Features", () => {
       expect(screen.queryByTestId("call-detected-banner")).not.toBeInTheDocument();
     });
 
-    // Navigate to History & Settings -> Analytics Panel -> Export Privacy-Safe Telemetry
-    fireEvent.click(screen.getByRole("button", { name: "History & Settings" }));
+    // Navigate to Analytics Panel -> Export Privacy-Safe Telemetry
+    fireEvent.click(screen.getByRole("button", { name: "Analytics" }));
 
     await waitFor(() => {
-      expect(screen.getByText(/Total Meetings/i)).toBeInTheDocument();
+      expect(screen.getByText(/Meetings & Notes/i)).toBeInTheDocument();
     });
 
     fireEvent.click(
-      screen.getByRole("button", { name: /Export Privacy-Safe Telemetry/i })
+      screen.getByRole("button", { name: /Export Summary Report/i })
     );
 
     await waitFor(() => {
