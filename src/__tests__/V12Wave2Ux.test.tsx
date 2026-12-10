@@ -131,7 +131,7 @@ describe("Helpy Wave 2 Flagship Notion/Apple UX Overhaul", () => {
       screen.getByText(/License Activation Required/i)
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: /Get License \(€7\.99 one-time\)/i })
+      screen.getByRole("link", { name: /Get License \(€2\.99 one-time\)/i })
     ).toHaveAttribute("href", "http://127.0.0.1:8787/app/billing");
 
     // Refresh while still unpaid -> stays blocked with informative message
