@@ -108,7 +108,7 @@ describe("Helpy v0.4 Commercial Platform, Bilingual i18n, Bundled Local & Web Sy
     expect(screen.queryByRole("button", { name: /Local Guest/i })).not.toBeInTheDocument();
 
     expect(
-      screen.getByRole("link", { name: /Get Helpy v1 for €7\.99/i })
+      screen.getByRole("link", { name: /Get Helpy v1 for €2\.99/i })
     ).toHaveAttribute("href", "http://127.0.0.1:8787/#pricing");
 
     fireEvent.click(screen.getByRole("tab", { name: /Account Sign In/i }));
