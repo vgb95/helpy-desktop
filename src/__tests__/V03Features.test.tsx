@@ -4,40 +4,16 @@ import App from "../App";
 import { createInMemoryHelpyClient } from "../api";
 
 describe("Helpy Commercial UX, AuthGate, Sidebar History & Team Admin Console", () => {
-  it("shows AuthGate when unauthenticated, launches Onboarding Studio after sign-in, and enters Sidebar workspace", async () => {
+  it("launches Onboarding Studio on first run and enters Sidebar workspace", async () => {
     const client = createInMemoryHelpyClient({
-      initialAuthSession: null,
       onboardingCompleted: false,
       seedDemoData: true,
     });
-    const signInSpy = vi.spyOn(client, "signIn");
     const saveSettingsSpy = vi.spyOn(client, "saveSettings");
 
     render(<App client={client} />);
 
-    // 1. AuthGate renders first when unauthenticated
     await waitFor(() => {
-      expect(
-        screen.getByRole("heading", { name: /Activate Helpy v1/i })
-      ).toBeInTheDocument();
-    });
-
-    // 2. Switch to Account Sign In and sign in with admin username + password
-    fireEvent.click(screen.getByRole("tab", { name: /Account Sign In/i }));
-    fireEvent.change(screen.getByLabelText(/Email or Username/i), {
-      target: { value: "admin" },
-    });
-    fireEvent.change(screen.getByLabelText(/Password/i), {
-      target: { value: "secret-pass" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^Sign In$/i }));
-
-    await waitFor(() => {
-      expect(signInSpy).toHaveBeenCalledWith({
-        mode: "email",
-        email: "admin",
-        password: "secret-pass",
-      });
       expect(
         screen.getByRole("dialog", { name: /Helpy Welcome Setup/i })
       ).toBeInTheDocument();
@@ -63,12 +39,10 @@ describe("Helpy Commercial UX, AuthGate, Sidebar History & Team Admin Console", 
       ).not.toBeInTheDocument();
     });
 
-    // 4. Main workspace with Sidebar & authenticated Admin badge is visible
+    // Main workspace with Sidebar is visible
     expect(
       screen.getByRole("complementary", { name: /Workspace navigation/i })
     ).toBeInTheDocument();
-    expect(screen.getByText("Admin")).toBeInTheDocument();
-    expect(screen.getByText("Helpy Workspace")).toBeInTheDocument();
   });
 
   it("supports explicit Save (title + notes), Sidebar History filtering, selection, and delete", async () => {
@@ -128,8 +102,10 @@ describe("Helpy Commercial UX, AuthGate, Sidebar History & Team Admin Console", 
       ).toBeInTheDocument();
     });
 
-    // Delete the meeting from Sidebar History
+    // Delete the meeting from Sidebar History (two-step confirm)
     fireEvent.click(screen.getByTestId("delete-meeting-mtg-demo-1"));
+    expect(deleteSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("confirm-delete-meeting-mtg-demo-1"));
 
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith("mtg-demo-1");
@@ -139,13 +115,15 @@ describe("Helpy Commercial UX, AuthGate, Sidebar History & Team Admin Console", 
     });
   });
 
-  it("navigates to Team Admin Console, renders KPIs and Tier 1 badge, and signs out back to AuthGate", async () => {
+  it("navigates to Team Admin Console, renders KPIs and Tier 1 badge, and links to the author's profile", async () => {
     const client = createInMemoryHelpyClient({
       onboardingCompleted: true,
       seedDemoData: true,
     });
     const overviewSpy = vi.spyOn(client, "getTeamAdminOverview");
-    const signOutSpy = vi.spyOn(client, "signOut");
+    const profileSpy = vi
+      .spyOn(client, "openAuthorProfile")
+      .mockResolvedValue(undefined);
 
     render(<App client={client} />);
 
@@ -162,7 +140,7 @@ describe("Helpy Commercial UX, AuthGate, Sidebar History & Team Admin Console", 
       expect(overviewSpy).toHaveBeenCalled();
       expect(
         screen.getByRole("heading", {
-          name: /Helpy Pro Workspace · Team Admin Console/i,
+          name: /Local Workspace · Team Admin Console/i,
         })
       ).toBeInTheDocument();
       expect(
@@ -175,14 +153,7 @@ describe("Helpy Commercial UX, AuthGate, Sidebar History & Team Admin Console", 
       expect(screen.getByText("You (Live Local)")).toBeInTheDocument();
     });
 
-    // Sign Out returns cleanly to AuthGate
-    fireEvent.click(screen.getByRole("button", { name: /Sign Out/i }));
-
-    await waitFor(() => {
-      expect(signOutSpy).toHaveBeenCalled();
-      expect(
-        screen.getByRole("heading", { name: /Activate Helpy v1/i })
-      ).toBeInTheDocument();
-    });
+    fireEvent.click(screen.getByRole("button", { name: "Made by @VG18_" }));
+    expect(profileSpy).toHaveBeenCalled();
   });
 });

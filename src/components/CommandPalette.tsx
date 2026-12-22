@@ -1,11 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   AudioLines,
   BarChart3,
   Building2,
   FileText,
   History,
-  LogOut,
   Mic,
   Search,
   Sparkles,
@@ -14,6 +13,8 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { useDialogFocus } from "../hooks/useDialogFocus";
+import { StatusBadge } from "./StatusBadge";
 import type { MeetingSearchResult, ViewTab } from "../types";
 
 interface CommandPaletteProps {
@@ -26,7 +27,6 @@ interface CommandPaletteProps {
   onToggleRecording: () => void;
   onOpenOnboarding: () => void;
   onRunAudioTest: () => void;
-  onSignOut: () => void;
 }
 
 export function CommandPalette({
@@ -39,27 +39,31 @@ export function CommandPalette({
   onToggleRecording,
   onOpenOnboarding,
   onRunAudioTest,
-  onSignOut,
 }: CommandPaletteProps) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<MeetingSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
       setQuery("");
       setResults([]);
-      return;
+      setHighlightedIndex(0);
     }
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen]);
+
+  useEffect(() => {
+    setHighlightedIndex(0);
+  }, [query]);
+
+  const dialogRef = useDialogFocus({
+    active: isOpen,
+    onClose,
+    initialFocusRef: inputRef,
+  });
 
   useEffect(() => {
     if (!isOpen) {
@@ -171,15 +175,6 @@ export function CommandPalette({
         onClose();
       },
     },
-    {
-      id: "sign-out",
-      label: t("commandPalette.signOut"),
-      icon: LogOut,
-      onRun: () => {
-        onSignOut();
-        onClose();
-      },
-    },
   ];
 
   const normalizedQuery = query.trim().toLowerCase();
@@ -188,6 +183,47 @@ export function CommandPalette({
         action.label.toLowerCase().includes(normalizedQuery)
       )
     : quickActions;
+
+  const meetingItems = query.trim()
+    ? results.map((hit) => ({
+        id: `command-option-meeting-${hit.meeting.id}`,
+        onRun: () => {
+          onSelectMeeting(hit.meeting.id);
+          onClose();
+        },
+      }))
+    : [];
+  const actionItems = filteredActions.map((action) => ({
+    id: `command-option-action-${action.id}`,
+    onRun: action.onRun,
+  }));
+  const flatItems = [...meetingItems, ...actionItems];
+  const activeIndex =
+    flatItems.length === 0
+      ? -1
+      : Math.min(highlightedIndex, flatItems.length - 1);
+  const activeDescendant =
+    activeIndex >= 0 ? flatItems[activeIndex].id : undefined;
+
+  const handleInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (flatItems.length === 0) {
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const delta = e.key === "ArrowDown" ? 1 : -1;
+      setHighlightedIndex((prev) => {
+        const current = Math.min(prev, flatItems.length - 1);
+        return (current + delta + flatItems.length) % flatItems.length;
+      });
+    } else if (e.key === "Enter") {
+      const item = flatItems[activeIndex];
+      if (item) {
+        e.preventDefault();
+        item.onRun();
+      }
+    }
+  };
 
   return (
     <div
@@ -198,17 +234,21 @@ export function CommandPalette({
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 px-4 pt-20 backdrop-blur-sm"
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl overflow-hidden rounded-2xl border border-stone-200 bg-white text-stone-900 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+        className="w-full max-w-xl overflow-hidden rounded-2xl border border-line bg-white text-stone-900 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
       >
         <div className="flex items-center gap-2 border-b border-stone-200 px-4 py-3 dark:border-zinc-800">
           <Search className="h-4 w-4 text-stone-400 dark:text-zinc-500" aria-hidden="true" />
           <input
+            ref={inputRef}
             type="search"
-            autoFocus
             aria-label={t("commandPalette.searchAria")}
+            aria-activedescendant={activeDescendant}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleInputKeyDown}
             placeholder={t("commandPalette.searchPlaceholder")}
             className="w-full bg-transparent text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-500"
           />
@@ -234,33 +274,40 @@ export function CommandPalette({
                   {t("commandPalette.noMatch")} &ldquo;{query.trim()}&rdquo;.
                 </p>
               ) : (
-                <ul className="space-y-1">
-                  {results.map((hit) => (
-                    <li key={hit.meeting.id}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onSelectMeeting(hit.meeting.id);
-                          onClose();
-                        }}
-                        className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left hover:bg-stone-100 dark:hover:bg-zinc-800"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-xs font-semibold">
-                            {hit.meeting.title || t("meeting.untitledMeeting")}
-                          </p>
-                          {hit.snippet && (
-                            <p className="truncate text-[11px] text-stone-500 dark:text-zinc-400">
-                              {hit.snippet}
+                <ul
+                  role="listbox"
+                  aria-label={t("commandPalette.searchResults")}
+                  className="space-y-1"
+                >
+                  {results.map((hit, index) => {
+                    const selected = activeIndex === index;
+                    return (
+                      <li key={hit.meeting.id} role="presentation">
+                        <button
+                          id={meetingItems[index].id}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          onClick={meetingItems[index].onRun}
+                          className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left hover:bg-stone-100 dark:hover:bg-zinc-800 ${
+                            selected ? "bg-stone-100 dark:bg-zinc-800" : ""
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-semibold">
+                              {hit.meeting.title || t("meeting.untitledMeeting")}
                             </p>
-                          )}
-                        </div>
-                        <span className="shrink-0 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-400">
-                          {t(`status.${hit.meeting.status}`)}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
+                            {hit.snippet && (
+                              <p className="truncate text-[11px] text-stone-500 dark:text-zinc-400">
+                                {hit.snippet}
+                              </p>
+                            )}
+                          </div>
+                          <StatusBadge status={hit.meeting.status} variant="plain" />
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>
@@ -270,15 +317,26 @@ export function CommandPalette({
             <p className="px-2 pb-1.5 text-[11px] font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">
               {t("commandPalette.quickActions")}
             </p>
-            <ul className="space-y-1">
-              {filteredActions.map((action) => {
+            <ul
+              role="listbox"
+              aria-label={t("commandPalette.quickActions")}
+              className="space-y-1"
+            >
+              {filteredActions.map((action, index) => {
                 const Icon = action.icon;
+                const flatIndex = meetingItems.length + index;
+                const selected = activeIndex === flatIndex;
                 return (
-                  <li key={action.id}>
+                  <li key={action.id} role="presentation">
                     <button
+                      id={actionItems[index].id}
                       type="button"
+                      role="option"
+                      aria-selected={selected}
                       onClick={action.onRun}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-stone-100 dark:hover:bg-zinc-800"
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-stone-100 dark:hover:bg-zinc-800 ${
+                        selected ? "bg-stone-100 dark:bg-zinc-800" : ""
+                      }`}
                     >
                       <Icon className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
                       <span>{action.label}</span>

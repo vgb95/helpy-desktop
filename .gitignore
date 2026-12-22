@@ -13,3 +13,4 @@ src-tauri/resources/runtime/bin/*
 !src-tauri/resources/runtime/bin/.gitkeep
 src-tauri/resources/runtime/whisper/*
 !src-tauri/resources/runtime/whisper/.gitkeep
+evals/models/

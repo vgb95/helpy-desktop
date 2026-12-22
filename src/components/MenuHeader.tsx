@@ -1,5 +1,6 @@
 import { Moon, PhoneCall, Search, Sun, X } from "lucide-react";
 import { useI18n } from "../i18n";
+import { StatusBadge } from "./StatusBadge";
 import type {
   DetectedCallEvent,
   MeetingStatus,
@@ -18,24 +19,6 @@ interface MenuHeaderProps {
   onToggleTheme: () => void;
   onDismissDetectedCall: (appName: string) => void;
 }
-
-const STATUS_BADGE_STYLES: Record<MeetingStatus, string> = {
-  IDLE: "border-[#E8E6E1] bg-white text-[#57544f] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300",
-  RECORDING:
-    "border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300",
-  FINALIZING_TRANSCRIPT:
-    "border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300",
-  GENERATING_INSIGHTS:
-    "border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-300",
-  READY_FOR_REVIEW:
-    "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300",
-  DISPATCHING:
-    "border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-300",
-  COMPLETED:
-    "border-[#181613] bg-[#181613] text-white dark:border-emerald-500/30 dark:bg-emerald-500/20 dark:text-emerald-200",
-  FAILED:
-    "border-red-300 bg-red-50 text-red-700 dark:border-red-500/40 dark:bg-red-500/15 dark:text-red-300",
-};
 
 export function MenuHeader({
   activeTab,
@@ -88,35 +71,30 @@ export function MenuHeader({
   return (
     <header
       data-tauri-drag-region
-      className="sticky top-0 z-20 border-b border-[#E8E6E1] bg-[#FAF9F6]/95 dark:border-zinc-800 dark:bg-zinc-950/95"
+      className="sticky top-0 z-20 border-b border-line bg-paper/95 dark:border-zinc-800 dark:bg-zinc-950/95"
     >
       <div
         data-tauri-drag-region
         className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-2.5 sm:px-7"
       >
         <div data-tauri-drag-region className="flex min-w-0 items-center gap-2.5">
-          <h1 className="truncate text-sm font-semibold tracking-tight text-[#181613] dark:text-zinc-100">
+          <h1 className="truncate text-sm font-semibold tracking-tight text-ink dark:text-zinc-100">
             {headerCopy.title}
           </h1>
-          <span
-            data-testid="status-pill"
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${STATUS_BADGE_STYLES[status]}`}
-          >
-            <span
-              data-testid="status-dot"
-              className={`h-1.5 w-1.5 rounded-full ${
-                isRecording
-                  ? "animate-pulse bg-rose-500"
-                  : isProcessing
-                    ? "animate-pulse bg-amber-500"
-                    : status === "FAILED"
-                      ? "bg-red-500"
-                      : "bg-emerald-500"
-              }`}
-            />
-            <span>{t(`status.${status}`)}</span>
-            <span className="sr-only"> {status}</span>
-          </span>
+          <StatusBadge
+            status={status}
+            testId="status-pill"
+            dotClassName={
+              isRecording
+                ? "animate-pulse bg-rose-500"
+                : isProcessing
+                  ? "animate-pulse bg-amber-500"
+                  : status === "FAILED"
+                    ? "bg-red-500"
+                    : "bg-emerald-500"
+            }
+            srStatus={status}
+          />
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -124,7 +102,7 @@ export function MenuHeader({
             type="button"
             aria-label={t("header.commandPaletteAria")}
             onClick={onOpenCommandPalette}
-            className="inline-flex items-center gap-1.5 rounded-full border border-[#E8E6E1] bg-white px-2.5 py-1 text-xs font-medium text-[#57544f] transition hover:bg-[#F2F0EB] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-2.5 py-1 text-xs font-medium text-subtle transition hover:bg-paper-hover dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             <Search className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="font-mono text-[11px]">⌘K</span>
@@ -132,7 +110,7 @@ export function MenuHeader({
 
           <div
             data-testid="header-language-switcher"
-            className="inline-flex items-center gap-0.5 rounded-full border border-[#E8E6E1] bg-white p-0.5 dark:border-zinc-800 dark:bg-zinc-900"
+            className="inline-flex items-center gap-0.5 rounded-full border border-line bg-white p-0.5 dark:border-zinc-800 dark:bg-zinc-900"
           >
             {(["en", "es"] as const).map((lang) => (
               <button
@@ -142,8 +120,8 @@ export function MenuHeader({
                 onClick={() => setLanguage(lang)}
                 className={`rounded-full px-2 py-0.5 text-[11px] font-semibold uppercase transition ${
                   language === lang
-                    ? "bg-[#181613] text-white dark:bg-indigo-600"
-                    : "text-[#6f6c66] hover:text-[#181613] dark:text-zinc-400 dark:hover:text-zinc-100"
+                    ? "bg-ink text-white dark:bg-indigo-600"
+                    : "text-muted hover:text-ink dark:text-zinc-400 dark:hover:text-zinc-100"
                 }`}
               >
                 {lang.toUpperCase()}
@@ -155,7 +133,7 @@ export function MenuHeader({
             type="button"
             aria-label={isDarkActive ? t("header.switchLight") : t("header.switchDark")}
             onClick={onToggleTheme}
-            className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-white px-2.5 py-1 text-xs font-medium text-[#57544f] transition hover:bg-[#F2F0EB] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="inline-flex items-center gap-1 rounded-full border border-line bg-white px-2.5 py-1 text-xs font-medium text-subtle transition hover:bg-paper-hover dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             {isDarkActive ? (
               <>

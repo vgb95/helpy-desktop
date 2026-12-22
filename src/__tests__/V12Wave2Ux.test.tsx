@@ -1,12 +1,15 @@
 import { useState } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { createInMemoryHelpyClient } from "../api";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import type { MemoryMatch } from "../types";
 
 describe("Helpy Wave 2 Flagship Notion/Apple UX Overhaul", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
   it("catches render crashes in ErrorBoundary and recovers cleanly via Recover Workspace", () => {
     let shouldCrash = true;
     function CrashableChild() {
@@ -42,117 +45,6 @@ describe("Helpy Wave 2 Flagship Notion/Apple UX Overhaul", () => {
     expect(
       screen.getByRole("button", { name: "Workspace Healthy" })
     ).toBeInTheDocument();
-  });
-
-  it("supports License Key sign-in on centered AuthGate and removes all 2-Min Demo buttons", async () => {
-    const client = createInMemoryHelpyClient({
-      initialAuthSession: null,
-      onboardingCompleted: true,
-      tourCompleted: true,
-      seedDemoData: false,
-    });
-    const signInSpy = vi.spyOn(client, "signIn");
-
-    render(<App client={client} />);
-
-    await waitFor(() => {
-      expect(
-        screen.getByRole("tab", { name: /License Key/i })
-      ).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByRole("tab", { name: /License Key/i }));
-    fireEvent.change(screen.getByLabelText(/License Key/i), {
-      target: { value: "HLP-ENT-9988" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^Unlock Helpy$/i }));
-
-    await waitFor(() => {
-      expect(signInSpy).toHaveBeenCalledWith({
-        mode: "license",
-        license_key: "HLP-ENT-9988",
-        email: null,
-      });
-      expect(screen.getByTestId("welcome-greeting-card")).toBeInTheDocument();
-    });
-
-    // Empty home view has 2 cards (Record a Meeting & Start a Quick Note) and zero 2-Min Demo controls
-    expect(screen.getByText("Record a Meeting")).toBeInTheDocument();
-    expect(screen.getByText("Start a Quick Note")).toBeInTheDocument();
-    expect(screen.queryByText(/2-Min Demo/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Simulate 2-Min Call/i)).not.toBeInTheDocument();
-    expect(
-      screen.queryByText(/2-Minute Interactive Preview/i)
-    ).not.toBeInTheDocument();
-  });
-
-  it("blocks unpaid/canceled accounts behind Subscription Activation Required and refreshes via refreshAuthSession", async () => {
-    const base = createInMemoryHelpyClient({
-      initialAuthSession: {
-        user_id: "usr-unpaid",
-        email: "founder@acme.io",
-        display_name: "Sam Founder",
-        organization: "Acme",
-        plan: "pro",
-        role: "member",
-        auth_method: "email",
-        signed_in_at: Math.floor(Date.now() / 1000),
-        session_secret_key: "helpy_auth_session_token",
-        subscription_status: "unpaid",
-        trial_days_remaining: null,
-        seats_licensed: 1,
-      },
-      onboardingCompleted: true,
-      tourCompleted: true,
-      seedDemoData: false,
-    });
-
-    let paid = false;
-    const client = {
-      ...base,
-      async refreshAuthSession() {
-        const current = await base.getAuthSession();
-        if (!current) {
-          return null;
-        }
-        return {
-          ...current,
-          subscription_status: paid ? ("active" as const) : ("unpaid" as const),
-        };
-      },
-    };
-    const refreshSpy = vi.spyOn(client, "refreshAuthSession");
-
-    render(<App client={client} />);
-
-    const gate = await waitFor(() => screen.getByTestId("subscription-gate"));
-    expect(gate).toBeInTheDocument();
-    expect(
-      screen.getByText(/License Activation Required/i)
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: /Get License \(€2\.99 one-time\)/i })
-    ).toHaveAttribute("href", "http://127.0.0.1:8787/app/billing");
-
-    // Refresh while still unpaid -> stays blocked with informative message
-    fireEvent.click(screen.getByTestId("refresh-subscription-button"));
-    await waitFor(() => {
-      expect(refreshSpy).toHaveBeenCalledTimes(1);
-      expect(
-        screen.getByText(/Your license is not active yet/i)
-      ).toBeInTheDocument();
-    });
-
-    // Mark paid and refresh -> unlocks full workspace
-    paid = true;
-    fireEvent.click(screen.getByTestId("refresh-subscription-button"));
-    await waitFor(() => {
-      expect(refreshSpy).toHaveBeenCalledTimes(2);
-      expect(screen.queryByTestId("subscription-gate")).not.toBeInTheDocument();
-      expect(
-        screen.getByRole("complementary", { name: /Workspace navigation/i })
-      ).toBeInTheDocument();
-    });
   });
 
   it("defensively renders Rust-shape MemoryMatch (past_decisions/relevance_score) without crashing on 2nd note creation and supports Cmd+S save + Notes/Summary switcher", async () => {

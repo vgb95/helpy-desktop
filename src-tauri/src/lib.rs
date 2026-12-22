@@ -1,6 +1,5 @@
 pub mod analytics;
 pub mod audio;
-pub mod auth;
 pub mod calendar;
 pub mod commands;
 pub mod connectors;
@@ -48,6 +47,8 @@ pub fn run() {
                 );
             }
 
+            commands::ensure_default_starter_connectors(&db.repository())?;
+
             let secrets: Arc<dyn SecretStore> = Arc::new(OsKeychainStore::new());
             let resource_dir = app.path().resource_dir().ok();
             let state = AppState::new(db_path, db, secrets, app.handle().clone())
@@ -71,6 +72,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_snapshot,
+            commands::open_author_profile,
             commands::start_meeting,
             commands::stop_meeting,
             commands::retry_meeting,
@@ -100,10 +102,6 @@ pub fn run() {
             commands::dismiss_detected_call,
             commands::get_workspace_analytics,
             commands::export_telemetry_summary,
-            commands::get_auth_session,
-            commands::sign_in,
-            commands::refresh_auth_session,
-            commands::sign_out,
             commands::run_simulated_meeting,
             commands::get_team_admin_overview,
             commands::get_local_runtime_status,

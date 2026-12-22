@@ -2,14 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { buildLocalDateKey } from "./utils/format";
 import type {
-  AccountPlan,
-  AccountRole,
   ActionCardExecutionReceipt,
   AppSettings,
   AppSnapshot,
   AudioDiagnosticReport,
   AudioLevels,
-  AuthSession,
   CalendarActionRequest,
   CalendarEvent,
   CalendarQueryResponse,
@@ -38,9 +35,7 @@ import type {
   ResolvedContact,
   RuntimeProgressEvent,
   ShareLinkReceipt,
-  SignInRequest,
   SimulationScenario,
-  SubscriptionStatus,
   SyncReceipt,
   TeamAdminOverview,
   TeamMemberTelemetry,
@@ -52,11 +47,8 @@ import type {
 } from "./types";
 
 export interface HelpyClient {
+  openAuthorProfile(): Promise<void>;
   getAppSnapshot(): Promise<AppSnapshot>;
-  getAuthSession(): Promise<AuthSession | null>;
-  signIn(request: SignInRequest): Promise<AuthSession>;
-  refreshAuthSession(): Promise<AuthSession | null>;
-  signOut(): Promise<void>;
   runSimulatedMeeting(
     scenario?: SimulationScenario,
     instant?: boolean
@@ -159,24 +151,12 @@ export function isTauriRuntime(): boolean {
 }
 
 class TauriHelpyClient implements HelpyClient {
+  openAuthorProfile(): Promise<void> {
+    return invoke<void>("open_author_profile");
+  }
+
   getAppSnapshot(): Promise<AppSnapshot> {
     return invoke<AppSnapshot>("get_app_snapshot");
-  }
-
-  getAuthSession(): Promise<AuthSession | null> {
-    return invoke<AuthSession | null>("get_auth_session");
-  }
-
-  signIn(request: SignInRequest): Promise<AuthSession> {
-    return invoke<AuthSession>("sign_in", { request });
-  }
-
-  refreshAuthSession(): Promise<AuthSession | null> {
-    return invoke<AuthSession | null>("refresh_auth_session");
-  }
-
-  signOut(): Promise<void> {
-    return invoke<void>("sign_out");
   }
 
   runSimulatedMeeting(
@@ -855,7 +835,6 @@ const SIMULATED_SCENARIOS: Record<
 };
 
 export interface InMemoryHelpyOptions {
-  initialAuthSession?: AuthSession | null;
   onboardingCompleted?: boolean;
   tourCompleted?: boolean;
   seedDemoData?: boolean;
@@ -864,23 +843,6 @@ export interface InMemoryHelpyOptions {
 export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): HelpyClient {
   const nowSec = Math.floor(Date.now() / 1000);
   const seedDemoData = options?.seedDemoData ?? true;
-  let authSession: AuthSession | null =
-    options && "initialAuthSession" in options
-      ? (options.initialAuthSession ?? null)
-      : {
-          user_id: "usr-demo-pro",
-          email: "pro@helpy.ai",
-          display_name: "Alex Rivera",
-          organization: "Helpy Pro Workspace",
-          plan: "pro",
-          role: "member",
-          auth_method: "demo_pro",
-          signed_in_at: nowSec,
-          session_secret_key: "helpy_auth_session_token",
-          subscription_status: "trialing",
-          trial_days_remaining: 14,
-          seats_licensed: 1,
-        };
   const sampleInsights: MeetingInsights = {
     title: "Q4 Local Privacy Architecture Sync",
     language: "en",
@@ -1516,36 +1478,11 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
     "delivery",
   ];
 
-  const capitalizeWord = (word: string): string =>
-    word ? `${word.charAt(0).toUpperCase()}${word.slice(1)}` : "";
-
-  const deriveOrgFromDomain = (domain: string): string => {
-    const base = domain.split(".")[0] || domain;
-    const words = base
-      .split(/[-_]/)
-      .filter(Boolean)
-      .map(capitalizeWord);
-    return words.length > 0 ? words.join(" ") : "Enterprise Workspace";
-  };
-
-  const deriveNameFromEmail = (email: string): string => {
-    const local = email.split("@")[0] || "User";
-    const words = local
-      .split(/[._-]/)
-      .filter(Boolean)
-      .map(capitalizeWord);
-    return words.length > 0 ? words.join(" ") : "Helpy User";
-  };
-
-  const deriveOrgFromEmail = (email: string): string => {
-    const domain = email.split("@")[1] || "workspace";
-    if (["gmail.com", "outlook.com", "icloud.com", "proton.me", "helpy.ai"].includes(domain)) {
-      return "Personal Workspace";
-    }
-    return deriveOrgFromDomain(domain);
-  };
-
   return {
+    async openAuthorProfile(): Promise<void> {
+      window.open("https://x.com/VG18_", "_blank", "noopener");
+    },
+
     async getAppSnapshot(): Promise<AppSnapshot> {
       const targetId = activeRecordingId ?? meetings[0]?.id ?? null;
       return {
@@ -1554,192 +1491,10 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         connectors: connectors.map((c) => ({ ...c })),
         settings: { ...settings },
         audio_levels: activeRecordingId
-          ? { mic_rms: 0.14, system_rms: 0.09 }
-          : { mic_rms: 0, system_rms: 0 },
+          ? { mic_rms: 0.14, system_rms: 0.09, system_audio_active: true }
+          : { mic_rms: 0, system_rms: 0, system_audio_active: false },
         is_recording: activeRecordingId !== null,
-        auth_session: authSession ? { ...authSession } : null,
       };
-    },
-
-    async getAuthSession(): Promise<AuthSession | null> {
-      return authSession ? { ...authSession } : null;
-    },
-
-    async signIn(request: SignInRequest): Promise<AuthSession> {
-      const mode = request.mode.trim().toLowerCase();
-      const displayOverride = request.display_name?.trim() || null;
-      let userId = "";
-      let email = "";
-      let displayName = "";
-      let organization = "";
-      let plan: AccountPlan = "pro";
-      let role: AccountRole = "member";
-      let authMethod = mode;
-      let subscriptionStatus: SubscriptionStatus = "active";
-      let trialDaysRemaining: number | null = null;
-      let seatsLicensed = 1;
-
-      if (mode === "trial_pro") {
-        const cleanEmail = request.email?.trim().toLowerCase();
-        email = cleanEmail && cleanEmail.includes("@") ? cleanEmail : "trial@helpy.ai";
-        userId = `usr-trial-${Date.now()}`;
-        displayName =
-          displayOverride ??
-          (email === "trial@helpy.ai" ? "Alex Rivera" : deriveNameFromEmail(email));
-        organization =
-          email === "trial@helpy.ai" ? "Helpy Pro Trial" : deriveOrgFromEmail(email);
-        plan = "pro";
-        role = "member";
-        subscriptionStatus = "trialing";
-        trialDaysRemaining = 14;
-        seatsLicensed = 1;
-      } else if (mode === "demo_pro") {
-        userId = "usr-demo-pro";
-        email = "pro@helpy.ai";
-        displayName = displayOverride ?? "Alex Rivera";
-        organization = "Helpy Pro Workspace";
-        plan = "pro";
-        role = "member";
-        subscriptionStatus = "trialing";
-        trialDaysRemaining = 14;
-        seatsLicensed = 1;
-      } else if (mode === "demo_admin") {
-        userId = "usr-demo-admin";
-        email = "admin@acme-corp.io";
-        displayName = displayOverride ?? "Morgan Vance";
-        organization = "Acme Corp";
-        plan = "enterprise";
-        role = "admin";
-        subscriptionStatus = "active";
-        trialDaysRemaining = null;
-        seatsLicensed = 25;
-      } else if (mode === "guest") {
-        userId = "usr-local-guest";
-        email = "local@device";
-        displayName = displayOverride ?? "Local Guest";
-        organization = "Local Workspace";
-        plan = "starter";
-        role = "member";
-        subscriptionStatus = "active";
-        trialDaysRemaining = null;
-        seatsLicensed = 1;
-      } else if (mode === "email") {
-        const cleanInput = request.email?.trim().toLowerCase() ?? "";
-        if (!cleanInput || /\s/.test(cleanInput)) {
-          throw new Error("Please enter a valid email address or username.");
-        }
-        if (cleanInput !== "admin" && !cleanInput.includes("@")) {
-          throw new Error("Please enter a valid email address or username.");
-        }
-        if (!request.password?.trim()) {
-          throw new Error("Password cannot be empty.");
-        }
-        if (cleanInput === "admin") {
-          userId = "usr-admin";
-          email = "admin@helpy.local";
-          displayName = displayOverride ?? "Admin";
-          organization = "Helpy Workspace";
-          plan = "enterprise";
-          role = "admin";
-          subscriptionStatus = "active";
-          trialDaysRemaining = null;
-          seatsLicensed = 25;
-        } else {
-          userId = `usr-${Date.now()}`;
-          email = cleanInput;
-          displayName = displayOverride ?? deriveNameFromEmail(cleanInput);
-          organization = deriveOrgFromEmail(cleanInput);
-          plan = "pro";
-          role = "member";
-          subscriptionStatus = "trialing";
-          trialDaysRemaining = 14;
-          seatsLicensed = 1;
-        }
-      } else if (mode === "sso") {
-        const cleanDomain = request.sso_domain?.trim().toLowerCase() ?? "";
-        if (!cleanDomain || !cleanDomain.includes(".") || /\s/.test(cleanDomain)) {
-          throw new Error("SSO domain must be a valid organization domain (e.g. acme-corp.io).");
-        }
-        const rawEmail = request.email?.trim().toLowerCase();
-        email = rawEmail && rawEmail.includes("@") ? rawEmail : `member@${cleanDomain}`;
-        organization = deriveOrgFromDomain(cleanDomain);
-        displayName = displayOverride ?? `${organization} SSO User`;
-        userId = `usr-${Date.now()}`;
-        plan = "enterprise";
-        role = email.startsWith("admin@") ? "admin" : "manager";
-        subscriptionStatus = "active";
-        trialDaysRemaining = null;
-        seatsLicensed = 25;
-      } else if (mode === "license") {
-        const rawKey = request.license_key?.trim() ?? "";
-        const upperKey = rawKey.toUpperCase();
-        if (upperKey.startsWith("HLP-ENT-") && rawKey.slice(8).length >= 4) {
-          plan = "enterprise";
-          role = "admin";
-          seatsLicensed = 25;
-        } else if (
-          (upperKey.startsWith("HLP-TEAM-") || upperKey.startsWith("HLP-V1-TEAM-")) &&
-          rawKey.length >= 12
-        ) {
-          plan = "team";
-          role = "manager";
-          seatsLicensed = 5;
-        } else if (
-          ((upperKey.startsWith("HLP-V1-") ||
-            upperKey.startsWith("HLP-PRO-") ||
-            upperKey.startsWith("LS-") ||
-            upperKey.startsWith("POLAR-")) &&
-            rawKey.length >= 10) ||
-          (upperKey.startsWith("HLP-") && rawKey.length >= 10)
-        ) {
-          plan = "pro";
-          role = "member";
-          seatsLicensed = 1;
-        } else {
-          throw new Error(
-            "Invalid license key. Enter your Helpy v1 license key (e.g. HLP-V1-...)."
-          );
-        }
-        secrets.set("helpy_license_key", rawKey);
-        const rawEmail = request.email?.trim().toLowerCase();
-        email = rawEmail && rawEmail.includes("@") ? rawEmail : "licensed@helpy.ai";
-        organization = deriveOrgFromEmail(email);
-        displayName = displayOverride ?? deriveNameFromEmail(email);
-        userId = `usr-${Date.now()}`;
-        subscriptionStatus = "active";
-        trialDaysRemaining = null;
-      } else {
-        throw new Error(`Unsupported sign-in mode: ${request.mode}`);
-      }
-
-      secrets.set("helpy_auth_session_token", `helpy_sess_${Date.now()}`);
-      authMethod = mode;
-      authSession = {
-        user_id: userId,
-        email,
-        display_name: displayName,
-        organization,
-        plan,
-        role,
-        auth_method: authMethod,
-        signed_in_at: Math.floor(Date.now() / 1000),
-        session_secret_key: "helpy_auth_session_token",
-        subscription_status: subscriptionStatus,
-        trial_days_remaining: trialDaysRemaining,
-        seats_licensed: seatsLicensed,
-      };
-      return { ...authSession };
-    },
-
-    async refreshAuthSession(): Promise<AuthSession | null> {
-      return authSession ? { ...authSession } : null;
-    },
-
-    async signOut(): Promise<void> {
-      authSession = null;
-      secrets.delete("helpy_auth_token");
-      secrets.delete("helpy_auth_session_token");
-      secrets.delete("helpy_license_key");
     },
 
     async runSimulatedMeeting(
@@ -1823,8 +1578,8 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
           levelListeners.forEach((cb) =>
             cb(
               turn.speaker === "me"
-                ? { mic_rms: 0.34, system_rms: 0.03 }
-                : { mic_rms: 0.03, system_rms: 0.31 }
+                ? { mic_rms: 0.34, system_rms: 0.03, system_audio_active: true }
+                : { mic_rms: 0.03, system_rms: 0.31, system_audio_active: true }
             )
           );
           await new Promise((r) => window.setTimeout(r, 8));
@@ -1840,7 +1595,9 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
           segmentsByMeeting.set(meetingId, segs);
           segmentListeners.forEach((cb) => cb(seg));
         }
-        levelListeners.forEach((cb) => cb({ mic_rms: 0, system_rms: 0 }));
+        levelListeners.forEach((cb) =>
+          cb({ mic_rms: 0, system_rms: 0, system_audio_active: false })
+        );
 
         meeting.started_at = startTs;
         meeting.ended_at = endTs;
@@ -1883,7 +1640,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
 
       const seat1: TeamMemberTelemetry = {
         seat_id: "seat-1",
-        role_label: authSession ? `${authSession.display_name} (You)` : "Workspace Owner (You)",
+        role_label: "Workspace Owner (You)",
         is_current_user: true,
         total_meetings: userAnalytics.total_meetings,
         total_call_minutes: userAnalytics.total_call_minutes,
@@ -1912,8 +1669,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         }));
 
       return {
-        organization: authSession?.organization ?? "Personal Workspace",
-        plan: authSession?.plan ?? "pro",
+        organization: "Local Workspace",
         privacy_tier: "Private by design · Only team totals are shared (never audio or notes)",
         team_total_meetings: members.reduce((sum, m) => sum + m.total_meetings, 0),
         team_total_call_minutes: members.reduce((sum, m) => sum + m.total_call_minutes, 0),
@@ -2272,7 +2028,7 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         mic_device_name: "Browser Bridge Virtual Mic",
         system_audio_supported: true,
         fixture_available: true,
-        levels: { mic_rms: 0.12, system_rms: 0.08 },
+        levels: { mic_rms: 0.12, system_rms: 0.08, system_audio_active: true },
         message: "Audio pipeline simulation ready.",
       };
     },
@@ -2733,7 +2489,6 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
       connectors.length = 0;
       secrets.clear();
       bundleReady = false;
-      authSession = null;
       settings = {
         ...settings,
         onboarding_completed: false,
@@ -2744,9 +2499,8 @@ export function createInMemoryHelpyClient(options?: InMemoryHelpyOptions): Helpy
         active_meeting: null,
         connectors: [],
         settings: { ...settings },
-        audio_levels: { mic_rms: 0, system_rms: 0 },
+        audio_levels: { mic_rms: 0, system_rms: 0, system_audio_active: false },
         is_recording: false,
-        auth_session: null,
       };
     },
 
@@ -3236,7 +2990,15 @@ let defaultClient: HelpyClient | null = null;
 
 export function getHelpyClient(): HelpyClient {
   if (!defaultClient) {
-    defaultClient = isTauriRuntime() ? new TauriHelpyClient() : createInMemoryHelpyClient();
+    if (isTauriRuntime()) {
+      defaultClient = new TauriHelpyClient();
+    } else if (import.meta.env.DEV) {
+      defaultClient = createInMemoryHelpyClient();
+    } else {
+      throw new Error(
+        "Helpy could not connect to its desktop backend. Open the Helpy desktop app instead of the web build."
+      );
+    }
   }
   return defaultClient;
 }

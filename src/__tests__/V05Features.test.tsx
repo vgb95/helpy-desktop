@@ -4,9 +4,8 @@ import App from "../App";
 import { createInMemoryHelpyClient } from "../api";
 
 describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen Tour & Companion", () => {
-  it("renders Helpy Companion mascot on AuthGate, signs in cleanly, and displays Companion in Sidebar", async () => {
+  it("opens straight into the workspace and displays Companion in Sidebar", async () => {
     const client = createInMemoryHelpyClient({
-      initialAuthSession: null,
       onboardingCompleted: true,
       tourCompleted: true,
       seedDemoData: true,
@@ -16,38 +15,18 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
 
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: /Activate Helpy v1/i })
-      ).toBeInTheDocument();
-    });
-
-    const authMascots = screen.getAllByTestId("helpy-mascot");
-    expect(authMascots.length).toBeGreaterThanOrEqual(1);
-    expect(authMascots[0]).toHaveAttribute("alt", "Helpy Companion");
-
-    fireEvent.click(screen.getByRole("tab", { name: /Account Sign In/i }));
-    fireEvent.change(screen.getByLabelText(/Email or Username/i), {
-      target: { value: "pro@helpy.ai" },
-    });
-    fireEvent.change(screen.getByLabelText(/Password/i), {
-      target: { value: "pass123" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^Sign In$/i }));
-
-    await waitFor(() => {
-      expect(
         screen.getByRole("complementary", { name: /Workspace navigation/i })
       ).toBeInTheDocument();
     });
 
-    expect(screen.getAllByTestId("helpy-mascot").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByTestId("helpy-mascot").length).toBeGreaterThanOrEqual(1);
     expect(
       screen.getAllByRole("button", { name: /Ask Helpy/i }).length
     ).toBeGreaterThanOrEqual(1);
   });
 
-  it("flows seamlessly from Login -> Bundled Local LLM install -> 7-step Screen-by-Screen GuidedTour", async () => {
+  it("flows from first run -> Bundled Local LLM install -> 7-step Screen-by-Screen GuidedTour", async () => {
     const client = createInMemoryHelpyClient({
-      initialAuthSession: null,
       onboardingCompleted: false,
       tourCompleted: false,
       seedDemoData: false,
@@ -56,20 +35,6 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
     const provisionSpy = vi.spyOn(client, "provisionLocalRuntime");
 
     render(<App client={client} />);
-
-    await waitFor(() => {
-      expect(
-        screen.getByRole("heading", { name: /Activate Helpy v1/i })
-      ).toBeInTheDocument();
-    });
-    fireEvent.click(screen.getByRole("tab", { name: /Account Sign In/i }));
-    fireEvent.change(screen.getByLabelText(/Email or Username/i), {
-      target: { value: "pro@helpy.ai" },
-    });
-    fireEvent.change(screen.getByLabelText(/Password/i), {
-      target: { value: "pass123" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^Sign In$/i }));
 
     const wizard = await waitFor(() =>
       screen.getByRole("dialog", { name: /Helpy Welcome Setup/i })
@@ -145,6 +110,32 @@ describe("Helpy v0.6 Unified Onboarding, Real Local LLM Readiness, 7-Step Screen
         })
       );
     });
+  });
+
+  it("does not open the guided tour when onboarding is skipped", async () => {
+    const client = createInMemoryHelpyClient({
+      onboardingCompleted: false,
+      tourCompleted: false,
+      seedDemoData: false,
+    });
+    const saveSettingsSpy = vi.spyOn(client, "saveSettings");
+
+    render(<App client={client} />);
+
+    const wizard = await waitFor(() =>
+      screen.getByRole("dialog", { name: /Helpy Welcome Setup/i })
+    );
+    fireEvent.click(within(wizard).getByRole("button", { name: /Skip for Now/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /Helpy Welcome Setup/i })
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      screen.queryByRole("dialog", { name: /Helpy Quick Walkthrough/i })
+    ).not.toBeInTheDocument();
+    expect(saveSettingsSpy).not.toHaveBeenCalled();
   });
 
   it("opens interactive Helpy Companion drawer, answers grounded questions, and triggers suggested actions", async () => {

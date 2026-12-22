@@ -184,40 +184,6 @@ describe("Helpy v1.5 Agentic Actions, Local Runtime Uninstall & Zero-Mockup Admi
     expect(screen.queryByText("Customer Success Lead")).not.toBeInTheDocument();
   });
 
-  it("defaults AuthGate to License Key activation and unlocks Helpy v1 with HLP-V1 key", async () => {
-    const client = createInMemoryHelpyClient({
-      initialAuthSession: null,
-      onboardingCompleted: true,
-      tourCompleted: true,
-      seedDemoData: false,
-    });
-    const signInSpy = vi.spyOn(client, "signIn");
-
-    render(<App client={client} />);
-
-    const licenseInput = await waitFor(() => screen.getByLabelText(/License Key/i));
-    expect(screen.getByRole("tab", { name: /License Key/i })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    );
-
-    fireEvent.change(licenseInput, { target: { value: "HLP-V1-2026-ABCD" } });
-    fireEvent.change(screen.getByLabelText(/Email for Receipt/i), {
-      target: { value: "founder@studio.es" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^Unlock Helpy$/i }));
-
-    await waitFor(() => {
-      expect(signInSpy).toHaveBeenCalledWith({
-        mode: "license",
-        license_key: "HLP-V1-2026-ABCD",
-        email: "founder@studio.es",
-      });
-      expect(screen.getByTestId("welcome-greeting-card")).toBeInTheDocument();
-      expect(screen.queryByTestId("subscription-gate")).not.toBeInTheDocument();
-    });
-  });
-
   it("renders centered Adaptive Focus canvas with Quick Starters and toggles live transcript drawer cleanly", async () => {
     const client = createInMemoryHelpyClient({
       onboardingCompleted: true,

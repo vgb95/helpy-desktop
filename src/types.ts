@@ -197,6 +197,7 @@ export interface MeetingSearchResult {
 export interface AudioLevels {
   mic_rms: number;
   system_rms: number;
+  system_audio_active: boolean;
 }
 
 export interface MeetingDetail {
@@ -219,7 +220,6 @@ export type LlmBackendOption = "ollama" | "llama_server" | "remote" | "openroute
 export type ExecutionMode = "local" | "cloud" | "hybrid";
 export type ThemeOption = "dark" | "light" | "system";
 export type UiLanguage = "en" | "es";
-export type SubscriptionStatus = "active" | "trialing" | "past_due" | "unpaid" | "canceled";
 export type MacOsPermissionState = "granted" | "denied" | "not_determined";
 
 export interface MacOsPermissionsStatus {
@@ -456,33 +456,6 @@ export interface AppSettings {
   tour_completed: boolean;
 }
 
-export type AccountPlan = "starter" | "pro" | "team" | "enterprise";
-export type AccountRole = "member" | "manager" | "admin";
-
-export interface AuthSession {
-  user_id: string;
-  email: string;
-  display_name: string;
-  organization: string;
-  plan: AccountPlan;
-  role: AccountRole;
-  auth_method: string;
-  signed_in_at: number;
-  session_secret_key: string;
-  subscription_status?: SubscriptionStatus;
-  trial_days_remaining?: number | null;
-  seats_licensed?: number;
-}
-
-export interface SignInRequest {
-  mode: string;
-  email?: string | null;
-  password?: string | null;
-  license_key?: string | null;
-  sso_domain?: string | null;
-  display_name?: string | null;
-}
-
 export type SimulationScenario = "enterprise_sales" | "product_sprint";
 
 export interface TrackerKeywordCount {
@@ -505,7 +478,6 @@ export interface TeamMemberTelemetry {
 
 export interface TeamAdminOverview {
   organization: string;
-  plan: AccountPlan;
   privacy_tier: string;
   team_total_meetings: number;
   team_total_call_minutes: number;
@@ -523,7 +495,6 @@ export interface AppSnapshot {
   settings: AppSettings;
   audio_levels: AudioLevels;
   is_recording: boolean;
-  auth_session: AuthSession | null;
 }
 
 export interface DispatchReceipt {

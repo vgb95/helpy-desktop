@@ -15,13 +15,8 @@ use crate::analytics::{
     compute_workspace_analytics, export_privacy_safe_telemetry_json, infer_meeting_project,
     record_smart_followup_timestamp, set_meeting_project_setting, WorkspaceAnalytics,
 };
-use crate::audio::wav::{read_wav_as_16khz_mono, WavFileAudioCapturer};
-use crate::audio::{compute_rms, AudioCapturer, AudioFrame, AudioLevels, PlatformAudioCapturer};
-use crate::auth::{
-    derive_display_name_from_email, derive_organization_from_email, validate_email_input,
-    AccountPlan, AccountRole, AuthProvider, AuthSession, LocalAuthProvider, SignInRequest,
-    SubscriptionStatus, AUTH_TOKEN_SECRET_KEY, LICENSE_KEY_SECRET_KEY,
-};
+use crate::audio::wav::WavFileAudioCapturer;
+use crate::audio::{AudioCapturer, AudioFrame, AudioLevels, PlatformAudioCapturer};
 use crate::calendar::{
     build_google_calendar_url, build_outlook_calendar_url, build_pre_meeting_brief,
     create_apple_calendar_event, write_ics_file, CalendarEvent, CalendarProvider,
@@ -367,8 +362,6 @@ pub struct AppSnapshot {
     pub settings: AppSettings,
     pub audio_levels: AudioLevels,
     pub is_recording: bool,
-    #[serde(default)]
-    pub auth_session: Option<AuthSession>,
 }
 
 /// Diagnostic payload returned by `test_audio_capture`.
@@ -512,7 +505,17 @@ impl AppState {
     }
 }
 
-/// Returns the current workspace snapshot (meetings, active meeting detail, connectors, settings, levels, auth session).
+/// Opens the author's public profile in the default browser.
+#[tauri::command]
+pub fn open_author_profile() -> HelpyResult<()> {
+    std::process::Command::new("/usr/bin/open")
+        .arg("https://x.com/VG18_")
+        .spawn()
+        .map_err(|e| HelpyError::Validation(format!("could not open profile: {e}")))?;
+    Ok(())
+}
+
+/// Returns the current workspace snapshot (meetings, active meeting detail, connectors, settings, levels).
 #[tauri::command]
 pub async fn get_app_snapshot(state: State<'_, AppState>) -> HelpyResult<AppSnapshot> {
     let repo = state.repo()?;
@@ -552,7 +555,6 @@ pub fn build_app_snapshot_sync(
     };
     let connectors = repo.list_connectors()?;
     let settings = load_settings_from_repo(repo)?;
-    let auth_session = LocalAuthProvider::new().current_session(repo)?;
 
     Ok(AppSnapshot {
         meetings,
@@ -561,7 +563,6 @@ pub fn build_app_snapshot_sync(
         settings,
         audio_levels,
         is_recording,
-        auth_session,
     })
 }
 
@@ -896,7 +897,8 @@ pub async fn save_secret(
     key: String,
     value: String,
 ) -> HelpyResult<()> {
-    save_secret_sync(&state.secrets, &key, &value)
+    let repo = state.repo()?;
+    save_secret_sync(&repo, &state.secrets, &key, &value)
 }
 
 /// Checks platform audio devices and offline WAV fixture availability, returning diagnostic levels.
@@ -1025,58 +1027,6 @@ pub async fn export_telemetry_summary(
     tauri::async_runtime::spawn_blocking(move || export_telemetry_summary_sync(&repo, &keywords))
         .await
         .map_err(|e| HelpyError::Validation(format!("export_telemetry worker failed: {e}")))?
-}
-
-/// Returns the active persisted authentication session if signed in.
-#[tauri::command]
-pub async fn get_auth_session(state: State<'_, AppState>) -> HelpyResult<Option<AuthSession>> {
-    let repo = state.repo()?;
-    get_auth_session_sync(&repo)
-}
-
-/// Signs in using remote server validation (email/license) or local demo/SSO modes.
-#[tauri::command]
-pub async fn sign_in(
-    state: State<'_, AppState>,
-    request: SignInRequest,
-) -> HelpyResult<AuthSession> {
-    let repo = state.repo()?;
-    let secrets = Arc::clone(&state.secrets);
-    let mode = request.mode.trim().to_ascii_lowercase();
-    let session = match mode.as_str() {
-        "email" | "license" => {
-            tauri::async_runtime::spawn_blocking(move || {
-                let s = verify_and_sign_in_remote(&repo, &secrets, &request)?;
-                let _ = ensure_default_starter_connectors(&repo);
-                Ok::<AuthSession, HelpyError>(s)
-            })
-            .await
-            .map_err(|e| HelpyError::Validation(format!("sign_in worker failed: {e}")))??
-        }
-        _ => {
-            let s = sign_in_sync(&repo, &secrets, &request)?;
-            let _ = ensure_default_starter_connectors(&repo);
-            s
-        }
-    };
-    Ok(session)
-}
-
-/// Refreshes the active authentication session and subscription status from the account server.
-#[tauri::command]
-pub async fn refresh_auth_session(state: State<'_, AppState>) -> HelpyResult<Option<AuthSession>> {
-    let repo = state.repo()?;
-    let secrets = Arc::clone(&state.secrets);
-    tauri::async_runtime::spawn_blocking(move || refresh_auth_session_sync(&repo, &secrets))
-        .await
-        .map_err(|e| HelpyError::Validation(format!("refresh_auth_session worker failed: {e}")))?
-}
-
-/// Signs out by clearing session metadata from SQLite and secrets from `SecretStore`.
-#[tauri::command]
-pub async fn sign_out(state: State<'_, AppState>) -> HelpyResult<()> {
-    let repo = state.repo()?;
-    sign_out_sync(&repo, &state.secrets)
 }
 
 /// Runs a realistic 2-minute dual-channel simulated meeting (instant or ~5.5s live replay)
@@ -1499,8 +1449,18 @@ pub fn trigger_stop_from_tray(app_handle: &AppHandle) -> HelpyResult<MeetingDeta
 
 pub fn load_settings_from_repo(repo: &MeetingRepository) -> HelpyResult<AppSettings> {
     match repo.get_setting(APP_SETTINGS_KEY)? {
-        Some(json_str) => serde_json::from_str::<AppSettings>(&json_str)
-            .map_err(|e| HelpyError::Validation(format!("corrupt app_settings JSON: {e}"))),
+        Some(json_str) => match serde_json::from_str::<AppSettings>(&json_str) {
+            Ok(settings) => Ok(settings),
+            Err(e) => {
+                // Corrupt settings must not brick startup: keep the raw value for recovery
+                // and fall back to defaults.
+                tracing::warn!("corrupt app_settings JSON, falling back to defaults: {e}");
+                if let Err(backup_err) = repo.backup_setting(APP_SETTINGS_KEY, &json_str) {
+                    tracing::warn!("failed to back up corrupt app_settings: {backup_err}");
+                }
+                Ok(AppSettings::default())
+            }
+        },
         None => Ok(AppSettings::default()),
     }
 }
@@ -1603,6 +1563,7 @@ pub fn save_settings_to_repo(
 }
 
 pub fn save_secret_sync(
+    repo: &MeetingRepository,
     secrets: &Arc<dyn SecretStore>,
     key: &str,
     value: &str,
@@ -1618,7 +1579,9 @@ pub fn save_secret_sync(
             "secret value cannot be empty".to_string(),
         ));
     }
-    secrets.set_secret(trimmed_key, value)
+    secrets.set_secret(trimmed_key, value)?;
+    // Remember the key so Factory Reset can delete it even when it is user-chosen.
+    repo.register_secret_key(trimmed_key)
 }
 
 pub fn load_meeting_detail(
@@ -2541,10 +2504,12 @@ pub fn get_macos_permissions_status_sync(repo: &MeetingRepository) -> MacOsPermi
     #[cfg(target_os = "macos")]
     {
         let microphone = permission_code_to_state(crate::audio::platform::macos_mic_auth_status());
+        // Preflight is the only honest source here: when it is false macOS does not tell us
+        // whether access was denied or never requested, so never claim "granted".
         let screen_recording = if crate::audio::platform::macos_sck_preflight_access() {
             "granted".to_string()
         } else {
-            "not_determined".to_string()
+            "not_granted".to_string()
         };
         let speech_recognition =
             permission_code_to_state(crate::inference::stt::apple_speech_auth_status());
@@ -2610,543 +2575,6 @@ pub fn request_macos_permission_sync(
     Ok(get_macos_permissions_status_sync(repo))
 }
 
-pub fn get_auth_session_sync(repo: &MeetingRepository) -> HelpyResult<Option<AuthSession>> {
-    LocalAuthProvider::new().current_session(repo)
-}
-
-pub fn sign_in_sync(
-    repo: &MeetingRepository,
-    secrets: &Arc<dyn SecretStore>,
-    request: &SignInRequest,
-) -> HelpyResult<AuthSession> {
-    LocalAuthProvider::new().sign_in(request, repo, secrets.as_ref())
-}
-
-#[derive(Debug, Deserialize)]
-struct RemoteAuthSessionFields {
-    #[serde(default, alias = "id")]
-    user_id: Option<String>,
-    #[serde(default)]
-    email: Option<String>,
-    #[serde(default, alias = "name")]
-    display_name: Option<String>,
-    #[serde(default, alias = "org_name")]
-    organization: Option<String>,
-    #[serde(default)]
-    plan: Option<AccountPlan>,
-    #[serde(default)]
-    role: Option<AccountRole>,
-    #[serde(default)]
-    auth_method: Option<String>,
-    #[serde(default)]
-    signed_in_at: Option<i64>,
-    #[serde(default)]
-    subscription_status: Option<SubscriptionStatus>,
-    #[serde(default)]
-    trial_days_remaining: Option<u32>,
-    #[serde(default)]
-    seats_licensed: Option<u32>,
-}
-
-fn resolve_sync_api_base(repo: &MeetingRepository) -> HelpyResult<String> {
-    let settings = load_settings_from_repo(repo)?;
-    let base = settings
-        .sync_api_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("http://127.0.0.1:8787")
-        .trim_end_matches('/')
-        .to_string();
-    Ok(base)
-}
-
-fn extract_remote_error_message(body: &str, status_code: u16, secret_refs: &[&str]) -> String {
-    let extracted = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|val| {
-            val.get("error")
-                .or_else(|| val.get("message"))
-                .or_else(|| val.get("detail"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-        })
-        .unwrap_or_else(|| {
-            let trimmed = body.trim();
-            if trimmed.is_empty() {
-                format!("Account server returned HTTP {status_code}.")
-            } else {
-                trimmed.to_string()
-            }
-        });
-    redact_known_secrets(&extracted, secret_refs)
-}
-
-fn parse_remote_session_fields(
-    value: &serde_json::Value,
-    secret_refs: &[&str],
-) -> HelpyResult<RemoteAuthSessionFields> {
-    let session_val = value.get("session").unwrap_or(value);
-    serde_json::from_value::<RemoteSessionPayloadProxy>(session_val.clone())
-        .map(|proxy| proxy.0)
-        .map_err(|e| {
-            HelpyError::Validation(format!(
-                "invalid session payload from account server: {}",
-                redact_known_secrets(&e.to_string(), secret_refs)
-            ))
-        })
-}
-
-#[derive(Debug, Deserialize)]
-struct RemoteSessionPayloadProxy(RemoteAuthSessionFields);
-
-fn build_verified_auth_session(
-    fields: RemoteAuthSessionFields,
-    fallback_email: &str,
-    default_auth_method: &str,
-) -> AuthSession {
-    let email = fields
-        .email
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(fallback_email)
-        .to_ascii_lowercase();
-    let display_name = fields
-        .display_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| derive_display_name_from_email(&email));
-    let organization = fields
-        .organization
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| derive_organization_from_email(&email));
-    let user_id = fields
-        .user_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| format!("usr-{}", Uuid::new_v4()));
-    let auth_method = fields
-        .auth_method
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(default_auth_method)
-        .to_string();
-
-    AuthSession {
-        user_id,
-        email,
-        display_name,
-        organization,
-        plan: fields.plan.unwrap_or(AccountPlan::Starter),
-        role: fields.role.unwrap_or(AccountRole::Member),
-        auth_method,
-        signed_in_at: fields
-            .signed_in_at
-            .unwrap_or_else(|| Utc::now().timestamp()),
-        session_secret_key: AUTH_TOKEN_SECRET_KEY.to_string(),
-        subscription_status: fields
-            .subscription_status
-            .unwrap_or(SubscriptionStatus::Active),
-        trial_days_remaining: fields.trial_days_remaining,
-        seats_licensed: fields.seats_licensed.unwrap_or(1),
-    }
-}
-
-/// Authenticates email or license sign-in against the Helpy account server, storing JWT/keys
-/// exclusively in `SecretStore` and persisting verified `AuthSession` metadata in SQLite.
-pub fn verify_and_sign_in_remote(
-    repo: &MeetingRepository,
-    secrets: &Arc<dyn SecretStore>,
-    request: &SignInRequest,
-) -> HelpyResult<AuthSession> {
-    let mode = request.mode.trim().to_ascii_lowercase();
-    if mode != "email" && mode != "license" {
-        return sign_in_sync(repo, secrets, request);
-    }
-
-    let base = resolve_sync_api_base(repo)?;
-    let client = Client::builder()
-        .timeout(Duration::from_secs(8))
-        .build()
-        .map_err(|e| HelpyError::Connector(format!("failed to build HTTP client: {e}")))?;
-
-    if mode == "license" {
-        if let Some(session) = try_external_license_provider(repo, secrets, &client, request)? {
-            return Ok(session);
-        }
-    }
-
-    let (endpoint, payload, fallback_email, license_to_store, secret_refs_owned): (
-        String,
-        serde_json::Value,
-        String,
-        Option<String>,
-        Vec<String>,
-    ) = if mode == "email" {
-        let valid_email = validate_email_input(request.email.as_deref())?;
-        let password = request
-            .password
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .ok_or_else(|| HelpyError::Validation("password cannot be empty".to_string()))?;
-        (
-            format!("{base}/api/v1/auth/login"),
-            serde_json::json!({
-                "email": valid_email,
-                "password": password,
-            }),
-            valid_email,
-            None,
-            vec![password.to_string()],
-        )
-    } else {
-        let raw_key = request
-            .license_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .ok_or_else(|| HelpyError::Validation("license key cannot be empty".to_string()))?;
-        let clean_email = request
-            .email
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| validate_email_input(Some(s)))
-            .transpose()?;
-        let fallback = clean_email
-            .clone()
-            .unwrap_or_else(|| "licensed@helpy.ai".to_string());
-        (
-            format!("{base}/api/v1/licenses/validate"),
-            serde_json::json!({
-                "license_key": raw_key,
-                "email": clean_email,
-            }),
-            fallback,
-            Some(raw_key.to_string()),
-            vec![raw_key.to_string()],
-        )
-    };
-
-    let secret_refs: Vec<&str> = secret_refs_owned.iter().map(String::as_str).collect();
-    let resp = client.post(&endpoint).json(&payload).send().map_err(|_| {
-        HelpyError::Connector(format!(
-            "Could not reach the Helpy account server at {base}. Make sure your connection or local portal is running."
-        ))
-    })?;
-
-    let status = resp.status();
-    let body_text = resp.text().unwrap_or_default();
-
-    if !status.is_success() {
-        let err_msg = extract_remote_error_message(&body_text, status.as_u16(), &secret_refs);
-        return Err(HelpyError::Validation(err_msg));
-    }
-
-    let json_val: serde_json::Value = serde_json::from_str(&body_text).map_err(|e| {
-        HelpyError::Validation(format!(
-            "invalid JSON response from account server: {}",
-            redact_known_secrets(&e.to_string(), &secret_refs)
-        ))
-    })?;
-
-    if json_val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
-        let err_msg = extract_remote_error_message(&body_text, status.as_u16(), &secret_refs);
-        return Err(HelpyError::Validation(err_msg));
-    }
-
-    let token = json_val
-        .get("token")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            HelpyError::Validation(
-                "account server response did not include an auth token".to_string(),
-            )
-        })?
-        .to_string();
-
-    let mut all_secret_refs = secret_refs;
-    all_secret_refs.push(token.as_str());
-
-    if json_val.get("session").is_none() {
-        return Err(HelpyError::Validation(
-            "account server response did not include session metadata".to_string(),
-        ));
-    }
-
-    let fields = parse_remote_session_fields(&json_val, &all_secret_refs)?;
-    let session = build_verified_auth_session(fields, &fallback_email, &mode);
-
-    secrets.set_secret(AUTH_TOKEN_SECRET_KEY, &token)?;
-    if let Some(ref license_key) = license_to_store {
-        secrets.set_secret(LICENSE_KEY_SECRET_KEY, license_key)?;
-    }
-
-    repo.save_auth_session(&session)?;
-    Ok(session)
-}
-
-fn try_external_license_provider(
-    repo: &MeetingRepository,
-    secrets: &Arc<dyn SecretStore>,
-    client: &Client,
-    request: &SignInRequest,
-) -> HelpyResult<Option<AuthSession>> {
-    let provider = std::env::var("HELPY_LICENSE_PROVIDER")
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    if provider != "lemonsqueezy" && provider != "polar" {
-        return Ok(None);
-    }
-
-    let raw_key = request
-        .license_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
-        .ok_or_else(|| HelpyError::Validation("License key cannot be empty.".to_string()))?;
-    let email_opt = request
-        .email
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| validate_email_input(Some(s)))
-        .transpose()?;
-
-    if provider == "lemonsqueezy" {
-        let resp = client
-            .post("https://api.lemonsqueezy.com/v1/licenses/activate")
-            .header("Accept", "application/json")
-            .form(&[
-                ("license_key", raw_key),
-                ("instance_name", "Helpy for macOS"),
-            ])
-            .send()
-            .map_err(|_| {
-                HelpyError::Connector(
-                    "Could not reach Lemon Squeezy license service. Check your connection."
-                        .to_string(),
-                )
-            })?;
-        let status = resp.status();
-        let body = resp.text().unwrap_or_default();
-        let val: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
-            HelpyError::Validation("Invalid response from license service.".to_string())
-        })?;
-        let activated = val.get("activated").and_then(|v| v.as_bool()).unwrap_or(false);
-        let key_status = val
-            .get("license_key")
-            .and_then(|lk| lk.get("status"))
-            .and_then(|s| s.as_str())
-            .unwrap_or("");
-        if !status.is_success() || (!activated && key_status != "active") {
-            let err = val
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("License key could not be activated.");
-            return Err(HelpyError::Validation(redact_known_secrets(err, &[raw_key])));
-        }
-        let customer_email = val
-            .get("meta")
-            .and_then(|m| m.get("customer_email"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_ascii_lowercase())
-            .or(email_opt)
-            .unwrap_or_else(|| "licensed@helpy.app".to_string());
-        let customer_name = val
-            .get("meta")
-            .and_then(|m| m.get("customer_name"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| derive_display_name_from_email(&customer_email));
-        let token = format!(
-            "ls-{}",
-            val.get("instance")
-                .and_then(|i| i.get("id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("active")
-        );
-        let session = AuthSession {
-            user_id: format!("usr-ls-{}", Uuid::new_v4()),
-            email: customer_email.clone(),
-            display_name: customer_name,
-            organization: derive_organization_from_email(&customer_email),
-            plan: AccountPlan::Pro,
-            role: AccountRole::Member,
-            auth_method: "license".to_string(),
-            signed_in_at: Utc::now().timestamp(),
-            session_secret_key: AUTH_TOKEN_SECRET_KEY.to_string(),
-            subscription_status: SubscriptionStatus::Active,
-            trial_days_remaining: None,
-            seats_licensed: 1,
-        };
-        secrets.set_secret(AUTH_TOKEN_SECRET_KEY, &token)?;
-        secrets.set_secret(LICENSE_KEY_SECRET_KEY, raw_key)?;
-        repo.save_auth_session(&session)?;
-        return Ok(Some(session));
-    }
-
-    let org_id = std::env::var("HELPY_POLAR_ORG_ID")
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    if org_id.is_empty() {
-        return Err(HelpyError::Validation(
-            "HELPY_POLAR_ORG_ID must be set to validate Polar.sh keys directly.".to_string(),
-        ));
-    }
-    let resp = client
-        .post("https://api.polar.sh/v1/customer-portal/license-keys/validate")
-        .json(&serde_json::json!({
-            "key": raw_key,
-            "organization_id": org_id,
-        }))
-        .send()
-        .map_err(|_| {
-            HelpyError::Connector(
-                "Could not reach Polar.sh license service. Check your connection.".to_string(),
-            )
-        })?;
-    let status = resp.status();
-    let body = resp.text().unwrap_or_default();
-    let val: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
-        HelpyError::Validation("Invalid response from Polar.sh license service.".to_string())
-    })?;
-    let key_status = val.get("status").and_then(|v| v.as_str()).unwrap_or("");
-    if !status.is_success() || key_status != "granted" {
-        return Err(HelpyError::Validation(
-            "Invalid or inactive Polar.sh license key.".to_string(),
-        ));
-    }
-    let email = email_opt.unwrap_or_else(|| "licensed@helpy.app".to_string());
-    let session = AuthSession {
-        user_id: format!("usr-polar-{}", Uuid::new_v4()),
-        email: email.clone(),
-        display_name: derive_display_name_from_email(&email),
-        organization: derive_organization_from_email(&email),
-        plan: AccountPlan::Pro,
-        role: AccountRole::Member,
-        auth_method: "license".to_string(),
-        signed_in_at: Utc::now().timestamp(),
-        session_secret_key: AUTH_TOKEN_SECRET_KEY.to_string(),
-        subscription_status: SubscriptionStatus::Active,
-        trial_days_remaining: None,
-        seats_licensed: 1,
-    };
-    secrets.set_secret(AUTH_TOKEN_SECRET_KEY, "polar-active")?;
-    secrets.set_secret(LICENSE_KEY_SECRET_KEY, raw_key)?;
-    repo.save_auth_session(&session)?;
-    Ok(Some(session))
-}
-
-/// Refreshes the persisted `AuthSession` from `{base}/api/v1/auth/me` using the stored JWT.
-/// Signs out on HTTP 401; preserves the persisted session cleanly if offline or local-only.
-pub fn refresh_auth_session_sync(
-    repo: &MeetingRepository,
-    secrets: &Arc<dyn SecretStore>,
-) -> HelpyResult<Option<AuthSession>> {
-    let Some(mut persisted) = LocalAuthProvider::new().current_session(repo)? else {
-        return Ok(None);
-    };
-
-    let Some(token) = secrets.get_secret(AUTH_TOKEN_SECRET_KEY)? else {
-        return Ok(Some(persisted));
-    };
-
-    if persisted.auth_method.eq_ignore_ascii_case("license")
-        && (token.starts_with("ls-") || token.starts_with("polar-"))
-    {
-        if persisted.subscription_status != SubscriptionStatus::Active {
-            persisted.subscription_status = SubscriptionStatus::Active;
-            persisted.trial_days_remaining = None;
-            let _ = repo.save_auth_session(&persisted);
-        }
-        return Ok(Some(persisted));
-    }
-
-    let base = resolve_sync_api_base(repo)?;
-    let endpoint = format!("{base}/api/v1/auth/me");
-    let client = Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| HelpyError::Connector(format!("failed to build HTTP client: {e}")))?;
-
-    let Ok(resp) = client.get(&endpoint).bearer_auth(&token).send() else {
-        return Ok(Some(persisted));
-    };
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        sign_out_sync(repo, secrets)?;
-        return Ok(None);
-    }
-
-    if !status.is_success() {
-        return Ok(Some(persisted));
-    }
-
-    let body_text = resp.text().unwrap_or_default();
-    let Ok(json_val) = serde_json::from_str::<serde_json::Value>(&body_text) else {
-        return Ok(Some(persisted));
-    };
-
-    if json_val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
-        return Ok(Some(persisted));
-    }
-
-    let Ok(fields) = parse_remote_session_fields(&json_val, &[&token]) else {
-        return Ok(Some(persisted));
-    };
-
-    if let Some(uid) = fields.user_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        persisted.user_id = uid.to_string();
-    }
-    if let Some(em) = fields.email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        persisted.email = em.to_ascii_lowercase();
-    }
-    if let Some(dn) = fields.display_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        persisted.display_name = dn.to_string();
-    }
-    if let Some(org) = fields.organization.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        persisted.organization = org.to_string();
-    }
-    if let Some(plan) = fields.plan {
-        persisted.plan = plan;
-    }
-    if let Some(role) = fields.role {
-        persisted.role = role;
-    }
-    if let Some(sub_status) = fields.subscription_status {
-        persisted.subscription_status = sub_status;
-    }
-    persisted.trial_days_remaining = fields.trial_days_remaining;
-    if let Some(seats) = fields.seats_licensed {
-        persisted.seats_licensed = seats;
-    }
-
-    repo.save_auth_session(&persisted)?;
-    Ok(Some(persisted))
-}
-
 /// Ensures every freshly signed-in workspace starts with 2 zero-key delivery connectors
 /// (Local Markdown Vault + Email Follow-Up Draft) ready immediately after recording Stop.
 pub fn ensure_default_starter_connectors(repo: &MeetingRepository) -> HelpyResult<()> {
@@ -3172,13 +2600,6 @@ pub fn ensure_default_starter_connectors(repo: &MeetingRepository) -> HelpyResul
     let _ = repo.upsert_connector(&starter_markdown)?;
     let _ = repo.upsert_connector(&starter_email)?;
     Ok(())
-}
-
-pub fn sign_out_sync(
-    repo: &MeetingRepository,
-    secrets: &Arc<dyn SecretStore>,
-) -> HelpyResult<()> {
-    LocalAuthProvider::new().sign_out(repo, secrets.as_ref())
 }
 
 /// Seeds a local Markdown export connector when the workspace currently has zero connectors.
@@ -3269,8 +2690,7 @@ pub fn get_team_admin_overview_sync(
     repo: &MeetingRepository,
     tracker_keywords: &[String],
 ) -> HelpyResult<TeamAdminOverview> {
-    let session = LocalAuthProvider::new().current_session(repo)?;
-    build_team_admin_overview(repo, session.as_ref(), tracker_keywords)
+    build_team_admin_overview(repo, tracker_keywords)
 }
 
 fn resolve_runtime_base_dir(db_path: &Path) -> &Path {
@@ -3725,14 +3145,12 @@ pub fn sync_telemetry_to_webapp_sync(
     tracker_keywords: &[String],
 ) -> HelpyResult<SyncReceipt> {
     let settings = load_settings_from_repo(repo)?;
-    let session = LocalAuthProvider::new().current_session(repo)?;
     let analytics = compute_workspace_analytics(repo, tracker_keywords)?;
     let telemetry_json = export_privacy_safe_telemetry_json(&analytics)?;
     let telemetry_val: serde_json::Value =
         serde_json::from_str(&telemetry_json).unwrap_or_else(|_| serde_json::json!({}));
     let overview = build_team_admin_overview_with_analytics(
         &analytics,
-        session.as_ref(),
         tracker_keywords,
     )?;
     let now = Utc::now().timestamp();
@@ -3757,20 +3175,10 @@ pub fn sync_telemetry_to_webapp_sync(
     };
 
     let endpoint = format!("{}/api/v1/telemetry/ingest", base_url.trim_end_matches('/'));
-    let (user_email, user_display_name, plan) = match session.as_ref() {
-        Some(active) => (
-            active.email.as_str(),
-            active.display_name.as_str(),
-            active.plan,
-        ),
-        None => ("local@device", "Workspace Owner", crate::auth::AccountPlan::Starter),
-    };
-
     let payload = serde_json::json!({
         "organization": org_name,
-        "plan": plan,
-        "user_email": user_email,
-        "user_display_name": user_display_name,
+        "user_email": "local@device",
+        "user_display_name": "Workspace Owner",
         "synced_at": now,
         "total_team_meetings": total_team_meetings,
         "telemetry": telemetry_val,
@@ -3839,7 +3247,6 @@ pub fn publish_shareable_summary_sync(
     };
 
     let settings = load_settings_from_repo(repo)?;
-    let session = LocalAuthProvider::new().current_session(repo)?;
     let now = Utc::now().timestamp();
 
     let mut hasher = Sha256::new();
@@ -3866,8 +3273,8 @@ pub fn publish_shareable_summary_sync(
             "key_decisions": insights.key_decisions,
             "action_items": insights.action_items,
             "open_questions": insights.open_questions,
-            "shared_by": session.as_ref().map(|s| s.display_name.as_str()).unwrap_or("Helpy User"),
-            "organization": session.as_ref().map(|s| s.organization.as_str()).unwrap_or("Local Workspace"),
+            "shared_by": "Helpy User",
+            "organization": "Local Workspace",
             "created_at": now,
         });
 
@@ -4165,9 +3572,12 @@ impl AudioCapturer for MicOnlyAudioCapturer {
     }
 
     fn levels(&self) -> AudioLevels {
-        let mut lv = self.inner.levels();
-        lv.system_rms = 0.0;
-        lv
+        let inner = self.inner.levels();
+        AudioLevels {
+            mic_rms: inner.mic_rms,
+            system_rms: 0.0,
+            system_audio_active: false,
+        }
     }
 
     fn is_running(&self) -> bool {
@@ -4218,33 +3628,35 @@ fn find_fixture_wav_pair() -> Option<(PathBuf, PathBuf)> {
 }
 
 fn probe_audio_capture() -> HelpyResult<AudioDiagnosticReport> {
-    let fixture_pair = find_fixture_wav_pair();
-    let mut levels = AudioLevels::default();
-    if let Some((ref me_path, ref others_path)) = fixture_pair {
-        if let (Ok(me_samples), Ok(others_samples)) = (
-            read_wav_as_16khz_mono(me_path),
-            read_wav_as_16khz_mono(others_path),
-        ) {
-            levels = AudioLevels {
-                mic_rms: compute_rms(&me_samples),
-                system_rms: compute_rms(&others_samples),
-            };
-        }
-    }
-
     let (mic_available, mic_device_name) = query_default_mic_device();
-    let system_audio_supported = cfg!(target_os = "macos");
-    let fixture_available = fixture_pair.is_some();
+    let fixture_available = find_fixture_wav_pair().is_some();
 
+    #[cfg(target_os = "macos")]
+    let screen_recording_granted = crate::audio::platform::macos_sck_preflight_access();
+    #[cfg(not(target_os = "macos"))]
+    let screen_recording_granted = false;
+
+    let system_audio_supported = cfg!(target_os = "macos") && screen_recording_granted;
+    // A device probe captures no audio channel: report empty levels instead of fixture WAV
+    // values that would make a dead live capture path look healthy.
+    let levels = AudioLevels {
+        mic_rms: 0.0,
+        system_rms: 0.0,
+        system_audio_active: false,
+    };
+
+    let mic_label = mic_device_name.as_deref().unwrap_or("default input");
     let message = if mic_available && system_audio_supported {
         format!(
-            "Microphone ready ({}); macOS ScreenCaptureKit system audio supported.",
-            mic_device_name.as_deref().unwrap_or("default input")
+            "Microphone ready ({mic_label}); system audio capture available with Screen Recording permission."
+        )
+    } else if mic_available && cfg!(target_os = "macos") {
+        format!(
+            "Microphone ready ({mic_label}); system audio cannot be captured until macOS Screen Recording permission is granted."
         )
     } else if mic_available {
         format!(
-            "Microphone ready ({}); system audio loopback requires macOS ScreenCaptureKit or platform adapter.",
-            mic_device_name.as_deref().unwrap_or("default input")
+            "Microphone ready ({mic_label}); system audio loopback is not supported on this platform."
         )
     } else if fixture_available {
         "No active microphone detected; offline WAV fixtures are available for pipeline simulation."
@@ -6556,7 +5968,10 @@ pub fn factory_reset_workspace_sync(
         }
     }
 
-    let known_secret_keys = [
+    // Delete every secret this workspace saved: the registry covers user-chosen connector
+    // keys, connector configs cover referenced keys that were never registered, and this
+    // static list covers secrets saved before the registry existed.
+    const KNOWN_SECRET_KEYS: &[&str] = &[
         "openrouter_api_key",
         "groq_api_key",
         "openai_api_key",
@@ -6571,8 +5986,17 @@ pub fn factory_reset_workspace_sync(
         "helpy_auth_session_token",
         "helpy_license_key",
     ];
-    for key in known_secret_keys {
-        let _ = secrets.delete_secret(key);
+    let mut secret_keys = repo.registered_secret_keys()?;
+    for connector in repo.list_connectors()? {
+        secret_keys.extend(crate::connectors::extract_referenced_secret_keys(
+            &connector.config_json,
+        ));
+    }
+    secret_keys.extend(KNOWN_SECRET_KEYS.iter().map(|key| (*key).to_string()));
+    secret_keys.sort();
+    secret_keys.dedup();
+    for key in secret_keys {
+        let _ = secrets.delete_secret(&key);
     }
 
     repo.reset_all_data()?;
@@ -6583,16 +6007,10 @@ pub fn factory_reset_workspace_sync(
         let _ = std::fs::remove_dir_all(&runtime_dir);
     }
 
-    if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
-        for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                if name.starts_with("helpy-") && !name.starts_with("helpy-cloud-stt-") {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-        }
-    }
+    // Never sweep the shared temp directory: other instances may have in-flight WAVs.
+    // Helpy's own temp files are removed by tempfile RAII when their handles drop.
 
+    ensure_default_starter_connectors(repo)?;
     build_app_snapshot_sync(repo, active_recording)
 }
 
@@ -7632,7 +7050,7 @@ mod tests {
         assert_eq!(reloaded, updated);
 
         let secret_val = "helpy-secret-value-never-in-sqlite";
-        save_secret_sync(&secrets, "byok_api_key", secret_val).unwrap();
+        save_secret_sync(&repo, &secrets, "byok_api_key", secret_val).unwrap();
         assert_eq!(
             secrets.get_secret("byok_api_key").unwrap().as_deref(),
             Some(secret_val)
@@ -7643,6 +7061,67 @@ mod tests {
             !String::from_utf8_lossy(&db_bytes).contains(secret_val),
             "secret must never be written to SQLite"
         );
+    }
+
+    #[test]
+    fn corrupt_app_settings_json_falls_back_to_defaults_and_keeps_backup() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+
+        let corrupt = "\"not-an-app-settings-object\"";
+        repo.set_setting(APP_SETTINGS_KEY, corrupt).unwrap();
+
+        let settings = load_settings_from_repo(&repo).unwrap();
+        assert_eq!(settings, AppSettings::default());
+
+        let backup = repo
+            .get_setting("app_settings_backup:app_settings")
+            .unwrap()
+            .expect("corrupt value must be preserved for recovery");
+        assert_eq!(serde_json::from_str::<String>(&backup).unwrap(), corrupt);
+    }
+
+    #[test]
+    fn factory_reset_deletes_registered_and_connector_referenced_secrets() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("reset_secrets.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+        let active_recording: Arc<Mutex<Option<ActiveRecordingHandle>>> =
+            Arc::new(Mutex::new(None));
+
+        // User-chosen keys are recorded by the registry...
+        save_secret_sync(&repo, &secrets, "tg_bot_token", "telegram-secret").unwrap();
+        save_secret_sync(&repo, &secrets, "smtp_work_password", "smtp-secret").unwrap();
+        // ...and connector configs may reference keys saved another way.
+        secrets
+            .set_secret("connector_referenced_key", "referenced-secret")
+            .unwrap();
+        repo.upsert_connector(&Connector {
+            id: "conn-tg".to_string(),
+            connector_type: "telegram".to_string(),
+            name: "Telegram".to_string(),
+            config_json: serde_json::json!({"secret_key": "connector_referenced_key"})
+                .to_string(),
+            enabled: true,
+            auto_dispatch: false,
+        })
+        .unwrap();
+
+        factory_reset_workspace_sync(&repo, &db_path, &secrets, &active_recording).unwrap();
+
+        for key in [
+            "tg_bot_token",
+            "smtp_work_password",
+            "connector_referenced_key",
+        ] {
+            assert!(
+                secrets.get_secret(key).unwrap().is_none(),
+                "secret '{key}' survived Factory Reset"
+            );
+        }
+        assert!(repo.registered_secret_keys().unwrap().is_empty());
     }
 
     #[test]
@@ -7976,27 +7455,6 @@ mod tests {
             Arc::new(Mutex::new(None));
         let active_simulation = Arc::new(AtomicBool::new(false));
 
-        // 1. Sign in as demo_admin
-        let session = sign_in_sync(
-            &repo,
-            &secrets,
-            &SignInRequest {
-                mode: "demo_admin".to_string(),
-                email: None,
-                password: None,
-                license_key: None,
-                sso_domain: None,
-                display_name: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(session.organization, "Acme Corp");
-
-        // AppSnapshot includes active auth_session
-        let snap_before = build_app_snapshot_sync(&repo, &active_recording).unwrap();
-        assert_eq!(snap_before.auth_session.as_ref(), Some(&session));
-        assert!(snap_before.connectors.is_empty());
-
         // 2. Run instant simulated meeting (also auto-seeds conn-demo-markdown)
         let detail = run_simulated_meeting_sync(
             &repo,
@@ -8037,22 +7495,10 @@ mod tests {
         // 3. Team Admin overview reflects authenticated org/plan and Seat 1 live meeting
         let trackers = default_team_tracker_keywords();
         let overview = get_team_admin_overview_sync(&repo, &trackers).unwrap();
-        assert_eq!(overview.organization, "Acme Corp");
-        assert_eq!(overview.plan, crate::auth::AccountPlan::Enterprise);
+        assert_eq!(overview.organization, "Local Workspace");
         let seat_1 = overview.members.iter().find(|m| m.is_current_user).unwrap();
         assert_eq!(seat_1.total_meetings, 1);
         assert!(seat_1.total_call_minutes >= 2.0);
-
-        // 4. Sign out clears session in snapshot and SecretStore
-        sign_out_sync(&repo, &secrets).unwrap();
-        let snap_after = build_app_snapshot_sync(&repo, &active_recording).unwrap();
-        assert_eq!(snap_after.auth_session, None);
-        assert_eq!(
-            secrets
-                .get_secret(crate::auth::AUTH_SESSION_SECRET_KEY)
-                .unwrap(),
-            None
-        );
     }
 
     #[test]
@@ -8065,22 +7511,6 @@ mod tests {
         let active_recording: Arc<Mutex<Option<ActiveRecordingHandle>>> =
             Arc::new(Mutex::new(None));
         let active_simulation = Arc::new(AtomicBool::new(false));
-
-        // 1. Sign in via demo_admin
-        let session = sign_in_sync(
-            &repo,
-            &secrets,
-            &SignInRequest {
-                mode: "demo_admin".to_string(),
-                email: None,
-                password: None,
-                license_key: None,
-                sso_domain: None,
-                display_name: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(session.role, crate::auth::AccountRole::Admin);
 
         // 2. Run simulated product_sprint meeting (>= 120s) -> auto-seeds conn-demo-markdown
         let detail = run_simulated_meeting_sync(
@@ -8102,7 +7532,7 @@ mod tests {
         // 3. Get Team Admin overview -> Seat 1 reflects the simulated 2-minute call
         let trackers = default_team_tracker_keywords();
         let overview = get_team_admin_overview_sync(&repo, &trackers).unwrap();
-        assert_eq!(overview.organization, "Acme Corp");
+        assert_eq!(overview.organization, "Local Workspace");
         assert!(overview.privacy_tier.contains("Private by design"));
         assert!(overview.team_total_meetings >= 1);
         let seat_1 = overview.members.iter().find(|m| m.is_current_user).unwrap();
@@ -8133,7 +7563,6 @@ mod tests {
         let db_path = dir.path().join("v04_p1_flow.db");
         let db = Database::open(&db_path).unwrap();
         let repo = db.repository();
-        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
 
         // 1. v0.3 AppSettings JSON without v0.4 fields deserializes with expected v0.4 defaults
         let v03_settings_json = r#"{
@@ -8198,28 +7627,6 @@ mod tests {
         assert!(rt_rechecked.bundle_ready);
         assert_eq!(rt_rechecked.selected_pack.id, "helpy-compact-local");
 
-        // 4. trial_pro auth session fields
-        let trial_session = sign_in_sync(
-            &repo,
-            &secrets,
-            &SignInRequest {
-                mode: "trial_pro".to_string(),
-                email: None,
-                password: None,
-                license_key: None,
-                sso_domain: None,
-                display_name: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(trial_session.plan, crate::auth::AccountPlan::Pro);
-        assert_eq!(
-            trial_session.subscription_status,
-            crate::auth::SubscriptionStatus::Trialing
-        );
-        assert_eq!(trial_session.trial_days_remaining, Some(14));
-        assert_eq!(trial_session.seats_licensed, 1);
-
         // 5. Offline-safe telemetry sync and deterministic share link preview
         let active_recording: Arc<Mutex<Option<ActiveRecordingHandle>>> =
             Arc::new(Mutex::new(None));
@@ -8238,7 +7645,7 @@ mod tests {
         let sync_receipt =
             sync_telemetry_to_webapp_sync(&repo, &default_team_tracker_keywords()).unwrap();
         assert!(!sync_receipt.synced);
-        assert_eq!(sync_receipt.org_name, "Helpy Pro Trial");
+        assert_eq!(sync_receipt.org_name, "Local Workspace");
         assert!(sync_receipt.total_team_meetings >= 1);
 
         let share_receipt =
@@ -8276,7 +7683,7 @@ mod tests {
         settings.byok_secret_key = Some("byok_api_key".to_string());
 
         let secret_token = "helpy-secret-never-in-sqlite-999";
-        save_secret_sync(&secrets, "byok_api_key", secret_token).unwrap();
+        save_secret_sync(&repo, &secrets, "byok_api_key", secret_token).unwrap();
 
         let saved = save_settings_to_repo(&repo, &settings).unwrap();
         assert_eq!(saved.ui_language, UiLanguage::Es);
@@ -8410,7 +7817,7 @@ mod tests {
         let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
 
         let secret_tok = "sk-helpy-companion-never-leak-778899";
-        save_secret_sync(&secrets, "byok_api_key", secret_tok).unwrap();
+        save_secret_sync(&repo, &secrets, "byok_api_key", secret_tok).unwrap();
         let mut settings = AppSettings::default();
         settings.execution_mode = ExecutionMode::Local;
         settings.llm_base_url = "http://127.0.0.1:9/v1".to_string();
@@ -8512,7 +7919,7 @@ mod tests {
         settings.ui_language = UiLanguage::Es;
         settings.onboarding_completed = true;
         save_settings_to_repo(&repo, &settings).unwrap();
-        save_secret_sync(&secrets, "byok_api_key", "sk-reset-test-123").unwrap();
+        save_secret_sync(&repo, &secrets, "byok_api_key", "sk-reset-test-123").unwrap();
 
         // Stage a runtime folder that should be wiped by Factory Reset
         let rt_dir = dir.path().join("runtime").join("models");
@@ -8568,19 +7975,6 @@ mod tests {
         let repo = db.repository();
         let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
 
-        let _session = sign_in_sync(
-            &repo,
-            &secrets,
-            &SignInRequest {
-                mode: "trial_pro".to_string(),
-                email: None,
-                password: None,
-                license_key: None,
-                sso_domain: None,
-                display_name: None,
-            },
-        )
-        .unwrap();
         ensure_default_starter_connectors(&repo).unwrap();
         let starter_conns = repo.list_connectors().unwrap();
         assert!(starter_conns.iter().any(|c| c.connector_type == "markdown"));
@@ -8849,171 +8243,6 @@ mod tests {
             repo.get_meeting("mtg-v12-edit"),
             Err(HelpyError::NotFound(_))
         ));
-    }
-
-    #[test]
-    fn v12_verify_and_sign_in_remote_http_lifecycle() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let server_handle = std::thread::spawn(move || {
-            for idx in 0..5 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap();
-                let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
-
-                let (status_line, body) = match idx {
-                    0 => {
-                        assert!(req_text.starts_with("POST /api/v1/auth/login "));
-                        (
-                            "HTTP/1.1 401 Unauthorized",
-                            r#"{"ok":false,"error":"Invalid email or password"}"#,
-                        )
-                    }
-                    1 => {
-                        assert!(req_text.starts_with("POST /api/v1/auth/login "));
-                        (
-                            "HTTP/1.1 200 OK",
-                            r#"{"ok":true,"token":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.email-jwt-secret","session":{"user_id":"usr-remote-1","email":"founder@acme.io","display_name":"Valentin","organization":"Acme","plan":"pro","role":"admin","subscription_status":"unpaid","trial_days_remaining":null,"seats_licensed":3}}"#,
-                        )
-                    }
-                    2 => {
-                        assert!(req_text.starts_with("GET /api/v1/auth/me "));
-                        assert!(req_text
-                            .to_ascii_lowercase()
-                            .contains("authorization: bearer "));
-                        assert!(req_text.contains(
-                            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.email-jwt-secret"
-                        ));
-                        (
-                            "HTTP/1.1 200 OK",
-                            r#"{"ok":true,"session":{"user_id":"usr-remote-1","email":"founder@acme.io","display_name":"Valentin","organization":"Acme","plan":"pro","role":"admin","subscription_status":"active","trial_days_remaining":null,"seats_licensed":3}}"#,
-                        )
-                    }
-                    3 => {
-                        assert!(req_text.starts_with("POST /api/v1/licenses/validate "));
-                        (
-                            "HTTP/1.1 200 OK",
-                            r#"{"ok":true,"token":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.license-jwt-secret","session":{"user_id":"usr-lic-1","email":"cto@acme.io","display_name":"Acme CTO","organization":"Acme","plan":"enterprise","role":"admin","subscription_status":"active","seats_licensed":50}}"#,
-                        )
-                    }
-                    _ => {
-                        assert!(req_text.starts_with("GET /api/v1/auth/me "));
-                        (
-                            "HTTP/1.1 401 Unauthorized",
-                            r#"{"ok":false,"error":"Session expired"}"#,
-                        )
-                    }
-                };
-
-                let resp = format!(
-                    "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                stream.write_all(resp.as_bytes()).unwrap();
-            }
-        });
-
-        let dir = tempdir().unwrap();
-        let db_path = dir.path().join("v12_remote_auth.db");
-        let db = Database::open(&db_path).unwrap();
-        let repo = db.repository();
-        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
-
-        let mut settings = AppSettings::default();
-        settings.sync_api_url = Some(format!("http://{addr}"));
-        save_settings_to_repo(&repo, &settings).unwrap();
-
-        let bad_password = "wrong-secret-password";
-        let err = verify_and_sign_in_remote(
-            &repo,
-            &secrets,
-            &SignInRequest {
-                mode: "email".to_string(),
-                email: Some("founder@acme.io".to_string()),
-                password: Some(bad_password.to_string()),
-                license_key: None,
-                sso_domain: None,
-                display_name: None,
-            },
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("Invalid email or password"));
-        assert!(!err.to_string().contains(bad_password));
-        assert_eq!(get_auth_session_sync(&repo).unwrap(), None);
-        assert_eq!(secrets.get_secret(AUTH_TOKEN_SECRET_KEY).unwrap(), None);
-
-        let good_password = "correct-horse-battery-staple";
-        let session = verify_and_sign_in_remote(
-            &repo,
-            &secrets,
-            &SignInRequest {
-                mode: "email".to_string(),
-                email: Some("founder@acme.io".to_string()),
-                password: Some(good_password.to_string()),
-                license_key: None,
-                sso_domain: None,
-                display_name: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(session.subscription_status, SubscriptionStatus::Unpaid);
-        assert_eq!(session.plan, AccountPlan::Pro);
-        assert_eq!(session.auth_method, "email");
-        assert_eq!(session.session_secret_key, AUTH_TOKEN_SECRET_KEY);
-        assert_eq!(
-            secrets.get_secret(AUTH_TOKEN_SECRET_KEY).unwrap().as_deref(),
-            Some("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.email-jwt-secret")
-        );
-
-        let refreshed = refresh_auth_session_sync(&repo, &secrets)
-            .unwrap()
-            .expect("refreshed session must be present");
-        assert_eq!(refreshed.subscription_status, SubscriptionStatus::Active);
-
-        let secret_license = "HLP-ENT-9988-ACME";
-        let lic_session = verify_and_sign_in_remote(
-            &repo,
-            &secrets,
-            &SignInRequest {
-                mode: "license".to_string(),
-                email: Some("cto@acme.io".to_string()),
-                password: None,
-                license_key: Some(secret_license.to_string()),
-                sso_domain: None,
-                display_name: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(lic_session.plan, AccountPlan::Enterprise);
-        assert_eq!(lic_session.seats_licensed, 50);
-        assert_eq!(
-            secrets.get_secret(AUTH_TOKEN_SECRET_KEY).unwrap().as_deref(),
-            Some("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.license-jwt-secret")
-        );
-        assert_eq!(
-            secrets.get_secret(LICENSE_KEY_SECRET_KEY).unwrap().as_deref(),
-            Some(secret_license)
-        );
-
-        let db_bytes = std::fs::read(&db_path).unwrap();
-        let db_text = String::from_utf8_lossy(&db_bytes);
-        assert!(!db_text.contains(good_password));
-        assert!(!db_text.contains(secret_license));
-        assert!(!db_text.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"));
-
-        // 401 from /api/v1/auth/me clears session & secrets
-        let expired = refresh_auth_session_sync(&repo, &secrets).unwrap();
-        assert_eq!(expired, None);
-        assert_eq!(get_auth_session_sync(&repo).unwrap(), None);
-        assert_eq!(secrets.get_secret(AUTH_TOKEN_SECRET_KEY).unwrap(), None);
-        assert_eq!(secrets.get_secret(LICENSE_KEY_SECRET_KEY).unwrap(), None);
-
-        server_handle.join().unwrap();
     }
 
     #[test]
@@ -9407,36 +8636,4 @@ mod tests {
         assert_eq!(kept.title.as_deref(), Some("Keep Session"));
     }
 
-    #[test]
-    fn v20_license_activation_persists_active_session_offline() {
-        let db = Database::open_in_memory().unwrap();
-        let repo = db.repository();
-        let secrets: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
-
-        let session = AuthSession {
-            user_id: "usr-onetime-1".to_string(),
-            email: "buyer@indiemac.app".to_string(),
-            display_name: "Buyer".to_string(),
-            organization: "IndieMac".to_string(),
-            plan: AccountPlan::Pro,
-            role: AccountRole::Member,
-            auth_method: "license".to_string(),
-            signed_in_at: Utc::now().timestamp(),
-            session_secret_key: AUTH_TOKEN_SECRET_KEY.to_string(),
-            subscription_status: SubscriptionStatus::PastDue,
-            trial_days_remaining: Some(3),
-            seats_licensed: 1,
-        };
-        repo.save_auth_session(&session).unwrap();
-        secrets
-            .set_secret(AUTH_TOKEN_SECRET_KEY, "ls-onetime-1")
-            .unwrap();
-
-        let refreshed = refresh_auth_session_sync(&repo, &secrets)
-            .unwrap()
-            .expect("one-time license session remains unlocked");
-        assert_eq!(refreshed.auth_method, "license");
-        assert_eq!(refreshed.subscription_status, SubscriptionStatus::Active);
-        assert_eq!(refreshed.trial_days_remaining, None);
-    }
 }

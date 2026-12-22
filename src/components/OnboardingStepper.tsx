@@ -27,7 +27,7 @@ export function OnboardingStepper({ currentStage }: OnboardingStepperProps) {
             <div
               className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 transition ${
                 active
-                  ? "bg-[#0A66FF] font-semibold text-white shadow-xs"
+                  ? "bg-brand font-semibold text-white shadow-xs"
                   : done
                     ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                     : "text-stone-500 dark:text-zinc-400"

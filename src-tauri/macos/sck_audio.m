@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -11,7 +12,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef void (*helpy_sck_audio_cb)(const float *samples, size_t len, void *user_data);
+typedef void (*helpy_sck_audio_cb)(
+    const float *samples,
+    size_t len,
+    double sample_rate,
+    void *user_data
+);
 
 static void helpy_write_error(char *err_buf, size_t err_buf_len, const char *msg) {
     if (err_buf == NULL || err_buf_len == 0) {
@@ -25,18 +31,56 @@ static void helpy_write_error(char *err_buf, size_t err_buf_len, const char *msg
 }
 
 @interface HelpySckStreamDelegate : NSObject <SCStreamOutput, SCStreamDelegate>
-@property(nonatomic, assign) helpy_sck_audio_cb callback;
-@property(nonatomic, assign) void *userData;
-@property(nonatomic, assign) BOOL active;
+// Atomic (default) so the audio queue and the stopping thread never race on these.
+@property(assign) helpy_sck_audio_cb callback;
+@property(assign) void *userData;
+@property(assign) BOOL active;
 @end
 
 static NSObject *g_sck_lock = nil;
 static SCStream *g_sck_stream = nil;
 static HelpySckStreamDelegate *g_sck_delegate = nil;
 static dispatch_queue_t g_sck_queue = nil;
-static BOOL g_sck_running = NO;
+// Atomic so the audio queue can update it without taking g_sck_lock (which a
+// draining thread may hold while waiting for that same queue).
+static atomic_bool g_sck_running = false;
 static BOOL g_sck_prompted_once = NO;
 static BOOL g_mic_prompted_once = NO;
+static atomic_bool g_sck_warned_unsupported_format = false;
+
+// Blocks until every audio callback already queued has finished. Callers must not
+// free the callback context before this returns. The queue is created once at load,
+// so no lock is taken here (a callback may hold g_sck_lock while we wait on it).
+static void helpy_sck_drain_audio_queue(void) {
+    if (g_sck_queue != nil) {
+        dispatch_sync(g_sck_queue, ^{});
+    }
+}
+
+static void helpy_sck_stop_stream(SCStream *stream) {
+    if (stream == nil) {
+        return;
+    }
+    dispatch_semaphore_t stopSem = dispatch_semaphore_create(0);
+    [stream stopCaptureWithCompletionHandler:^(NSError * _Nullable error) {
+        (void)error;
+        dispatch_semaphore_signal(stopSem);
+    }];
+    dispatch_semaphore_wait(
+        stopSem,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC))
+    );
+}
+
+// Marks the delegate inert first so late callbacks bail out without touching userData.
+static void helpy_sck_detach_delegate(HelpySckStreamDelegate *delegate) {
+    if (delegate == nil) {
+        return;
+    }
+    delegate.active = NO;
+    delegate.callback = NULL;
+    delegate.userData = NULL;
+}
 
 int helpy_sck_preflight_access(void) {
     return CGPreflightScreenCaptureAccess() ? 1 : 0;
@@ -87,8 +131,9 @@ int helpy_mic_request_auth(void) {
 }
 
 __attribute__((constructor))
-static void helpy_sck_init_lock(void) {
+static void helpy_sck_init(void) {
     g_sck_lock = [[NSObject alloc] init];
+    g_sck_queue = dispatch_queue_create("com.helpy.sck.audio", DISPATCH_QUEUE_SERIAL);
 }
 
 @implementation HelpySckStreamDelegate
@@ -163,6 +208,14 @@ static void helpy_sck_init_lock(void) {
 
     helpy_sck_audio_cb cb = self.callback;
     void *userData = self.userData;
+    if (cb == NULL) {
+        // helpy_sck_stop detached the delegate while this buffer was in flight.
+        if (blockBuffer != NULL) {
+            CFRelease(blockBuffer);
+        }
+        free(abl);
+        return;
+    }
     const BOOL isFloat = (asbd->mFormatFlags & kAudioFormatFlagIsFloat) != 0;
     const BOOL isSignedInt = (asbd->mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0;
     const BOOL isNonInterleaved = (asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
@@ -190,7 +243,7 @@ static void helpy_sck_init_lock(void) {
                         for (size_t i = 0; i < frames; i++) {
                             mono[i] *= scale;
                         }
-                        cb(mono, frames, userData);
+                        cb(mono, frames, asbd->mSampleRate, userData);
                     }
                     free(mono);
                 }
@@ -202,7 +255,7 @@ static void helpy_sck_init_lock(void) {
                 size_t totalFloats = buf->mDataByteSize / sizeof(float);
                 const float *src = (const float *)buf->mData;
                 if (channels == 1) {
-                    cb(src, totalFloats, userData);
+                    cb(src, totalFloats, asbd->mSampleRate, userData);
                 } else {
                     size_t frames = totalFloats / channels;
                     if (frames > 0) {
@@ -216,7 +269,7 @@ static void helpy_sck_init_lock(void) {
                                 }
                                 mono[i] = sum * scale;
                             }
-                            cb(mono, frames, userData);
+                            cb(mono, frames, asbd->mSampleRate, userData);
                             free(mono);
                         }
                     }
@@ -241,11 +294,20 @@ static void helpy_sck_init_lock(void) {
                         }
                         mono[i] = (float)sum * scale;
                     }
-                    cb(mono, frames, userData);
+                    cb(mono, frames, asbd->mSampleRate, userData);
                     free(mono);
                 }
             }
         }
+    } else if (!atomic_exchange(&g_sck_warned_unsupported_format, true)) {
+        NSLog(
+            @"[Helpy] Unsupported ScreenCaptureKit audio format "
+             "(flags=0x%x, bits=%u, rate=%.0f, channels=%u); dropping system audio",
+            (unsigned)asbd->mFormatFlags,
+            (unsigned)bitsPerChannel,
+            asbd->mSampleRate,
+            (unsigned)asbd->mChannelsPerFrame
+        );
     }
 
     if (blockBuffer != NULL) {
@@ -257,10 +319,9 @@ static void helpy_sck_init_lock(void) {
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
     (void)stream;
     (void)error;
-    @synchronized(g_sck_lock) {
-        self.active = NO;
-        g_sck_running = NO;
-    }
+    // Lock-free: this may run on the audio queue while another thread drains it.
+    self.active = NO;
+    atomic_store(&g_sck_running, false);
 }
 
 @end
@@ -283,7 +344,7 @@ int helpy_sck_start(
 
     if (@available(macOS 13.0, *)) {
         @synchronized(g_sck_lock) {
-            if (g_sck_running) {
+            if (atomic_load(&g_sck_running)) {
                 helpy_write_error(err_buf, err_buf_len, "ScreenCaptureKit audio capture is already running");
                 return -1;
             }
@@ -338,10 +399,6 @@ int helpy_sck_start(
             delegate.userData = user_data;
             delegate.active = YES;
 
-            if (g_sck_queue == nil) {
-                g_sck_queue = dispatch_queue_create("com.helpy.sck.audio", DISPATCH_QUEUE_SERIAL);
-            }
-
             SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:delegate];
             NSError *outputError = nil;
             BOOL added = [stream addStreamOutput:delegate
@@ -349,7 +406,8 @@ int helpy_sck_start(
                               sampleHandlerQueue:g_sck_queue
                                            error:&outputError];
             if (!added || outputError != nil) {
-                delegate.active = NO;
+                helpy_sck_detach_delegate(delegate);
+                helpy_sck_drain_audio_queue();
                 const char *msg = outputError != nil
                     ? outputError.localizedDescription.UTF8String
                     : "Failed to attach ScreenCaptureKit audio stream output";
@@ -369,19 +427,24 @@ int helpy_sck_start(
                 dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC))
             );
             if (startWait != 0) {
-                delegate.active = NO;
+                // The start may still complete later; stop it instead of leaking a live
+                // stream that would call back into a context Rust is about to free.
+                helpy_sck_detach_delegate(delegate);
+                helpy_sck_stop_stream(stream);
+                helpy_sck_drain_audio_queue();
                 helpy_write_error(err_buf, err_buf_len, "Timed out starting ScreenCaptureKit audio capture");
                 return -1;
             }
             if (startError != nil) {
-                delegate.active = NO;
+                helpy_sck_detach_delegate(delegate);
+                helpy_sck_drain_audio_queue();
                 helpy_write_error(err_buf, err_buf_len, startError.localizedDescription.UTF8String);
                 return -1;
             }
 
             g_sck_delegate = delegate;
             g_sck_stream = stream;
-            g_sck_running = YES;
+            atomic_store(&g_sck_running, true);
             helpy_write_error(err_buf, err_buf_len, "");
             return 0;
         }
@@ -393,36 +456,24 @@ int helpy_sck_start(
 
 void helpy_sck_stop(void) {
     SCStream *streamToStop = nil;
-    HelpySckStreamDelegate *delegateToClear = nil;
+    HelpySckStreamDelegate *delegateToDetach = nil;
 
     @synchronized(g_sck_lock) {
-        delegateToClear = g_sck_delegate;
+        delegateToDetach = g_sck_delegate;
         streamToStop = g_sck_stream;
-        if (delegateToClear != nil) {
-            delegateToClear.active = NO;
-            delegateToClear.callback = NULL;
-            delegateToClear.userData = NULL;
-        }
         g_sck_delegate = nil;
         g_sck_stream = nil;
-        g_sck_running = NO;
+        atomic_store(&g_sck_running, false);
     }
 
-    if (streamToStop != nil) {
-        dispatch_semaphore_t stopSem = dispatch_semaphore_create(0);
-        [streamToStop stopCaptureWithCompletionHandler:^(NSError * _Nullable error) {
-            (void)error;
-            dispatch_semaphore_signal(stopSem);
-        }];
-        dispatch_semaphore_wait(
-            stopSem,
-            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC))
-        );
-    }
+    // Detach first so any callback that starts late bails out immediately, then stop
+    // the stream and drain its serial queue. Only after the drain may the caller free
+    // the callback context (Rust does this right after helpy_sck_stop returns).
+    helpy_sck_detach_delegate(delegateToDetach);
+    helpy_sck_stop_stream(streamToStop);
+    helpy_sck_drain_audio_queue();
 }
 
 bool helpy_sck_is_running(void) {
-    @synchronized(g_sck_lock) {
-        return g_sck_running;
-    }
+    return atomic_load(&g_sck_running);
 }

@@ -59,7 +59,7 @@ describe("Helpy v0.7 Solo Notes AI, Whisper Readiness & Factory Reset", () => {
     await waitFor(() => {
       expect(resetSpy).toHaveBeenCalled();
       expect(
-        screen.getByRole("heading", { name: /Activate Helpy v1/i })
+        screen.getByRole("dialog", { name: /Helpy Welcome Setup/i })
       ).toBeInTheDocument();
     });
   });

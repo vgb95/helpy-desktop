@@ -15,6 +15,9 @@ use crate::error::{HelpyError, HelpyResult};
 
 const INTERRUPTED_SHUTDOWN_ERROR: &str = "Interrupted by unexpected application shutdown";
 
+/// `app_settings` key holding the JSON array of `SecretStore` key names saved by this workspace.
+const SECRET_KEY_REGISTRY_SETTING: &str = "secret_keys_registry";
+
 /// Persisted contact directory entry stored in SQLite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedContactRow {
@@ -108,7 +111,7 @@ impl MeetingRepository {
         if changed == 0 {
             return Err(HelpyError::NotFound(format!("meeting {id}")));
         }
-        sync_meeting_fts_conn(&tx, id)?;
+        update_meeting_fts_column_conn(&tx, id, "title", title.unwrap_or_default())?;
         let meeting = fetch_meeting_conn(&tx, id)?;
         tx.commit()?;
         Ok(meeting)
@@ -125,7 +128,7 @@ impl MeetingRepository {
         if changed == 0 {
             return Err(HelpyError::NotFound(format!("meeting {id}")));
         }
-        sync_meeting_fts_conn(&tx, id)?;
+        update_meeting_fts_column_conn(&tx, id, "manual_notes", manual_notes)?;
         let meeting = fetch_meeting_conn(&tx, id)?;
         tx.commit()?;
         Ok(meeting)
@@ -302,7 +305,12 @@ impl MeetingRepository {
         if changed == 0 {
             return Err(HelpyError::NotFound(format!("meeting {id}")));
         }
-        sync_meeting_fts_conn(&tx, id)?;
+        update_meeting_fts_column_conn(
+            &tx,
+            id,
+            "insights_text",
+            &extract_insights_searchable_text(insights_json),
+        )?;
         let updated = fetch_meeting_conn(&tx, id)?;
         tx.commit()?;
         Ok(updated)
@@ -466,7 +474,22 @@ impl MeetingRepository {
             params![meeting_id, speaker.as_str(), start_ms, end_ms, text],
         )?;
         let segment_id = tx.last_insert_rowid();
-        sync_meeting_fts_conn(&tx, meeting_id)?;
+        // Incremental FTS maintenance: update this meeting's FTS row with only the new
+        // segment instead of re-reading, re-joining and re-inserting the whole transcript
+        // on every append (the previous O(n^2) SQL path).
+        let changed = tx.execute(
+            "UPDATE meetings_fts
+             SET transcript_text = CASE
+                 WHEN COALESCE(transcript_text, '') = '' THEN ?1
+                 ELSE transcript_text || char(10) || ?1
+             END
+             WHERE meeting_id = ?2",
+            params![text, meeting_id],
+        )?;
+        if changed == 0 {
+            // Legacy database without an FTS row for this meeting: rebuild once.
+            sync_meeting_fts_conn(&tx, meeting_id)?;
+        }
         tx.commit()?;
 
         Ok(TranscriptSegment {
@@ -826,12 +849,46 @@ impl MeetingRepository {
         Ok(())
     }
 
-    /// Persists non-sensitive `AuthSession` metadata JSON under `app_settings`.
-    pub fn save_auth_session(&self, session: &crate::auth::AuthSession) -> HelpyResult<()> {
-        let session_json = serde_json::to_string(session).map_err(|e| {
-            HelpyError::Validation(format!("failed to serialize auth session: {e}"))
+    /// Preserves a corrupt raw setting value under `app_settings_backup:<key>` before defaults replace it.
+    pub fn backup_setting(&self, key: &str, raw: &str) -> HelpyResult<()> {
+        let backup_json = serde_json::to_string(raw).map_err(|e| {
+            HelpyError::Validation(format!("failed to encode corrupted setting backup: {e}"))
         })?;
-        self.set_setting(crate::auth::AUTH_SESSION_SETTINGS_KEY, &session_json)
+        self.set_setting(&format!("app_settings_backup:{key}"), &backup_json)
+    }
+
+    /// Registers a `SecretStore` key name so Factory Reset can delete every saved secret,
+    /// including user-chosen connector keys that are not in any static list.
+    pub fn register_secret_key(&self, key: &str) -> HelpyResult<()> {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return Err(HelpyError::Validation(
+                "secret key cannot be empty".to_string(),
+            ));
+        }
+        let mut keys = self.registered_secret_keys()?;
+        if keys.iter().any(|existing| existing == trimmed) {
+            return Ok(());
+        }
+        keys.push(trimmed.to_string());
+        let json = serde_json::to_string(&keys).map_err(|e| {
+            HelpyError::Validation(format!("failed to serialize secret key registry: {e}"))
+        })?;
+        self.set_setting(SECRET_KEY_REGISTRY_SETTING, &json)
+    }
+
+    /// Returns every `SecretStore` key name registered through [`Self::register_secret_key`].
+    pub fn registered_secret_keys(&self) -> HelpyResult<Vec<String>> {
+        match self.get_setting(SECRET_KEY_REGISTRY_SETTING)? {
+            Some(raw) => match serde_json::from_str::<Vec<String>>(&raw) {
+                Ok(keys) => Ok(keys),
+                Err(e) => {
+                    tracing::warn!("corrupt secret key registry, ignoring it: {e}");
+                    Ok(Vec::new())
+                }
+            },
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Updates `started_at` and `ended_at` timestamps for an existing meeting.
@@ -869,6 +926,9 @@ impl MeetingRepository {
         ensure_contacts_table_conn(&tx)?;
         tx.execute("DELETE FROM contacts", [])?;
         tx.commit()?;
+        // Purge the deleted rows from free pages and the WAL so wiped transcripts and
+        // settings are not recoverable from the database file after a Factory Reset.
+        conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
 
@@ -1113,6 +1173,33 @@ fn fetch_dispatch_log_conn(conn: &Connection, id: &str) -> HelpyResult<DispatchL
     )
     .optional()?
     .ok_or_else(|| HelpyError::NotFound(format!("dispatch_log {id}")))
+}
+
+/// Updates one FTS5 column of a meeting's index row without rebuilding the whole row.
+///
+/// Every metadata edit used to re-read all transcript segments and rebuild the entire
+/// meeting row (O(n) per write, O(n^2) over a long recording). Updating only the changed
+/// column leaves row maintenance to FTS5 instead of re-reading the transcript and
+/// re-allocating the row in application code. A full rebuild runs only when the FTS row is
+/// missing (legacy database) or on structural changes (clear/delete/explicit sync).
+fn update_meeting_fts_column_conn(
+    conn: &Connection,
+    meeting_id: &str,
+    column: &str,
+    value: &str,
+) -> HelpyResult<()> {
+    debug_assert!(matches!(
+        column,
+        "title" | "manual_notes" | "insights_text"
+    ));
+    let changed = conn.execute(
+        &format!("UPDATE meetings_fts SET {column} = ?1 WHERE meeting_id = ?2"),
+        params![value, meeting_id],
+    )?;
+    if changed == 0 {
+        sync_meeting_fts_conn(conn, meeting_id)?;
+    }
+    Ok(())
 }
 
 fn sync_meeting_fts_conn(conn: &Connection, meeting_id: &str) -> HelpyResult<()> {
@@ -1458,6 +1545,63 @@ mod tests {
         // Empty or punctuation-only query safely returns no hits
         assert!(repo.search_meetings_fts("   ").unwrap().is_empty());
         assert!(repo.search_meetings_fts("---").unwrap().is_empty());
+    }
+
+    #[test]
+    fn fts_incremental_updates_keep_content_from_every_stage_searchable() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = db.repository();
+
+        repo.create_meeting("mtg-inc", Some("Initial Title"), 1_700_000_300)
+            .unwrap();
+        repo.append_transcript_segment("mtg-inc", Speaker::Me, 0, 1000, "alpha stage segment")
+            .unwrap();
+        repo.update_manual_notes("mtg-inc", "beta stage notes").unwrap();
+        repo.append_transcript_segment(
+            "mtg-inc",
+            Speaker::Others,
+            1000,
+            2000,
+            "gamma stage segment",
+        )
+        .unwrap();
+        repo.update_meeting_title("mtg-inc", Some("Delta Title"))
+            .unwrap();
+
+        // Every stage must remain indexed after the later incremental updates.
+        for term in ["alpha", "beta", "gamma", "Delta"] {
+            let hits = repo.search_meetings_fts(term).unwrap();
+            assert_eq!(hits.len(), 1, "FTS lost content for '{term}'");
+            assert_eq!(hits[0].meeting.id, "mtg-inc");
+        }
+    }
+
+    #[test]
+    fn reset_all_data_purges_wiped_rows_from_database_and_wal() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("reset_purge.db");
+        let db = Database::open(&db_path).unwrap();
+        let repo = db.repository();
+
+        let marker = "purge-marker-8f2c4a1d-transcript";
+        repo.create_meeting("mtg-purge", Some(marker), 1_700_000_400)
+            .unwrap();
+        repo.append_transcript_segment("mtg-purge", Speaker::Me, 0, 1000, marker)
+            .unwrap();
+        repo.update_manual_notes("mtg-purge", marker).unwrap();
+
+        repo.reset_all_data().unwrap();
+
+        let mut remnants = String::new();
+        for path in [db_path.clone(), db_path.with_extension("db-wal")] {
+            if let Ok(bytes) = std::fs::read(&path) {
+                remnants.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+        assert!(
+            !remnants.contains(marker),
+            "wiped data is still recoverable from the database file or WAL"
+        );
     }
 
     #[test]

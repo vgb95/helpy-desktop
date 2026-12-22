@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { createInMemoryHelpyClient } from "../api";
+import type { TranscriptSegment } from "../types";
 
 describe("Helpy 4-View Desktop UI", () => {
   it("renders MenuHeader, ActiveMeetingView, live meters, manual notes editing, and live transcript", async () => {
@@ -130,6 +131,62 @@ describe("Helpy 4-View Desktop UI", () => {
     await waitFor(() => {
       expect(screen.getByTestId("status-pill")).toHaveTextContent("COMPLETED");
     });
+  });
+
+  it("keeps the visible meeting and its live segments when selecting another meeting fails", async () => {
+    const base = createInMemoryHelpyClient();
+    const snap = await base.getAppSnapshot();
+    const first = snap.meetings[0];
+    const second = { ...first, id: "mtg-second", title: "Second meeting" };
+    let segmentCb: ((segment: TranscriptSegment) => void) | null = null;
+
+    const client = {
+      ...base,
+      async getAppSnapshot() {
+        const current = await base.getAppSnapshot();
+        return {
+          ...current,
+          meetings: [first, second],
+          active_meeting: current.active_meeting
+            ? { ...current.active_meeting, meeting: first }
+            : null,
+        };
+      },
+      async getMeetingDetail() {
+        throw new Error("Meeting could not be loaded");
+      },
+      async onTranscriptSegment(cb: (segment: TranscriptSegment) => void) {
+        segmentCb = cb;
+        return base.onTranscriptSegment(cb);
+      },
+    };
+
+    render(<App client={client} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("status-pill")).toHaveTextContent("READY_FOR_REVIEW");
+    });
+
+    fireEvent.click(screen.getByTestId("history-item-mtg-second"));
+
+    await waitFor(() => {
+      expect(screen.getByText("Meeting could not be loaded")).toBeInTheDocument();
+    });
+
+    act(() => {
+      segmentCb?.({
+        id: 990001,
+        meeting_id: "mtg-demo-1",
+        speaker: "me",
+        start_ms: 0,
+        end_ms: 1000,
+        text: "Live segment after failed switch",
+      });
+    });
+
+    expect(
+      await screen.findByText("Live segment after failed switch")
+    ).toBeInTheDocument();
   });
 
   it("displays FAILED recovery banner with Retry button", async () => {

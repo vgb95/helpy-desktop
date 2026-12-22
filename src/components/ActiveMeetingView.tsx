@@ -68,7 +68,7 @@ function RecordingTimer({
   startedAt,
   endedAt,
   isRecording,
-  className = "font-mono text-2xl font-bold tracking-tight text-[#181613] dark:text-zinc-100",
+  className = "font-mono text-2xl font-bold tracking-tight text-ink dark:text-zinc-100",
   testId,
 }: {
   startedAt: number;
@@ -154,11 +154,15 @@ export function ActiveMeetingView({
   const [titleDirty, setTitleDirty] = useState(false);
   const [notesDraft, setNotesDraft] = useState(meeting?.manual_notes ?? "");
   const [hasMicSignal, setHasMicSignal] = useState(initialAudioLevels.mic_rms >= 0.0005);
+  const [systemAudioActive, setSystemAudioActive] = useState(
+    initialAudioLevels.system_audio_active
+  );
   const [micCheckElapsed, setMicCheckElapsed] = useState(false);
   const [transcriptDrawerOpen, setTranscriptDrawerOpen] = useState(false);
   const [transcriptExpanded, setTranscriptExpanded] = useState(true);
   const [isSavingExplicit, setIsSavingExplicit] = useState(false);
   const [confirmDeleteNote, setConfirmDeleteNote] = useState(false);
+  const [confirmClearTranscript, setConfirmClearTranscript] = useState(false);
   const [saveStatusKey, setSaveStatusKey] = useState<
     "meeting.synced" | "meeting.saving" | "meeting.saved" | "meeting.savedLocally"
   >("meeting.synced");
@@ -173,23 +177,25 @@ export function ActiveMeetingView({
   const lastLocalSentNotesRef = useRef<string>(meeting?.manual_notes ?? "");
   const lastServerNotesRef = useRef<string>(meeting?.manual_notes ?? "");
   const notesTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const meetingIdRef = useRef<string | null>(meeting?.id ?? null);
+  meetingIdRef.current = meeting?.id ?? null;
+  const pendingNotesRef = useRef<{ meetingId: string; value: string } | null>(null);
+  const pendingTitleRef = useRef<{ meetingId: string; value: string } | null>(null);
+  const onUpdateManualNotesRef = useRef(onUpdateManualNotes);
+  onUpdateManualNotesRef.current = onUpdateManualNotes;
+  const onSaveNoteSessionRef = useRef(onSaveNoteSession);
+  onSaveNoteSessionRef.current = onSaveNoteSession;
+  const flushPendingWritesRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     const currentId = meeting?.id ?? null;
     if (prevMeetingIdRef.current !== currentId) {
+      flushPendingWritesRef.current();
       prevMeetingIdRef.current = currentId;
       setTitleDraft(meeting?.title ?? "");
       setTitleDirty(false);
       setConfirmDeleteNote(false);
       setTranscriptDrawerOpen(false);
-      if (notesDebounceRef.current !== null) {
-        window.clearTimeout(notesDebounceRef.current);
-        notesDebounceRef.current = null;
-      }
-      if (titleDebounceRef.current !== null) {
-        window.clearTimeout(titleDebounceRef.current);
-        titleDebounceRef.current = null;
-      }
       const nextNotes = meeting?.manual_notes ?? "";
       lastLocalSentNotesRef.current = nextNotes;
       lastServerNotesRef.current = nextNotes;
@@ -249,12 +255,7 @@ export function ActiveMeetingView({
 
   useEffect(() => {
     return () => {
-      if (notesDebounceRef.current !== null) {
-        window.clearTimeout(notesDebounceRef.current);
-      }
-      if (titleDebounceRef.current !== null) {
-        window.clearTimeout(titleDebounceRef.current);
-      }
+      flushPendingWritesRef.current();
     };
   }, []);
 
@@ -262,9 +263,11 @@ export function ActiveMeetingView({
     if (!isRecording) {
       setMicCheckElapsed(false);
       setHasMicSignal(initialAudioLevels.mic_rms >= 0.0005);
+      setSystemAudioActive(initialAudioLevels.system_audio_active);
       return;
     }
     setHasMicSignal(initialAudioLevels.mic_rms >= 0.0005);
+    setSystemAudioActive(initialAudioLevels.system_audio_active);
     setMicCheckElapsed(false);
     const warnTimer = window.setTimeout(() => {
       setMicCheckElapsed(true);
@@ -273,9 +276,13 @@ export function ActiveMeetingView({
     let unlisten: (() => void) | undefined;
     void client
       .onAudioLevels((levels) => {
-        if (mounted && levels.mic_rms >= 0.0005) {
+        if (!mounted) {
+          return;
+        }
+        if (levels.mic_rms >= 0.0005) {
           setHasMicSignal(true);
         }
+        setSystemAudioActive(levels.system_audio_active);
       })
       .then((fn) => {
         unlisten = fn;
@@ -287,12 +294,74 @@ export function ActiveMeetingView({
         unlisten();
       }
     };
-  }, [client, initialAudioLevels.mic_rms, isRecording]);
+  }, [
+    client,
+    initialAudioLevels.mic_rms,
+    initialAudioLevels.system_audio_active,
+    isRecording,
+  ]);
+
+  const flushPendingNotes = useCallback(() => {
+    const pending = pendingNotesRef.current;
+    if (!pending) {
+      return;
+    }
+    pendingNotesRef.current = null;
+    if (notesDebounceRef.current !== null) {
+      window.clearTimeout(notesDebounceRef.current);
+      notesDebounceRef.current = null;
+    }
+    lastLocalSentNotesRef.current = pending.value;
+    onUpdateManualNotesRef.current(pending.meetingId, pending.value);
+    if (meetingIdRef.current === pending.meetingId) {
+      setSaveStatusKey("meeting.savedLocally");
+    }
+  }, []);
+
+  const flushPendingTitle = useCallback(() => {
+    const pending = pendingTitleRef.current;
+    if (!pending) {
+      return;
+    }
+    pendingTitleRef.current = null;
+    if (titleDebounceRef.current !== null) {
+      window.clearTimeout(titleDebounceRef.current);
+      titleDebounceRef.current = null;
+    }
+    const save = onSaveNoteSessionRef.current;
+    if (!save) {
+      if (meetingIdRef.current === pending.meetingId) {
+        setTitleDirty(false);
+        setSaveStatusKey("meeting.savedLocally");
+      }
+      return;
+    }
+    void Promise.resolve(save(pending.meetingId, pending.value, notesDraftRef.current))
+      .then(() => {
+        if (
+          meetingIdRef.current === pending.meetingId &&
+          pendingTitleRef.current === null
+        ) {
+          setTitleDirty(false);
+          setSaveStatusKey("meeting.saved");
+        }
+      })
+      .catch(() => {
+        // The App error banner reports the failed write; never claim it was saved.
+      });
+  }, []);
+
+  flushPendingWritesRef.current = () => {
+    flushPendingNotes();
+    flushPendingTitle();
+  };
 
   const handleExplicitSave = useCallback(async () => {
     if (!meeting) {
       return;
     }
+    pendingNotesRef.current = null;
+    pendingTitleRef.current = null;
     if (notesDebounceRef.current !== null) {
       window.clearTimeout(notesDebounceRef.current);
       notesDebounceRef.current = null;
@@ -314,6 +383,8 @@ export function ActiveMeetingView({
       }
       setTitleDirty(false);
       setSaveStatusKey("meeting.saved");
+    } catch {
+      // The App error banner reports the failed write; keep the editing state.
     } finally {
       setIsSavingExplicit(false);
     }
@@ -344,12 +415,10 @@ export function ActiveMeetingView({
     if (notesDebounceRef.current !== null) {
       window.clearTimeout(notesDebounceRef.current);
     }
-    const targetId = meeting.id;
+    pendingNotesRef.current = { meetingId: meeting.id, value };
     notesDebounceRef.current = window.setTimeout(() => {
       notesDebounceRef.current = null;
-      lastLocalSentNotesRef.current = value;
-      onUpdateManualNotes(targetId, value);
-      setSaveStatusKey("meeting.savedLocally");
+      flushPendingNotes();
     }, 650);
   };
 
@@ -364,44 +433,20 @@ export function ActiveMeetingView({
     if (titleDebounceRef.current !== null) {
       window.clearTimeout(titleDebounceRef.current);
     }
-    const targetId = meeting.id;
+    pendingTitleRef.current = { meetingId: meeting.id, value: nextTitle };
     titleDebounceRef.current = window.setTimeout(() => {
       titleDebounceRef.current = null;
-      const cleanTitle = titleDraftRef.current;
-      const latestNotes = notesDraftRef.current;
-      if (onSaveNoteSession) {
-        void Promise.resolve(onSaveNoteSession(targetId, cleanTitle, latestNotes)).then(
-          () => {
-            setTitleDirty(false);
-            setSaveStatusKey("meeting.saved");
-          }
-        );
-      } else {
-        setTitleDirty(false);
-        setSaveStatusKey("meeting.savedLocally");
-      }
+      flushPendingTitle();
     }, 650);
   };
 
-  const flushPendingNotes = useCallback(() => {
-    if (!meeting || notesDebounceRef.current === null) {
-      return;
-    }
-    window.clearTimeout(notesDebounceRef.current);
-    notesDebounceRef.current = null;
-    const latestNotes = notesDraftRef.current;
-    lastLocalSentNotesRef.current = latestNotes;
-    onUpdateManualNotes(meeting.id, latestNotes);
-    setSaveStatusKey("meeting.savedLocally");
-  }, [meeting, onUpdateManualNotes]);
-
   useEffect(() => {
     const handleFlushSignal = () => {
-      flushPendingNotes();
+      flushPendingWritesRef.current();
     };
     window.addEventListener("helpy:flush-notes", handleFlushSignal);
     return () => window.removeEventListener("helpy:flush-notes", handleFlushSignal);
-  }, [flushPendingNotes]);
+  }, []);
 
   const handleInsertChip = (prefix: string) => {
     const line = `${notesDraft.trim() ? "\n" : ""}- ${prefix}: `;
@@ -426,11 +471,11 @@ export function ActiveMeetingView({
               {t("meeting.calendarPrefix")} · {formatEventTime(upcomingEvent.start_at)} -{" "}
               {formatEventTime(upcomingEvent.end_at)}
             </p>
-            <h3 className="mt-0.5 text-sm font-semibold text-[#181613] dark:text-zinc-100">
+            <h3 className="mt-0.5 text-sm font-semibold text-ink dark:text-zinc-100">
               {upcomingEvent.title}
             </h3>
             {eventAttendees.length > 0 && (
-              <p className="mt-0.5 text-xs text-[#6f6c66] dark:text-zinc-400">
+              <p className="mt-0.5 text-xs text-muted dark:text-zinc-400">
                 {t("meeting.attendees")}:{" "}
                 {eventAttendees
                   .map((a) => a.name || a.email || t("meeting.guest"))
@@ -455,7 +500,7 @@ export function ActiveMeetingView({
         <div className="mt-3 space-y-2 border-t border-indigo-500/20 pt-3 text-xs">
           {preMeetingBrief.last_summary && (
             <p className="text-[#37352f] dark:text-zinc-300">
-              <strong className="text-[#181613] dark:text-zinc-100">
+              <strong className="text-ink dark:text-zinc-100">
                 {t("meeting.lastContext")}
               </strong>{" "}
               {preMeetingBrief.last_summary}
@@ -463,12 +508,12 @@ export function ActiveMeetingView({
           )}
           {briefOpenItems.length > 0 && (
             <div>
-              <p className="font-semibold text-[#181613] dark:text-zinc-200">
+              <p className="font-semibold text-ink dark:text-zinc-200">
                 {t("meeting.openFollowUps", {
                   count: briefOpenItems.length,
                 })}
               </p>
-              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[#57544f] dark:text-zinc-400">
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-subtle dark:text-zinc-400">
                 {briefOpenItems.slice(0, 3).map((item, idx) => (
                   <li key={`${item}-${idx}`}>{item}</li>
                 ))}
@@ -491,15 +536,15 @@ export function ActiveMeetingView({
         {/* Welcoming Greeting Card with Animated Helpy Mascot */}
         <section
           data-testid="welcome-greeting-card"
-          className="helpy-animate-fade-up flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/85"
+          className="helpy-animate-fade-up flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-line bg-white p-6 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/85"
         >
           <div className="flex items-center gap-4">
             <HelpyMascot mood="waving" size="md" showGlow />
             <div>
-              <h2 className="text-base font-bold tracking-tight text-[#181613] dark:text-zinc-100">
+              <h2 className="text-base font-bold tracking-tight text-ink dark:text-zinc-100">
                 {t("meeting.greetingTitle")}
               </h2>
-              <p className="mt-1 max-w-xl text-xs leading-relaxed text-[#57544f] dark:text-zinc-400">
+              <p className="mt-1 max-w-xl text-xs leading-relaxed text-subtle dark:text-zinc-400">
                 {t("meeting.greetingBody")}
               </p>
             </div>
@@ -509,15 +554,15 @@ export function ActiveMeetingView({
         {calendarCard}
 
         <section className="grid gap-5 md:grid-cols-2">
-          <div className="flex flex-col justify-between rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-2xs transition hover:-translate-y-0.5 hover:shadow-sm dark:border-zinc-800 dark:bg-zinc-900/85">
+          <div className="flex flex-col justify-between rounded-3xl border border-line bg-white p-6 shadow-2xs transition hover:-translate-y-0.5 hover:shadow-sm dark:border-zinc-800 dark:bg-zinc-900/85">
             <div>
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#181613]/8 text-[#181613] dark:bg-indigo-500/15 dark:text-indigo-400">
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-ink/8 text-ink dark:bg-indigo-500/15 dark:text-indigo-400">
                 <Mic className="h-5 w-5" aria-hidden="true" />
               </div>
-              <h2 className="mt-4 text-base font-semibold text-[#181613] dark:text-zinc-100">
+              <h2 className="mt-4 text-base font-semibold text-ink dark:text-zinc-100">
                 {t("meeting.startLiveTitle")}
               </h2>
-              <p className="mt-1.5 text-xs leading-relaxed text-[#57544f] dark:text-zinc-400">
+              <p className="mt-1.5 text-xs leading-relaxed text-subtle dark:text-zinc-400">
                 {t("meeting.startLiveDesc")}
               </p>
             </div>
@@ -525,27 +570,27 @@ export function ActiveMeetingView({
             <button
               type="button"
               onClick={() => onStartMeeting(null)}
-              className="mt-6 inline-flex w-fit items-center gap-2 rounded-full bg-[#181613] px-5 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-stone-800 dark:bg-indigo-600 dark:hover:bg-indigo-500"
+              className="mt-6 inline-flex w-fit items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-stone-800 dark:bg-indigo-600 dark:hover:bg-indigo-500"
             >
               <Mic className="h-4 w-4" aria-hidden="true" />
               {t("meeting.startRecording")}
             </button>
           </div>
 
-          <div className="flex flex-col justify-between rounded-3xl border border-[#0A66FF]/25 bg-white p-6 shadow-2xs transition hover:-translate-y-0.5 hover:shadow-sm dark:border-sky-500/30 dark:bg-zinc-900/85">
+          <div className="flex flex-col justify-between rounded-3xl border border-brand/25 bg-white p-6 shadow-2xs transition hover:-translate-y-0.5 hover:shadow-sm dark:border-sky-500/30 dark:bg-zinc-900/85">
             <div>
               <div className="flex items-center justify-between gap-2">
-                <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#0A66FF]/12 text-[#0A66FF]">
+                <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-brand/12 text-brand">
                   <FilePlus2 className="h-5 w-5" aria-hidden="true" />
                 </div>
-                <span className="rounded-full border border-[#0A66FF]/25 bg-[#0A66FF]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#0A66FF] dark:text-sky-300">
+                <span className="rounded-full border border-brand/25 bg-brand/10 px-2.5 py-0.5 text-[11px] font-semibold text-brand dark:text-sky-300">
                   {t("meeting.soloNoteBadge")}
                 </span>
               </div>
-              <h2 className="mt-4 text-base font-semibold text-[#181613] dark:text-zinc-100">
+              <h2 className="mt-4 text-base font-semibold text-ink dark:text-zinc-100">
                 {t("meeting.soloNoteTitle")}
               </h2>
-              <p className="mt-1.5 text-xs leading-relaxed text-[#57544f] dark:text-zinc-400">
+              <p className="mt-1.5 text-xs leading-relaxed text-subtle dark:text-zinc-400">
                 {t("meeting.soloNoteDesc")}
               </p>
             </div>
@@ -555,7 +600,7 @@ export function ActiveMeetingView({
                 <button
                   type="button"
                   onClick={() => onCreateSoloNote(null)}
-                  className="inline-flex items-center gap-2 rounded-full bg-[#0A66FF] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-600"
+                  className="inline-flex items-center gap-2 rounded-full bg-brand px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-600"
                 >
                   <FilePlus2 className="h-4 w-4" aria-hidden="true" />
                   {t("meeting.soloNoteCta")}
@@ -565,9 +610,9 @@ export function ActiveMeetingView({
                 <button
                   type="button"
                   onClick={() => onStartDictation(null)}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-3.5 py-2.5 text-xs font-semibold text-[#181613] transition hover:bg-[#F1EFEA] dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-line bg-paper px-3.5 py-2.5 text-xs font-semibold text-ink transition hover:bg-paper-hover dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
                 >
-                  <Mic className="h-3.5 w-3.5 text-[#0A66FF]" aria-hidden="true" />
+                  <Mic className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
                   {t("meeting.dictateNoteCta")}
                 </button>
               )}
@@ -605,14 +650,14 @@ export function ActiveMeetingView({
         <div
           className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-xs ${
             isDictating
-              ? "border-[#0A66FF]/35 bg-[#0A66FF]/10 text-[#0A66FF] dark:text-sky-200"
+              ? "border-brand/35 bg-brand/10 text-brand dark:text-sky-200"
               : "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-200"
           }`}
         >
           <span className="inline-flex items-center gap-2.5 font-semibold">
             <span
-              className={`h-2 w-2 animate-pulse rounded-full ${
-                isDictating ? "bg-[#0A66FF]" : "bg-rose-500"
+              className={`h-2 w-2 animate-pulse rounded-full motion-reduce:animate-none ${
+                isDictating ? "bg-brand" : "bg-rose-500"
               }`}
             />
             {isDictating ? t("meeting.dictateHint") : t("meeting.recordingHud")}
@@ -639,18 +684,29 @@ export function ActiveMeetingView({
         </div>
       )}
 
+      {isRecording && !isDictating && !systemAudioActive && (
+        <div
+          role="status"
+          data-testid="system-audio-warning"
+          className="flex items-start gap-2 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-200"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{t("meeting.systemAudioWarning")}</span>
+        </div>
+      )}
+
       {calendarCard}
 
       {/* Adaptive Focus Workspace: Single centered sheet when quiet, split-pane when active */}
       <div className={showRightRail ? "grid gap-5 lg:grid-cols-12" : "mx-auto max-w-3xl"}>
         {/* Left/Primary Pane: Notion-Style Editable Title + Sheet + Explicit Save + Dictation */}
         <section
-          className={`flex flex-col rounded-3xl border border-[#E8E6E1] bg-white p-7 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/85 ${
+          className={`flex flex-col rounded-3xl border border-line bg-white p-7 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/85 ${
             showRightRail ? "lg:col-span-8" : "w-full"
           }`}
         >
           {/* Document Header: Title Input + Segmented Notes/Summary Switcher + Explicit Save */}
-          <div className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-[#E8E6E1] pb-3.5 dark:border-zinc-800">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-line pb-3.5 dark:border-zinc-800">
             <div className="min-w-0 flex-1">
               <input
                 type="text"
@@ -658,8 +714,9 @@ export function ActiveMeetingView({
                 aria-label={t("meeting.titlePlaceholder")}
                 value={titleDraft}
                 onChange={(e) => handleTitleChange(e.target.value)}
+                onBlur={flushPendingTitle}
                 placeholder={t("meeting.titlePlaceholder")}
-                className="w-full bg-transparent text-2xl font-bold tracking-tight text-[#181613] placeholder:text-stone-300 focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-600"
+                className="w-full bg-transparent text-2xl font-bold tracking-tight text-ink placeholder:text-stone-300 focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-600"
               />
             </div>
 
@@ -669,21 +726,21 @@ export function ActiveMeetingView({
                   type="button"
                   data-testid="toggle-transcript-drawer-button"
                   onClick={() => setTranscriptDrawerOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[#E8E6E1] bg-white px-3 py-1.5 text-xs font-medium text-[#57544f] transition hover:bg-[#FAF9F6] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-3 py-1.5 text-xs font-medium text-subtle transition hover:bg-paper dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
                 >
-                  <MessageSquareText className="h-3.5 w-3.5 text-[#0A66FF]" aria-hidden="true" />
+                  <MessageSquareText className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
                   <span>{t("meeting.transcriptToggle")}</span>
                 </button>
               )}
               {hasInsights && onOpenInsights && (
                 <div
                   data-testid="session-view-switcher"
-                  className="inline-flex items-center gap-0.5 rounded-full border border-[#E8E6E1] bg-[#FAF9F6] p-0.5 dark:border-zinc-800 dark:bg-zinc-950"
+                  className="inline-flex items-center gap-0.5 rounded-full border border-line bg-paper p-0.5 dark:border-zinc-800 dark:bg-zinc-950"
                 >
                   <button
                     type="button"
                     aria-pressed="true"
-                    className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-[#181613] shadow-2xs dark:bg-zinc-800 dark:text-zinc-100"
+                    className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-ink shadow-2xs dark:bg-zinc-800 dark:text-zinc-100"
                   >
                     {t("meeting.viewNotes")}
                   </button>
@@ -691,7 +748,7 @@ export function ActiveMeetingView({
                     type="button"
                     aria-pressed="false"
                     onClick={onOpenInsights}
-                    className="rounded-full px-2.5 py-1 text-[11px] font-medium text-[#6f6c66] hover:text-[#181613] dark:text-zinc-400 dark:hover:text-zinc-100"
+                    className="rounded-full px-2.5 py-1 text-[11px] font-medium text-muted hover:text-ink dark:text-zinc-400 dark:hover:text-zinc-100"
                   >
                     {t("meeting.viewSummary")}
                   </button>
@@ -703,12 +760,12 @@ export function ActiveMeetingView({
                 data-testid="save-note-button"
                 disabled={isSavingExplicit}
                 onClick={() => void handleExplicitSave()}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-3 py-1.5 text-xs font-semibold text-[#181613] transition hover:bg-[#EFECE6] disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
+                className="inline-flex items-center gap-1.5 rounded-full border border-line bg-paper px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-[#EFECE6] disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
               >
                 {saveStatusKey === "meeting.saved" ? (
                   <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
                 ) : (
-                  <Save className="h-3.5 w-3.5 text-[#0A66FF]" aria-hidden="true" />
+                  <Save className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
                 )}
                 <span>{t("meeting.saveButton")}</span>
               </button>
@@ -719,9 +776,9 @@ export function ActiveMeetingView({
                   data-testid="workspace-new-note-button"
                   disabled={isRecording}
                   onClick={() => onCreateSoloNote(null)}
-                  className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#181613] transition hover:bg-[#FAF9F6] disabled:opacity-45 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800"
+                  className="inline-flex items-center gap-1 rounded-full border border-line bg-white px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-paper disabled:opacity-45 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800"
                 >
-                  <FilePlus2 className="h-3.5 w-3.5 text-[#0A66FF]" aria-hidden="true" />
+                  <FilePlus2 className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
                   <span>{t("meeting.newNoteButton")}</span>
                 </button>
               )}
@@ -744,7 +801,7 @@ export function ActiveMeetingView({
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteNote(false)}
-                      className="rounded-full border border-[#E8E6E1] px-2.5 py-1 text-[11px] font-medium text-[#6f6c66] hover:bg-[#FAF9F6] dark:border-zinc-700 dark:text-zinc-300"
+                      className="rounded-full border border-line px-2.5 py-1 text-[11px] font-medium text-muted hover:bg-paper-hover hover:text-ink dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
                     >
                       {t("meeting.cancelDelete")}
                     </button>
@@ -755,7 +812,7 @@ export function ActiveMeetingView({
                     data-testid="delete-note-button"
                     disabled={isRecording}
                     onClick={() => setConfirmDeleteNote(true)}
-                    className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-white px-2.5 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 disabled:opacity-45 dark:border-zinc-700 dark:bg-zinc-900 dark:text-rose-400 dark:hover:bg-rose-500/15"
+                    className="inline-flex items-center gap-1 rounded-full border border-line bg-white px-2.5 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 disabled:opacity-45 dark:border-zinc-700 dark:bg-zinc-900 dark:text-rose-400 dark:hover:bg-rose-500/15"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{t("meeting.deleteNoteButton")}</span>
@@ -768,9 +825,9 @@ export function ActiveMeetingView({
           {isDictating && (
             <div
               data-testid="live-dictation-stream-pill"
-              className="mb-3 inline-flex w-fit items-center gap-2 rounded-full border border-[#0A66FF]/30 bg-[#0A66FF]/10 px-3 py-1 text-[11px] font-semibold text-[#0A66FF] dark:text-sky-300"
+              className="mb-3 inline-flex w-fit items-center gap-2 rounded-full border border-brand/30 bg-brand/10 px-3 py-1 text-[11px] font-semibold text-brand dark:text-sky-300"
             >
-              <span className="h-2 w-2 animate-pulse rounded-full bg-[#0A66FF]" />
+              <span className="h-2 w-2 animate-pulse rounded-full bg-brand motion-reduce:animate-none" />
               <span>{t("meeting.dictatingLivePill")}</span>
             </div>
           )}
@@ -778,19 +835,20 @@ export function ActiveMeetingView({
           {/* Formatting & Dictation Toolbar */}
           <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
-              <FileText className="h-3.5 w-3.5 text-[#0A66FF]" aria-hidden="true" />
+              <FileText className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
               <label
                 htmlFor="manual-notes-editor"
-                className="text-xs font-semibold text-[#57544f] dark:text-zinc-300"
+                className="text-xs font-semibold text-subtle dark:text-zinc-300"
               >
                 {t("meeting.manualNotesHeading")}
               </label>
               <span
                 data-testid="save-status-label"
+                aria-live="polite"
                 className={`ml-1 text-[11px] font-medium ${
                   saveStatusKey === "meeting.saved"
                     ? "text-emerald-600 dark:text-emerald-400"
-                    : "text-[#6f6c66] dark:text-zinc-400"
+                    : "text-muted dark:text-zinc-400"
                 }`}
               >
                 {t(saveStatusKey)}
@@ -814,7 +872,7 @@ export function ActiveMeetingView({
                   className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold shadow-2xs transition disabled:opacity-45 ${
                     isDictating
                       ? "bg-rose-600 text-white hover:bg-rose-500"
-                      : "border border-[#0A66FF]/35 bg-[#0A66FF]/10 text-[#0A66FF] hover:bg-[#0A66FF]/20 dark:text-sky-300"
+                      : "border border-brand/35 bg-brand/10 text-brand hover:bg-brand/20 dark:text-sky-300"
                   }`}
                 >
                   {isDictating ? (
@@ -850,7 +908,7 @@ export function ActiveMeetingView({
                   data-testid="dictation-live-badge"
                   className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
                 >
-                  <span className="h-1.5 w-1.5 animate-ping rounded-full bg-rose-500" />
+                  <span className="h-1.5 w-1.5 animate-ping rounded-full bg-rose-500 motion-reduce:animate-none" />
                   {t("meeting.dictatingStatus")}
                 </span>
               )}
@@ -858,7 +916,7 @@ export function ActiveMeetingView({
               <button
                 type="button"
                 onClick={() => handleInsertChip(t("meeting.chipDecision"))}
-                className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-2.5 py-1 text-[11px] font-medium text-[#181613] transition hover:bg-[#F2F0EB] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                className="inline-flex items-center gap-1 rounded-full border border-line bg-paper px-2.5 py-1 text-[11px] font-medium text-ink transition hover:bg-paper-hover dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
               >
                 <Plus className="h-3 w-3" aria-hidden="true" />
                 {t("meeting.chipDecision")}
@@ -866,7 +924,7 @@ export function ActiveMeetingView({
               <button
                 type="button"
                 onClick={() => handleInsertChip(t("meeting.chipAction"))}
-                className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-2.5 py-1 text-[11px] font-medium text-[#181613] transition hover:bg-[#F2F0EB] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                className="inline-flex items-center gap-1 rounded-full border border-line bg-paper px-2.5 py-1 text-[11px] font-medium text-ink transition hover:bg-paper-hover dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
               >
                 <Plus className="h-3 w-3" aria-hidden="true" />
                 {t("meeting.chipAction")}
@@ -874,7 +932,7 @@ export function ActiveMeetingView({
               <button
                 type="button"
                 onClick={() => handleInsertChip(t("meeting.chipRisk"))}
-                className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-2.5 py-1 text-[11px] font-medium text-[#181613] transition hover:bg-[#F2F0EB] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                className="inline-flex items-center gap-1 rounded-full border border-line bg-paper px-2.5 py-1 text-[11px] font-medium text-ink transition hover:bg-paper-hover dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
               >
                 <Plus className="h-3 w-3" aria-hidden="true" />
                 {t("meeting.chipRisk")}
@@ -888,7 +946,7 @@ export function ActiveMeetingView({
                     flushPendingNotes();
                     onGenerateNoteInsights(meeting.id);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[#0A66FF] px-3.5 py-1 text-[11px] font-semibold text-white shadow-2xs transition hover:bg-blue-600 disabled:opacity-45"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-1 text-[11px] font-semibold text-white shadow-2xs transition hover:bg-blue-600 disabled:opacity-45"
                 >
                   <Sparkles className="h-3 w-3" aria-hidden="true" />
                   {isAiGenerating
@@ -904,27 +962,27 @@ export function ActiveMeetingView({
               data-testid="quick-starters-row"
               className="mb-3 flex flex-wrap items-center gap-1.5"
             >
-              <span className="text-[11px] font-medium text-[#6f6c66] dark:text-zinc-400">
+              <span className="text-[11px] font-medium text-muted dark:text-zinc-400">
                 {t("meeting.quickStartersTitle")}
               </span>
               <button
                 type="button"
                 onClick={() => applyStarterTemplate(t("meeting.starterClientCallBody"))}
-                className="rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-2.5 py-1 text-[11px] font-medium text-[#181613] transition hover:border-[#0A66FF]/40 hover:text-[#0A66FF] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                className="rounded-full border border-line bg-paper px-2.5 py-1 text-[11px] font-medium text-ink transition hover:border-brand/40 hover:text-brand dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
               >
                 {t("meeting.starterClientCall")}
               </button>
               <button
                 type="button"
                 onClick={() => applyStarterTemplate(t("meeting.starterOneOnOneBody"))}
-                className="rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-2.5 py-1 text-[11px] font-medium text-[#181613] transition hover:border-[#0A66FF]/40 hover:text-[#0A66FF] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                className="rounded-full border border-line bg-paper px-2.5 py-1 text-[11px] font-medium text-ink transition hover:border-brand/40 hover:text-brand dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
               >
                 {t("meeting.starterOneOnOne")}
               </button>
               <button
                 type="button"
                 onClick={() => applyStarterTemplate(t("meeting.starterMemoBody"))}
-                className="rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-2.5 py-1 text-[11px] font-medium text-[#181613] transition hover:border-[#0A66FF]/40 hover:text-[#0A66FF] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                className="rounded-full border border-line bg-paper px-2.5 py-1 text-[11px] font-medium text-ink transition hover:border-brand/40 hover:text-brand dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
               >
                 {t("meeting.starterMemo")}
               </button>
@@ -940,13 +998,13 @@ export function ActiveMeetingView({
             onChange={(e) => handleNotesChange(e.target.value)}
             onBlur={flushPendingNotes}
             placeholder={t("meeting.manualNotesPlaceholder")}
-            className="min-h-[340px] w-full flex-1 rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 font-sans text-[15px] leading-relaxed text-[#181613] placeholder:text-stone-400 focus:border-[#0A66FF] focus:bg-white focus:outline-none dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-950"
+            className="min-h-[340px] w-full flex-1 rounded-2xl border border-line bg-paper p-5 font-sans text-[15px] leading-relaxed text-ink placeholder:text-stone-400 focus:border-brand focus:bg-white focus:outline-none dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-950"
           />
 
-          <div className="mt-2.5 flex items-center justify-between text-[11px] text-[#6f6c66] dark:text-zinc-500">
+          <div className="mt-2.5 flex items-center justify-between text-[11px] text-muted dark:text-zinc-500">
             <span>{t("meeting.wordsCount", { count: wordCount })}</span>
             {isAiGenerating && (
-              <span className="inline-flex items-center gap-1.5 font-medium text-[#0A66FF]">
+              <span className="inline-flex items-center gap-1.5 font-medium text-brand">
                 <Sparkles className="h-3 w-3 animate-pulse" aria-hidden="true" />
                 {t("meeting.generatingCardTitle")}
               </span>
@@ -960,24 +1018,24 @@ export function ActiveMeetingView({
             {isAiGenerating && (
               <section
                 data-testid="ai-generating-shimmer"
-                className="rounded-3xl border border-[#0A66FF]/25 bg-[#0A66FF]/5 p-5 dark:bg-zinc-900/85"
+                className="rounded-3xl border border-brand/25 bg-brand/5 p-5 dark:bg-zinc-900/85"
               >
-                <div className="flex items-center gap-2 text-xs font-semibold text-[#0A66FF] dark:text-sky-300">
+                <div className="flex items-center gap-2 text-xs font-semibold text-brand dark:text-sky-300">
                   <Sparkles className="h-4 w-4 animate-pulse" aria-hidden="true" />
                   <span>{t("meeting.generatingCardTitle")}</span>
                 </div>
-                <p className="mt-1.5 text-[11px] leading-relaxed text-[#57544f] dark:text-zinc-400">
+                <p className="mt-1.5 text-[11px] leading-relaxed text-subtle dark:text-zinc-400">
                   {t("meeting.generatingCardSubtitle")}
                 </p>
                 <div className="mt-3 space-y-2">
-                  <div className="h-2.5 w-3/4 animate-pulse rounded-full bg-[#0A66FF]/15" />
-                  <div className="h-2.5 w-full animate-pulse rounded-full bg-[#0A66FF]/10" />
+                  <div className="h-2.5 w-3/4 animate-pulse rounded-full bg-brand/15" />
+                  <div className="h-2.5 w-full animate-pulse rounded-full bg-brand/10" />
                 </div>
               </section>
             )}
 
             {(isRecording || safeSegments.length > 0) && (
-              <section className="rounded-3xl border border-[#E8E6E1] bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/85">
+              <section className="rounded-3xl border border-line bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/85">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
                     <RecordingTimer
@@ -986,7 +1044,7 @@ export function ActiveMeetingView({
                       endedAt={meeting.ended_at}
                       isRecording={isRecording}
                     />
-                    <span className="max-w-[160px] truncate rounded-md bg-[#FAF9F6] px-2 py-0.5 text-xs font-medium text-[#57544f] dark:bg-zinc-800 dark:text-zinc-300">
+                    <span className="max-w-[160px] truncate rounded-md bg-paper px-2 py-0.5 text-xs font-medium text-subtle dark:bg-zinc-800 dark:text-zinc-300">
                       {titleDraft.trim() || meeting.title || t("meeting.untitledMeeting")}
                     </span>
                   </div>
@@ -994,9 +1052,9 @@ export function ActiveMeetingView({
                     <button
                       type="button"
                       onClick={() => setTranscriptDrawerOpen(false)}
-                      className="text-[11px] font-medium text-[#6f6c66] hover:text-[#181613] dark:text-zinc-400"
+                      className="text-[11px] font-medium text-muted hover:text-ink dark:text-zinc-400"
                     >
-                      {t("onboarding.close")}
+                      {t("common.close")}
                     </button>
                   )}
                 </div>
@@ -1022,35 +1080,63 @@ export function ActiveMeetingView({
               </section>
             )}
 
-          <section className="rounded-3xl border border-[#E8E6E1] bg-white shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/85">
+          <section className="rounded-3xl border border-line bg-white shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/85">
             <div className="flex items-center justify-between px-5 py-3.5">
               <button
                 type="button"
                 onClick={() => setTranscriptExpanded((prev) => !prev)}
+                aria-expanded={transcriptExpanded}
+                aria-controls="live-transcript-panel"
                 className="flex flex-1 items-center gap-2 text-left"
               >
-                <span className="text-sm font-semibold text-[#181613] dark:text-zinc-100">
+                <span className="text-sm font-semibold text-ink dark:text-zinc-100">
                   {t("meeting.liveTranscript")}
                 </span>
-                <span className="rounded-full bg-[#FAF9F6] px-2 py-0.5 text-xs text-[#57544f] dark:bg-zinc-800 dark:text-zinc-300">
+                <span className="rounded-full bg-paper px-2 py-0.5 text-xs text-subtle dark:bg-zinc-800 dark:text-zinc-300">
                   {t("meeting.segmentsCount", { count: safeSegments.length })}
                 </span>
               </button>
               <div className="flex items-center gap-2">
                 {onClearTranscript && safeSegments.length > 0 && (
-                  <button
-                    type="button"
-                    data-testid="clear-transcript-button"
-                    disabled={isRecording}
-                    onClick={() => void onClearTranscript(meeting.id)}
-                    className="rounded-full border border-[#E8E6E1] px-2.5 py-1 text-[11px] font-medium text-rose-600 transition hover:bg-rose-50 disabled:opacity-45 dark:border-zinc-700 dark:text-rose-400 dark:hover:bg-rose-500/15"
-                  >
-                    {t("meeting.clearTranscript")}
-                  </button>
+                  confirmClearTranscript ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="confirm-clear-transcript-button"
+                        disabled={isRecording}
+                        onClick={() => {
+                          setConfirmClearTranscript(false);
+                          void onClearTranscript(meeting.id);
+                        }}
+                        className="rounded-full bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-rose-500 disabled:opacity-45"
+                      >
+                        {t("meeting.confirmClearTranscript")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearTranscript(false)}
+                        className="rounded-full border border-line px-2.5 py-1 text-[11px] font-medium text-muted hover:bg-paper-hover hover:text-ink dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                      >
+                        {t("common.cancel")}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="clear-transcript-button"
+                      disabled={isRecording}
+                      onClick={() => setConfirmClearTranscript(true)}
+                      className="rounded-full border border-line px-2.5 py-1 text-[11px] font-medium text-rose-600 transition hover:bg-rose-50 disabled:opacity-45 dark:border-zinc-700 dark:text-rose-400 dark:hover:bg-rose-500/15"
+                    >
+                      {t("meeting.clearTranscript")}
+                    </button>
+                  )
                 )}
                 <button
                   type="button"
                   onClick={() => setTranscriptExpanded((prev) => !prev)}
+                  aria-expanded={transcriptExpanded}
+                  aria-controls="live-transcript-panel"
                   aria-label={t("meeting.liveTranscript")}
                   className="p-0.5 text-stone-500 dark:text-zinc-400"
                 >
@@ -1064,9 +1150,13 @@ export function ActiveMeetingView({
             </div>
 
             {transcriptExpanded && (
-              <div className="max-h-72 overflow-y-auto border-t border-[#E8E6E1] px-4 py-3.5 dark:border-zinc-800">
+              <div
+                id="live-transcript-panel"
+                aria-live="polite"
+                className="max-h-72 overflow-y-auto border-t border-line px-4 py-3.5 dark:border-zinc-800"
+              >
                 {safeSegments.length === 0 ? (
-                  <p className="text-xs text-[#6f6c66] dark:text-zinc-400">
+                  <p className="text-xs text-muted dark:text-zinc-400">
                     {t("meeting.waitingSpeech")}
                   </p>
                 ) : (
@@ -1074,7 +1164,7 @@ export function ActiveMeetingView({
                     {safeSegments.map((seg) => (
                       <li
                         key={seg.id}
-                        className="flex items-start gap-2.5 rounded-xl bg-[#FAF9F6] px-3 py-2 dark:bg-zinc-950/60"
+                        className="flex items-start gap-2.5 rounded-xl bg-paper px-3 py-2 dark:bg-zinc-950/60"
                       >
                         <span
                           className={`mt-0.5 shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
@@ -1099,7 +1189,7 @@ export function ActiveMeetingView({
                               )
                             }
                             title={t("meeting.clickToInsertQuote")}
-                            className="text-left text-xs leading-relaxed text-[#181613] transition hover:text-[#0A66FF] dark:text-zinc-200 dark:hover:text-sky-300"
+                            className="text-left text-xs leading-relaxed text-ink transition hover:text-brand dark:text-zinc-200 dark:hover:text-sky-300"
                           >
                             {seg.text}
                           </button>
@@ -1129,11 +1219,11 @@ export function ActiveMeetingView({
           {memoryMatches.length > 0 && (
             <section
               data-testid="active-memory-card"
-              className="rounded-3xl border border-[#0A66FF]/20 bg-[#0A66FF]/5 p-5 shadow-2xs dark:bg-zinc-900/80"
+              className="rounded-3xl border border-brand/20 bg-brand/5 p-5 shadow-2xs dark:bg-zinc-900/80"
             >
               <div className="flex items-center gap-2">
-                <Sparkles className="h-3.5 w-3.5 text-[#0A66FF]" aria-hidden="true" />
-                <h3 className="text-xs font-semibold text-[#181613] dark:text-zinc-100">
+                <Sparkles className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+                <h3 className="text-xs font-semibold text-ink dark:text-zinc-100">
                   {t("meeting.memoryTitle")}
                 </h3>
               </div>
@@ -1144,9 +1234,9 @@ export function ActiveMeetingView({
                   return (
                     <li
                       key={match.meeting_id}
-                      className="rounded-xl border border-[#E8E6E1] bg-white/90 p-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-950/60"
+                      className="rounded-xl border border-line bg-white/90 p-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-950/60"
                     >
-                      <p className="font-semibold text-[#181613] dark:text-zinc-100">
+                      <p className="font-semibold text-ink dark:text-zinc-100">
                         {match.title}
                       </p>
                       {decisions[0] && (

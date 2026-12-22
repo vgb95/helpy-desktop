@@ -1,9 +1,12 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { createInMemoryHelpyClient } from "../api";
 
 describe("Helpy v0.4 Commercial Platform, Bilingual i18n, Bundled Local & Web Sync", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
   it("switches UI live from EN to ES and persists ui_language via saveSettings", async () => {
     const client = createInMemoryHelpyClient({
       onboardingCompleted: true,
@@ -81,55 +84,6 @@ describe("Helpy v0.4 Commercial Platform, Bilingual i18n, Bundled Local & Web Sy
       expect(
         screen.queryByRole("dialog", { name: /Helpy Welcome Setup/i })
       ).not.toBeInTheDocument();
-    });
-  });
-
-  it("renders centered Notion-style AuthGate without demo/guest bypasses and signs in via email or license", async () => {
-    const client = createInMemoryHelpyClient({
-      initialAuthSession: null,
-      onboardingCompleted: true,
-      seedDemoData: true,
-    });
-    const signInSpy = vi.spyOn(client, "signIn");
-
-    render(<App client={client} />);
-
-    await waitFor(() => {
-      expect(
-        screen.getByRole("heading", { name: /Activate Helpy v1/i })
-      ).toBeInTheDocument();
-    });
-
-    // Zero unpaid free/guest/demo bypass buttons
-    expect(screen.queryByRole("button", { name: /Continue Free/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Try Pro/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /14-Day Pro Trial/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Enterprise Demo/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Local Guest/i })).not.toBeInTheDocument();
-
-    expect(
-      screen.getByRole("link", { name: /Get Helpy v1 for €2\.99/i })
-    ).toHaveAttribute("href", "http://127.0.0.1:8787/#pricing");
-
-    fireEvent.click(screen.getByRole("tab", { name: /Account Sign In/i }));
-    fireEvent.change(screen.getByLabelText(/Email or Username/i), {
-      target: { value: "alex@company.com" },
-    });
-    fireEvent.change(screen.getByLabelText(/Password/i), {
-      target: { value: "workspace-pass-1" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^Sign In$/i }));
-
-    await waitFor(() => {
-      expect(signInSpy).toHaveBeenCalledWith({
-        mode: "email",
-        email: "alex@company.com",
-        password: "workspace-pass-1",
-      });
-      expect(
-        screen.getByRole("complementary", { name: /Workspace navigation/i })
-      ).toBeInTheDocument();
-      expect(screen.getByTestId("trial-days-badge")).toHaveTextContent("v1");
     });
   });
 

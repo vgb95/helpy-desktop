@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 import type { CompanionMood, ViewTab } from "../types";
 import { HelpyMascot } from "./HelpyMascot";
 import { OnboardingStepper } from "./OnboardingStepper";
@@ -48,7 +49,7 @@ const TOUR_STEPS: TourStepSpec[] = [
     spotlightTarget: "sidebar",
     mood: "waving",
     icon: Sparkles,
-    accentClass: "border-[#0A66FF]/35 bg-[#0A66FF]/8 text-[#0A66FF] dark:text-sky-300",
+    accentClass: "border-brand/35 bg-brand/8 text-brand dark:text-sky-300",
     badgeKey: "tour.stop1Badge",
     titleKey: "tour.stop1Title",
     bodyKey: "tour.stop1Body",
@@ -193,17 +194,9 @@ export function GuidedTour({
     }
   }, [isOpen, step.id, step.tab, step.spotlightTarget, onNavigateTab, onHighlightTarget]);
 
-  useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        void handleFinish();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+  const dialogRef = useDialogFocus({
+    active: isOpen,
+    onClose: () => void handleFinish(),
   });
 
   if (!isOpen) {
@@ -232,16 +225,18 @@ export function GuidedTour({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={t("tour.dialogLabel")}
       className="pointer-events-none fixed inset-0 z-50 flex items-end justify-center bg-stone-950/35 p-3 sm:p-5"
     >
-      <div className="helpy-animate-fade-up pointer-events-auto w-full max-w-3xl overflow-hidden rounded-3xl border border-stone-200 bg-white/97 text-stone-900 shadow-2xl backdrop-blur-xl dark:border-zinc-700 dark:bg-zinc-900/97 dark:text-zinc-100">
+      <div className="helpy-animate-fade-up motion-reduce:animate-none pointer-events-auto w-full max-w-3xl overflow-hidden rounded-3xl border border-line bg-white/97 text-stone-900 shadow-2xl backdrop-blur-xl dark:border-zinc-700 dark:bg-zinc-900/97 dark:text-zinc-100">
         {/* Progress bar */}
         <div className="h-1.5 w-full bg-stone-100 dark:bg-zinc-800">
           <div
-            className="h-full bg-gradient-to-r from-[#0A66FF] to-emerald-500 transition-all duration-300"
+            className="h-full bg-gradient-to-r from-brand to-emerald-500 transition-all duration-300"
             style={{ width: `${((stepIndex + 1) / TOUR_STEPS.length) * 100}%` }}
           />
         </div>
@@ -254,7 +249,7 @@ export function GuidedTour({
               <HelpyMascot mood={step.mood} size="md" showGlow />
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-full bg-[#0A66FF]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#0A66FF] dark:text-sky-300">
+                  <span className="rounded-full bg-brand/15 px-2.5 py-0.5 text-[11px] font-semibold text-brand dark:text-sky-300">
                     {t(step.badgeKey)}
                   </span>
                   <span className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">
@@ -280,7 +275,7 @@ export function GuidedTour({
             </button>
           </div>
 
-          <div key={step.id} className="helpy-animate-fade-up space-y-3">
+          <div key={step.id} className="helpy-animate-fade-up motion-reduce:animate-none space-y-3">
             <p className="text-xs leading-relaxed text-stone-600 sm:text-sm dark:text-zinc-300">
               {t(step.bodyKey)}
             </p>
@@ -296,7 +291,7 @@ export function GuidedTour({
                     key={ctrl.labelKey}
                     className="rounded-xl border border-black/5 bg-white/85 px-3 py-2 text-stone-800 dark:border-white/5 dark:bg-zinc-950/75 dark:text-zinc-200"
                   >
-                    <p className="text-[11px] font-bold text-[#0A66FF] dark:text-sky-300">
+                    <p className="text-[11px] font-bold text-brand dark:text-sky-300">
                       {t(ctrl.labelKey)}
                     </p>
                     <p className="mt-0.5 text-[11px] leading-snug text-stone-600 dark:text-zinc-400">
@@ -322,7 +317,7 @@ export function GuidedTour({
                   onClick={() => setStepIndex(idx)}
                   className={`h-2 rounded-full transition-all ${
                     idx === stepIndex
-                      ? "w-7 bg-[#0A66FF]"
+                      ? "w-7 bg-brand"
                       : "w-2 bg-stone-300 hover:bg-stone-400 dark:bg-zinc-700 dark:hover:bg-zinc-600"
                   }`}
                 />
@@ -357,7 +352,7 @@ export function GuidedTour({
                   type="button"
                   disabled={isFinishing}
                   onClick={() => void handleFinish()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0A66FF] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-600 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-600 disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                   {t("tour.finish")}
@@ -368,7 +363,7 @@ export function GuidedTour({
                   onClick={() =>
                     setStepIndex((i) => Math.min(TOUR_STEPS.length - 1, i + 1))
                   }
-                  className="inline-flex items-center gap-1 rounded-xl bg-[#0A66FF] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-600"
+                  className="inline-flex items-center gap-1 rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-600"
                 >
                   {t("tour.next")}
                   <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />

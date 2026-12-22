@@ -1,0 +1,8 @@
+[
+  {"lang": "en", "voice": "Samantha", "text": "We agreed to start with a three month pilot and I will send the security packet on Friday."},
+  {"lang": "en", "voice": "Daniel", "text": "The application crashes on startup when the settings file is empty, so we will drop the Windows build from this release."},
+  {"lang": "en", "voice": "Samantha", "text": "Please share the list of users with the whole team before our next review meeting."},
+  {"lang": "es", "voice": "Mónica", "text": "Necesitamos un presupuesto para el equipo comercial y queremos facturación mensual sin pagos por adelantado."},
+  {"lang": "es", "voice": "Mónica", "text": "La exportación de documentos sigue fallando, así que vamos a retrasar el lanzamiento hasta noviembre."},
+  {"lang": "es", "voice": "Mónica", "text": "Mañana aviso a los clientes del piloto y la semana que viene revisamos los resultados juntos."}
+]

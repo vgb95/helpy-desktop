@@ -1,9 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, CreditCard, LogOut, RefreshCw } from "lucide-react";
 import { getHelpyClient, type HelpyClient } from "./api";
 import { ActiveMeetingView } from "./components/ActiveMeetingView";
 import { CommandPalette } from "./components/CommandPalette";
-import { AuthGate } from "./components/AuthGate";
 import { GuidedTour } from "./components/GuidedTour";
 import { HelpyCompanion } from "./components/HelpyCompanion";
 import { HelpyMascot } from "./components/HelpyMascot";
@@ -17,7 +15,6 @@ import type {
   ActionCardExecutionReceipt,
   AppSettings,
   AudioLevels,
-  AuthSession,
   CalendarEvent,
   Connector,
   DetectedCallEvent,
@@ -32,7 +29,6 @@ import type {
   ModelPreset,
   PreMeetingBrief,
   RuntimeProgressEvent,
-  SignInRequest,
   TeamAdminOverview,
   ThemeOption,
   UiLanguage,
@@ -139,11 +135,6 @@ export function App({ client: injectedClient }: AppProps) {
   );
 
   const [isHydrating, setIsHydrating] = useState(true);
-  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [subscriptionRefreshBusy, setSubscriptionRefreshBusy] = useState(false);
-  const [subscriptionNotice, setSubscriptionNotice] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<ViewTab>("meeting");
   const activeTabRef = useRef<ViewTab>("meeting");
@@ -167,6 +158,7 @@ export function App({ client: injectedClient }: AppProps) {
   const [initialAudioLevels, setInitialAudioLevels] = useState<AudioLevels>({
     mic_rms: 0,
     system_rms: 0,
+    system_audio_active: false,
   });
   const [isRecording, setIsRecording] = useState(false);
   const [isDictating, setIsDictating] = useState(false);
@@ -315,14 +307,12 @@ export function App({ client: injectedClient }: AppProps) {
     });
     setInitialAudioLevels(snap.audio_levels);
     setIsRecording(snap.is_recording);
-    setAuthSession(snap.auth_session ?? null);
     if (snap.is_recording) {
       setActiveTab("meeting");
     }
-    if (snap.auth_session && !snap.settings.onboarding_completed) {
+    if (!snap.settings.onboarding_completed) {
       setOnboardingOpen(true);
     } else if (
-      snap.auth_session &&
       snap.settings.onboarding_completed &&
       snap.settings.tour_completed === false
     ) {
@@ -337,31 +327,29 @@ export function App({ client: injectedClient }: AppProps) {
 
     void (async () => {
       try {
-        const snap = await refreshSnapshot();
+        await refreshSnapshot();
         if (!active) {
           return;
         }
-        if (snap.auth_session) {
-          void client.getModelPresets().then((list) => {
-            if (active) {
-              setPresets(list);
-            }
-          });
-          void refreshRuntimeStatus();
-          void refreshPermissionsStatus();
-          void refreshCalendarBrief();
-          if (activeTabRef.current === "analytics") {
-            void refreshAnalytics();
-          } else if (activeTabRef.current === "admin") {
-            void refreshTeamOverview();
-            void refreshAnalytics();
+        void client.getModelPresets().then((list) => {
+          if (active) {
+            setPresets(list);
           }
-          void client.checkActiveCall().then((evt) => {
-            if (active && evt) {
-              setDetectedCall(evt);
-            }
-          });
+        });
+        void refreshRuntimeStatus();
+        void refreshPermissionsStatus();
+        void refreshCalendarBrief();
+        if (activeTabRef.current === "analytics") {
+          void refreshAnalytics();
+        } else if (activeTabRef.current === "admin") {
+          void refreshTeamOverview();
+          void refreshAnalytics();
         }
+        void client.checkActiveCall().then((evt) => {
+          if (active && evt) {
+            setDetectedCall(evt);
+          }
+        });
 
         unlisteners.push(
           await client.onMeetingStateChanged((meeting) => {
@@ -515,9 +503,6 @@ export function App({ client: injectedClient }: AppProps) {
   // Global Cmd+K / Ctrl+K shortcut for Command Palette
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!authSession) {
-        return;
-      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCommandPaletteOpen((prev) => !prev);
@@ -525,7 +510,7 @@ export function App({ client: injectedClient }: AppProps) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [authSession]);
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -562,93 +547,11 @@ export function App({ client: injectedClient }: AppProps) {
       const nextSettings: AppSettings = { ...settings, ui_language: nextLang };
       setSettings(nextSettings);
       void client.saveSettings(nextSettings).catch(() => {
-        // Ignore non-fatal save errors when pre-auth
+        // Ignore non-fatal save errors
       });
     },
     [client, settings]
   );
-
-  const handleSignIn = async (request: SignInRequest) => {
-    setAuthBusy(true);
-    setAuthError(null);
-    try {
-      const session = await client.signIn(request);
-      setAuthSession(session);
-      const snap = await refreshSnapshot();
-      setAuthSession(snap.auth_session ?? session);
-      const presetList = await client.getModelPresets();
-      setPresets(presetList);
-      await Promise.all([
-        refreshRuntimeStatus(),
-        refreshPermissionsStatus(),
-        refreshCalendarBrief(),
-      ]);
-      markAnalyticsDirty();
-      const evt = await client.checkActiveCall();
-      if (evt) {
-        setDetectedCall(evt);
-      }
-      if (!snap.settings.onboarding_completed) {
-        setOnboardingOpen(true);
-      } else if (snap.settings.tour_completed === false) {
-        setTourOpen(true);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setAuthError(msg);
-      throw err;
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleSignOut = async () => {
-    setErrorBanner(null);
-    setSubscriptionNotice(null);
-    await client.signOut();
-    setAuthSession(null);
-    setOnboardingOpen(false);
-    setCommandPaletteOpen(false);
-    setTeamOverview(null);
-    activeDictationIdRef.current = null;
-    setIsDictating(false);
-    setIsRecording(false);
-    setActiveTab("meeting");
-  };
-
-  const handleRefreshAuthSession = async () => {
-    setSubscriptionRefreshBusy(true);
-    setSubscriptionNotice(null);
-    try {
-      const updated = await client.refreshAuthSession();
-      if (!updated) {
-        setAuthSession(null);
-        return;
-      }
-      setAuthSession(updated);
-      if (
-        updated.subscription_status === "unpaid" ||
-        updated.subscription_status === "canceled"
-      ) {
-        setSubscriptionNotice(t("auth.subscriptionStillInactive", undefined, uiLanguage));
-      } else {
-        await refreshSnapshot();
-        setAuthSession(updated);
-        const presetList = await client.getModelPresets();
-        setPresets(presetList);
-        await Promise.all([
-          refreshRuntimeStatus(),
-          refreshCalendarBrief(),
-          refreshAnalytics(),
-          refreshTeamOverview(),
-        ]);
-      }
-    } catch (err) {
-      setSubscriptionNotice(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSubscriptionRefreshBusy(false);
-    }
-  };
 
   const handleStartMeeting = async (title?: string | null) => {
     setErrorBanner(null);
@@ -752,6 +655,9 @@ export function App({ client: injectedClient }: AppProps) {
     setErrorBanner(null);
     setIsBusy(true);
     selectionSeqRef.current += 1;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("helpy:flush-notes"));
+    }
     try {
       const targetId = activeDetail?.meeting.id ?? null;
       if (targetId) {
@@ -828,11 +734,10 @@ export function App({ client: injectedClient }: AppProps) {
       setConnectors(snap.connectors);
       latestSettingsRef.current = snap.settings;
       setSettings(snap.settings);
-      setAuthSession(snap.auth_session ?? null);
       activeDictationIdRef.current = null;
       setIsDictating(false);
       setIsRecording(false);
-      setOnboardingOpen(false);
+      setOnboardingOpen(true);
       setTourOpen(false);
       setRuntimeStatus(null);
       setAnalytics(null);
@@ -887,6 +792,7 @@ export function App({ client: injectedClient }: AppProps) {
       setMeetings(list);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
+      throw err;
     }
   };
 
@@ -965,10 +871,16 @@ export function App({ client: injectedClient }: AppProps) {
     insights: MeetingInsights,
     actionChecks: boolean[]
   ) => {
-    const detail = await client.updateInsights(meetingId, insights, actionChecks);
-    setActiveDetail(detail);
-    setMeetings(await client.listMeetings());
-    markAnalyticsDirty();
+    setErrorBanner(null);
+    try {
+      const detail = await client.updateInsights(meetingId, insights, actionChecks);
+      setActiveDetail(detail);
+      setMeetings(await client.listMeetings());
+      markAnalyticsDirty();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+      throw err;
+    }
   };
 
   const handleDispatchMeeting = async (params: {
@@ -1035,33 +947,46 @@ export function App({ client: injectedClient }: AppProps) {
   const handleSelectMeeting = async (meetingId: string, preferredTab?: ViewTab) => {
     const seq = ++selectionSeqRef.current;
     const capturedTabSeq = tabSelectionSeqRef.current;
-    activeMeetingIdRef.current = meetingId;
+    const previousMeetingId = activeMeetingIdRef.current;
     setMemoryRecall(null);
-    const detail = await client.getMeetingDetail(meetingId);
-    if (seq !== selectionSeqRef.current) {
-      return;
+    setErrorBanner(null);
+    try {
+      const detail = await client.getMeetingDetail(meetingId);
+      if (seq !== selectionSeqRef.current) {
+        return;
+      }
+      activeMeetingIdRef.current = detail.meeting.id;
+      setActiveDetail(detail);
+      if (capturedTabSeq !== tabSelectionSeqRef.current) {
+        return;
+      }
+      if (preferredTab) {
+        setActiveTab(preferredTab);
+        return;
+      }
+      const openOnNotes =
+        !detail.meeting.insights_json || detail.meeting.id.startsWith("note-");
+      setActiveTab(openOnNotes ? "meeting" : "insights");
+    } catch (err) {
+      if (seq === selectionSeqRef.current) {
+        activeMeetingIdRef.current = previousMeetingId;
+        setErrorBanner(err instanceof Error ? err.message : String(err));
+      }
     }
-    activeMeetingIdRef.current = detail.meeting.id;
-    setActiveDetail(detail);
-    if (capturedTabSeq !== tabSelectionSeqRef.current) {
-      return;
-    }
-    if (preferredTab) {
-      setActiveTab(preferredTab);
-      return;
-    }
-    const openOnNotes =
-      !detail.meeting.insights_json || detail.meeting.id.startsWith("note-");
-    setActiveTab(openOnNotes ? "meeting" : "insights");
   };
 
   const handleSaveSettings = async (next: AppSettings) => {
     persistThemePreference(next.theme);
-    const saved = await client.saveSettings(next);
-    latestSettingsRef.current = saved;
-    setSettings(saved);
-    void refreshRuntimeStatus();
-    void refreshCalendarBrief();
+    try {
+      const saved = await client.saveSettings(next);
+      latestSettingsRef.current = saved;
+      setSettings(saved);
+      void refreshRuntimeStatus();
+      void refreshCalendarBrief();
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+      throw err;
+    }
   };
 
   const handleCloseOnboarding = () => {
@@ -1071,13 +996,28 @@ export function App({ client: injectedClient }: AppProps) {
     }
   };
 
+  const handleDismissOnboarding = () => {
+    setOnboardingOpen(false);
+  };
+
+  const handleRetrySnapshot = () => {
+    setErrorBanner(null);
+    void refreshSnapshot().catch((err) => {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    });
+  };
+
   const handleCompleteTour = async () => {
     setTourOpen(false);
     if (!latestSettingsRef.current.tour_completed) {
-      await handleSaveSettings({
-        ...latestSettingsRef.current,
-        tour_completed: true,
-      });
+      try {
+        await handleSaveSettings({
+          ...latestSettingsRef.current,
+          tour_completed: true,
+        });
+      } catch {
+        // The error banner is already shown by handleSaveSettings.
+      }
     }
   };
 
@@ -1146,15 +1086,9 @@ export function App({ client: injectedClient }: AppProps) {
     }
   }, [activeDetail?.meeting.insights_json, activeDetail?.action_checks]);
 
-  const isSubscriptionBlocked =
-    Boolean(authSession) &&
-    authSession?.auth_method !== "license" &&
-    (authSession?.subscription_status === "unpaid" ||
-      authSession?.subscription_status === "canceled");
-
   const currentStatus: MeetingStatus = activeDetail?.meeting.status ?? "IDLE";
   const viewFallback = (
-    <div className="rounded-3xl border border-[#E8E6E1] bg-white p-6 text-xs text-stone-500 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-zinc-400">
+    <div className="rounded-3xl border border-line bg-white p-6 text-xs text-stone-500 dark:border-zinc-800 dark:bg-zinc-900/80 dark:text-zinc-400">
       {t("app.loadingView", undefined, uiLanguage)}
     </div>
   );
@@ -1163,7 +1097,7 @@ export function App({ client: injectedClient }: AppProps) {
     <I18nProvider language={uiLanguage} onChangeLanguage={handleChangeLanguage}>
       {isHydrating ? (
         <div
-          className={`${isDarkTheme ? "dark" : ""} helpy-workspace-glow flex min-h-screen items-center justify-center bg-[#FAF9F6] text-[#181613] dark:bg-zinc-950 dark:text-zinc-100`}
+          className={`${isDarkTheme ? "dark" : ""} helpy-workspace-glow flex min-h-screen items-center justify-center bg-paper text-ink dark:bg-zinc-950 dark:text-zinc-100`}
         >
           <div role="status" className="flex flex-col items-center gap-3 text-center">
             <HelpyMascot mood="waving" size="lg" showGlow />
@@ -1172,92 +1106,9 @@ export function App({ client: injectedClient }: AppProps) {
             </p>
           </div>
         </div>
-      ) : !authSession ? (
-        <div className={isDarkTheme ? "dark" : ""}>
-          <AuthGate
-            isBusy={authBusy}
-            errorMessage={authError}
-            theme={settings.theme}
-            onToggleTheme={handleToggleTheme}
-            onSignIn={handleSignIn}
-          />
-        </div>
-      ) : isSubscriptionBlocked ? (
-        <div
-          className={`${isDarkTheme ? "dark" : ""} helpy-workspace-glow flex min-h-screen items-center justify-center bg-[#FAF9F6] px-4 pt-10 pb-8 text-[#181613] dark:bg-zinc-950 dark:text-zinc-100`}
-        >
-          <div
-            data-tauri-drag-region
-            className="fixed inset-x-0 top-0 h-10"
-            aria-hidden="true"
-          />
-          <section
-            data-testid="subscription-gate"
-            className="helpy-animate-fade-up w-full max-w-[420px] rounded-3xl border border-[#E8E6E1] bg-white p-8 text-center shadow-sm dark:border-zinc-800 dark:bg-zinc-900"
-          >
-            <div className="flex justify-center">
-              <HelpyMascot mood="waving" size="lg" showGlow />
-            </div>
-            <h1 className="mt-4 text-lg font-bold tracking-tight text-[#181613] dark:text-zinc-100">
-              {t("auth.subscriptionRequiredTitle", undefined, uiLanguage)}
-            </h1>
-            <p className="mt-2 text-xs leading-relaxed text-[#6f6c66] dark:text-zinc-400">
-              {t("auth.subscriptionRequiredBody", undefined, uiLanguage)}
-            </p>
-
-            {subscriptionNotice && (
-              <p
-                role="alert"
-                className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200"
-              >
-                {subscriptionNotice}
-              </p>
-            )}
-
-            <div className="mt-6 space-y-2.5">
-              <a
-                href="http://127.0.0.1:8787/app/billing"
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#0A66FF] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-600"
-              >
-                <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t("auth.completeCheckout", undefined, uiLanguage)}</span>
-                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </a>
-
-              <button
-                type="button"
-                data-testid="refresh-subscription-button"
-                disabled={subscriptionRefreshBusy}
-                onClick={() => void handleRefreshAuthSession()}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[#E8E6E1] bg-[#FAF9F6] px-4 py-2.5 text-xs font-semibold text-[#181613] transition hover:bg-[#EFECE6] disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${subscriptionRefreshBusy ? "animate-spin" : ""}`}
-                  aria-hidden="true"
-                />
-                <span>
-                  {subscriptionRefreshBusy
-                    ? t("auth.refreshingStatus", undefined, uiLanguage)
-                    : t("auth.refreshStatus", undefined, uiLanguage)}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleSignOut()}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium text-[#6f6c66] transition hover:bg-[#F2F0EB] hover:text-[#181613] dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-              >
-                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t("auth.signOut", undefined, uiLanguage)}</span>
-              </button>
-            </div>
-          </section>
-        </div>
       ) : (
         <div
-          className={`${isDarkTheme ? "dark" : ""} helpy-workspace-glow min-h-screen bg-[#FAF9F6] text-[#181613] dark:bg-zinc-950 dark:text-zinc-100`}
+          className={`${isDarkTheme ? "dark" : ""} helpy-workspace-glow min-h-screen bg-paper text-ink dark:bg-zinc-950 dark:text-zinc-100`}
         >
           <div className="flex min-h-screen flex-col md:flex-row">
             <Sidebar
@@ -1272,7 +1123,6 @@ export function App({ client: injectedClient }: AppProps) {
                   void refreshAnalytics();
                 }
               }}
-              authSession={authSession}
               meetings={meetings}
               activeMeetingId={activeDetail?.meeting.id ?? null}
               status={currentStatus}
@@ -1290,10 +1140,10 @@ export function App({ client: injectedClient }: AppProps) {
               onDeleteMeeting={(id) => void handleDeleteMeeting(id)}
               onOpenOnboarding={() => setOnboardingOpen(true)}
               onOpenCompanion={() => setCompanionOpen(true)}
-              onSignOut={() => void handleSignOut()}
+              onOpenAuthorProfile={() => void client.openAuthorProfile()}
             />
 
-            <div className="flex min-w-0 flex-1 flex-col bg-[#FAF9F6] dark:bg-zinc-950">
+            <div className="flex min-w-0 flex-1 flex-col bg-paper dark:bg-zinc-950">
               <MenuHeader
                 activeTab={activeTab}
                 status={currentStatus}
@@ -1317,6 +1167,14 @@ export function App({ client: injectedClient }: AppProps) {
                     className="mb-5 flex items-center justify-between rounded-2xl border border-red-200 bg-red-50 px-5 py-3.5 text-xs text-red-800 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-200"
                   >
                     <span>{errorBanner}</span>
+                    <button
+                      type="button"
+                      data-testid="retry-snapshot"
+                      onClick={handleRetrySnapshot}
+                      className="ml-auto mr-4 font-semibold underline"
+                    >
+                      {t("app.retry", undefined, uiLanguage)}
+                    </button>
                     <button
                       type="button"
                       onClick={() => setErrorBanner(null)}
@@ -1422,7 +1280,6 @@ export function App({ client: injectedClient }: AppProps) {
                 {activeTab === "admin" && (
                   <Suspense fallback={viewFallback}>
                     <AdminConsoleView
-                      authSession={authSession}
                       overview={teamOverview}
                       projectRollups={analytics?.project_rollups ?? []}
                       trackerInput={adminTrackerInput}
@@ -1495,6 +1352,7 @@ export function App({ client: injectedClient }: AppProps) {
             runtimeStatus={runtimeStatus}
             runtimeProgress={runtimeProgress}
             onClose={handleCloseOnboarding}
+            onDismiss={handleDismissOnboarding}
             onSaveSettings={handleSaveSettings}
             onSaveSecret={(k, v) => client.saveSecret(k, v)}
             onProvisionLocalRuntime={handleProvisionLocalRuntime}
@@ -1557,7 +1415,6 @@ export function App({ client: injectedClient }: AppProps) {
             }}
             onOpenOnboarding={() => setOnboardingOpen(true)}
             onRunAudioTest={() => void client.testAudioCapture()}
-            onSignOut={() => void handleSignOut()}
           />
         </div>
       )}

@@ -12,7 +12,6 @@ use uuid::Uuid;
 
 use crate::analytics::{compute_workspace_analytics, TrackerKeywordCount, WorkspaceAnalytics};
 use crate::audio::AudioLevels;
-use crate::auth::{AccountPlan, AuthSession};
 use crate::commands::{
     load_meeting_detail, ActiveRecordingHandle, MeetingDetail, EVENT_AUDIO_LEVELS,
     EVENT_MEETING_STATE_CHANGED, EVENT_TRANSCRIPT_SEGMENT,
@@ -116,7 +115,6 @@ pub struct TeamMemberTelemetry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TeamAdminOverview {
     pub organization: String,
-    pub plan: AccountPlan,
     pub privacy_tier: String,
     pub team_total_meetings: usize,
     pub team_total_call_minutes: f64,
@@ -529,10 +527,12 @@ fn execute_live_replay(
             Speaker::Me => AudioLevels {
                 mic_rms: 0.34,
                 system_rms: 0.03,
+                system_audio_active: true,
             },
             Speaker::Others => AudioLevels {
                 mic_rms: 0.03,
                 system_rms: 0.31,
+                system_audio_active: true,
             },
         };
         emit_sim_event(app_handle, EVENT_AUDIO_LEVELS, &levels);
@@ -586,17 +586,15 @@ fn execute_live_replay(
 /// Builds a PII-free Team Admin overview using live workspace analytics without double-scanning SQLite.
 pub fn build_team_admin_overview(
     repo: &MeetingRepository,
-    session: Option<&AuthSession>,
     tracker_keywords: &[String],
 ) -> HelpyResult<TeamAdminOverview> {
     let user_analytics = compute_workspace_analytics(repo, tracker_keywords)?;
-    build_team_admin_overview_with_analytics(&user_analytics, session, tracker_keywords)
+    build_team_admin_overview_with_analytics(&user_analytics, tracker_keywords)
 }
 
 /// Builds a `TeamAdminOverview` from precomputed `WorkspaceAnalytics`.
 pub fn build_team_admin_overview_with_analytics(
     user_analytics: &WorkspaceAnalytics,
-    session: Option<&AuthSession>,
     tracker_keywords: &[String],
 ) -> HelpyResult<TeamAdminOverview> {
     let user_tracker_counts: Vec<TrackerKeywordCount> = user_analytics
@@ -608,18 +606,8 @@ pub fn build_team_admin_overview_with_analytics(
         })
         .collect();
 
-    let (organization, plan, seat_1_label) = match session {
-        Some(active) => (
-            active.organization.clone(),
-            active.plan,
-            format!("{} (You)", active.display_name),
-        ),
-        None => (
-            "Local Workspace".to_string(),
-            AccountPlan::Starter,
-            "Workspace Owner (You)".to_string(),
-        ),
-    };
+    let organization = "Local Workspace".to_string();
+    let seat_1_label = "Workspace Owner (You)".to_string();
 
     let seat_1 = TeamMemberTelemetry {
         seat_id: "seat-1".to_string(),
@@ -691,7 +679,6 @@ pub fn build_team_admin_overview_with_analytics(
 
         Ok(TeamAdminOverview {
         organization,
-        plan,
         privacy_tier: EDGE_TELEMETRY_PRIVACY_TIER.to_string(),
         team_total_meetings,
         team_total_call_minutes,
@@ -712,9 +699,7 @@ fn emit_sim_event<T: Serialize>(app_handle: Option<&AppHandle>, event: &str, pay
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::{AccountRole, LocalAuthProvider, AuthProvider, SignInRequest};
     use crate::db::Database;
-    use crate::secrets::InMemorySecretStore;
 
     #[test]
     fn v03_p1_simulator_produces_two_minute_dual_speaker_meeting_and_validated_insights() {
@@ -772,25 +757,6 @@ mod tests {
     fn v03_p1_team_admin_overview_aggregates_live_user_and_excludes_pii() {
         let db = Database::open_in_memory().unwrap();
         let repo = db.repository();
-        let secrets = InMemorySecretStore::new();
-        let auth = LocalAuthProvider::new();
-
-        let session = auth
-            .sign_in(
-                &SignInRequest {
-                    mode: "demo_admin".to_string(),
-                    email: None,
-                    password: None,
-                    license_key: None,
-                    sso_domain: None,
-                    display_name: None,
-                },
-                &repo,
-                &secrets,
-            )
-            .unwrap();
-        assert_eq!(session.role, AccountRole::Admin);
-
         let secret_note = "Confidential contact: Alice Private <alice@secret-client.invalid>";
         let detail = run_instant_simulation(
             &repo,
@@ -808,9 +774,8 @@ mod tests {
             "OpenRouter".to_string(),
         ];
 
-        let overview = build_team_admin_overview(&repo, Some(&session), &trackers).unwrap();
-        assert_eq!(overview.organization, "Acme Corp");
-        assert_eq!(overview.plan, AccountPlan::Enterprise);
+        let overview = build_team_admin_overview(&repo, &trackers).unwrap();
+        assert_eq!(overview.organization, "Local Workspace");
         assert_eq!(overview.privacy_tier, EDGE_TELEMETRY_PRIVACY_TIER);
         assert_eq!(overview.members.len(), 1);
 

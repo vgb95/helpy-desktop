@@ -22,15 +22,19 @@ export function AnalyticsPanel({
   const { t } = useI18n();
   const [telemetryPreview, setTelemetryPreview] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [chartMetric, setChartMetric] = useState<"minutes" | "meetings">("minutes");
 
   const handleExport = async () => {
     setExporting(true);
     setCopied(false);
+    setExportError(null);
     try {
       const jsonStr = await onExportTelemetry();
       setTelemetryPreview(jsonStr);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : String(err));
     } finally {
       setExporting(false);
     }
@@ -72,7 +76,7 @@ export function AnalyticsPanel({
   const hasActionsData = perMeetingList.some((m) => m.action_items_total > 0);
 
   return (
-    <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+    <section className="rounded-3xl border border-line bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <BarChart3 className="h-4 w-4 text-indigo-500" aria-hidden="true" />
@@ -96,8 +100,14 @@ export function AnalyticsPanel({
         </button>
       </div>
 
+      {exportError && (
+        <p className="mt-3 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-300">
+          {exportError}
+        </p>
+      )}
+
       <div className="mt-5 grid gap-4 sm:grid-cols-5">
-        <div className="rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+        <div className="rounded-2xl border border-line bg-paper p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
           <p className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">
             {t("analytics.totalMeetings")}
           </p>
@@ -105,7 +115,7 @@ export function AnalyticsPanel({
             {analytics?.total_meetings ?? 0}
           </p>
         </div>
-        <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+        <div className="rounded-xl border border-line bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
           <p className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">
             {t("analytics.totalCallMinutes")}
           </p>
@@ -113,7 +123,7 @@ export function AnalyticsPanel({
             {(analytics?.total_call_minutes ?? 0).toFixed(1)}m
           </p>
         </div>
-        <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+        <div className="rounded-xl border border-line bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
           <p className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">
             {t("analytics.avgTalkRatio")}
           </p>
@@ -123,7 +133,7 @@ export function AnalyticsPanel({
               : t("analytics.noDataValue")}
           </p>
         </div>
-        <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+        <div className="rounded-xl border border-line bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
           <p className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">
             {t("analytics.actionCompletion")}
           </p>
@@ -133,7 +143,7 @@ export function AnalyticsPanel({
               : t("analytics.noDataValue")}
           </p>
         </div>
-        <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+        <div className="rounded-xl border border-line bg-stone-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
           <p className="text-[11px] font-medium text-stone-500 dark:text-zinc-400">
             {t("analytics.avgFollowUpSpeed")}
           </p>
@@ -146,7 +156,7 @@ export function AnalyticsPanel({
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <div className="rounded-xl border border-stone-200 bg-stone-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+        <div className="rounded-xl border border-line bg-stone-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-semibold text-stone-800 dark:text-zinc-200">
               {t("analytics.volume14Day")}
@@ -215,7 +225,7 @@ export function AnalyticsPanel({
           )}
         </div>
 
-        <div className="rounded-xl border border-stone-200 bg-stone-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+        <div className="rounded-xl border border-line bg-stone-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
           <div className="flex items-center gap-1.5">
             <Tag className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
             <label
@@ -266,7 +276,7 @@ export function AnalyticsPanel({
 
       <div
         data-testid="analytics-project-rollups"
-        className="mt-4 rounded-xl border border-stone-200 bg-stone-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60"
+        className="mt-4 rounded-xl border border-line bg-stone-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60"
       >
         <div className="flex items-center gap-1.5">
           <FolderKanban className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />

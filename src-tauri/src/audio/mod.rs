@@ -30,6 +30,9 @@ pub struct AudioFrame {
 pub struct AudioLevels {
     pub mic_rms: f32,
     pub system_rms: f32,
+    /// `true` while the system/call audio channel is actually being captured.
+    #[serde(default)]
+    pub system_audio_active: bool,
 }
 
 /// Platform-agnostic dual-stream audio capture interface.

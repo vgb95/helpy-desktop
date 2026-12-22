@@ -15,6 +15,7 @@ import {
   Wand2,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { StatusBadge } from "./StatusBadge";
 import type {
   AppSettings,
   AudioDiagnosticReport,
@@ -178,6 +179,107 @@ const QUICK_CONNECTOR_PRESETS = [
   },
 ];
 
+interface ConnectorField {
+  id: string;
+  type: "url" | "email" | "password";
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+}
+
+interface ConnectorCardProps {
+  title: string;
+  ctaName: string;
+  description: string;
+  icon: typeof Hash;
+  brandClassName: string;
+  hoverBorderClassName: string;
+  connected: boolean;
+  fields: ConnectorField[];
+  connectTestId: string;
+  busy: boolean;
+  onConnect: () => void;
+}
+
+function ConnectorCard({
+  title,
+  ctaName,
+  description,
+  icon: Icon,
+  brandClassName,
+  hoverBorderClassName,
+  connected,
+  fields,
+  connectTestId,
+  busy,
+  onConnect,
+}: ConnectorCardProps) {
+  const { t } = useI18n();
+  return (
+    <div
+      className={`flex flex-col justify-between rounded-2xl border border-line bg-paper p-5 transition dark:border-zinc-800 dark:bg-zinc-950/60 ${hoverBorderClassName}`}
+    >
+      <div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span
+              className={`flex h-9 w-9 items-center justify-center rounded-xl text-white shadow-xs ${brandClassName}`}
+            >
+              <Icon className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <div>
+              <h3 className="text-sm font-semibold text-ink dark:text-zinc-100">{title}</h3>
+              <p className="text-[11px] text-stone-500 dark:text-zinc-400">{description}</p>
+            </div>
+          </div>
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+              connected
+                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                : "bg-stone-200/80 text-stone-600 dark:bg-zinc-800 dark:text-zinc-400"
+            }`}
+          >
+            {connected && <Check className="h-3 w-3" aria-hidden="true" />}
+            {connected ? t("history.connectedBadge") : t("history.notConnectedBadge")}
+          </span>
+        </div>
+
+        <div className={fields.length > 1 ? "mt-4 grid gap-2.5 sm:grid-cols-2" : "mt-4"}>
+          {fields.map((field) => (
+            <div key={field.id}>
+              <label
+                htmlFor={field.id}
+                className="block text-[11px] font-medium text-stone-600 dark:text-zinc-300"
+              >
+                {field.label}
+              </label>
+              <input
+                id={field.id}
+                type={field.type}
+                value={field.value}
+                onChange={(e) => field.onChange(e.target.value)}
+                placeholder={field.placeholder}
+                className="mt-1 w-full rounded-xl border border-line bg-white px-3 py-2 text-xs text-ink focus:border-brand focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <button
+        type="button"
+        data-testid={connectTestId}
+        disabled={busy}
+        onClick={onConnect}
+        className="mt-4 inline-flex w-fit items-center gap-1.5 rounded-full bg-ink px-4 py-2 text-xs font-semibold text-white transition hover:bg-stone-800 disabled:opacity-50 dark:bg-[#0A66FF] dark:hover:bg-blue-600"
+      >
+        {connected ? t("history.updateConnectionButton") : t("history.connectButton")} {ctaName}
+      </button>
+    </div>
+  );
+}
+
 export function HistorySettingsView({
   meetings,
   connectors,
@@ -206,16 +308,19 @@ export function HistorySettingsView({
   const { setLanguage, t } = useI18n();
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmDeleteMeetingId, setConfirmDeleteMeetingId] = useState<string | null>(null);
+  const [confirmDeleteConnectorId, setConfirmDeleteConnectorId] = useState<string | null>(null);
   const [resetBusy, setResetBusy] = useState(false);
   const [activeSection, setActiveSection] = useState<SectionFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<MeetingSearchResult[] | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   const [settingsDraft, setSettingsDraft] = useState<AppSettings>(settings);
   const [byokSecretValue, setByokSecretValue] = useState("");
   const [openRouterKeyValue, setOpenRouterKeyValue] = useState("");
   const [groqKeyValue, setGroqKeyValue] = useState("");
   const [settingsFeedback, setSettingsFeedback] = useState<string | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
 
   const [bundleBusy, setBundleBusy] = useState(false);
   const [uninstallBusy, setUninstallBusy] = useState(false);
@@ -267,6 +372,7 @@ export function HistorySettingsView({
 
   const handleSearchChange = (value: string) => {
     setSearchQuery(value);
+    setSearchError(null);
     if (searchDebounceRef.current !== null) {
       window.clearTimeout(searchDebounceRef.current);
       searchDebounceRef.current = null;
@@ -278,11 +384,17 @@ export function HistorySettingsView({
     }
     searchDebounceRef.current = window.setTimeout(() => {
       searchDebounceRef.current = null;
-      void onSearchMeetings(value).then((hits) => {
-        if (seq === searchSeqRef.current) {
-          setSearchHits(hits);
-        }
-      });
+      void onSearchMeetings(value)
+        .then((hits) => {
+          if (seq === searchSeqRef.current) {
+            setSearchHits(hits);
+          }
+        })
+        .catch((err: unknown) => {
+          if (seq === searchSeqRef.current) {
+            setSearchError(err instanceof Error ? err.message : String(err));
+          }
+        });
     }, 180);
   };
 
@@ -316,6 +428,7 @@ export function HistorySettingsView({
     }
     setBundleBusy(true);
     setSettingsFeedback(null);
+    setSettingsError(null);
     setUninstallFeedback(null);
     try {
       const updated = await onProvisionLocalRuntime(
@@ -324,7 +437,7 @@ export function HistorySettingsView({
       setLocalRuntime(updated);
       setSettingsFeedback(updated.status_message);
     } catch (err) {
-      setSettingsFeedback(err instanceof Error ? err.message : String(err));
+      setSettingsError(err instanceof Error ? err.message : String(err));
     } finally {
       setBundleBusy(false);
     }
@@ -336,6 +449,7 @@ export function HistorySettingsView({
     }
     setUninstallBusy(true);
     setSettingsFeedback(null);
+    setSettingsError(null);
     try {
       const receipt = await onUninstallLocalRuntime();
       setLocalRuntime(receipt.runtime_status);
@@ -347,7 +461,7 @@ export function HistorySettingsView({
         })
       );
     } catch (err) {
-      setSettingsFeedback(err instanceof Error ? err.message : String(err));
+      setSettingsError(err instanceof Error ? err.message : String(err));
     } finally {
       setUninstallBusy(false);
     }
@@ -356,43 +470,56 @@ export function HistorySettingsView({
   const handleSaveSettingsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSettingsFeedback(null);
+    setSettingsError(null);
+    const previousDraft = settingsDraft;
     let nextSettings = { ...settingsDraft };
 
-    if (byokSecretValue.trim()) {
-      const secretKey = nextSettings.byok_secret_key?.trim() || "byok_api_key";
-      await onSaveSecret(secretKey, byokSecretValue.trim());
-      nextSettings = { ...nextSettings, byok_secret_key: secretKey };
-      setByokSecretValue("");
-    }
-    if (openRouterKeyValue.trim()) {
-      await onSaveSecret("openrouter_api_key", openRouterKeyValue.trim());
-      setOpenRouterKeyValue("");
-    }
-    if (groqKeyValue.trim()) {
-      await onSaveSecret("groq_api_key", groqKeyValue.trim());
-      setGroqKeyValue("");
-    }
+    try {
+      if (byokSecretValue.trim()) {
+        const secretKey = nextSettings.byok_secret_key?.trim() || "byok_api_key";
+        await onSaveSecret(secretKey, byokSecretValue.trim());
+        nextSettings = { ...nextSettings, byok_secret_key: secretKey };
+        setByokSecretValue("");
+      }
+      if (openRouterKeyValue.trim()) {
+        await onSaveSecret("openrouter_api_key", openRouterKeyValue.trim());
+        setOpenRouterKeyValue("");
+      }
+      if (groqKeyValue.trim()) {
+        await onSaveSecret("groq_api_key", groqKeyValue.trim());
+        setGroqKeyValue("");
+      }
 
-    await onSaveSettings(nextSettings);
-    setSettingsFeedback(t("history.settingsSaved"));
+      await onSaveSettings(nextSettings);
+      setSettingsFeedback(t("history.settingsSaved"));
+    } catch (err) {
+      setSettingsDraft(previousDraft);
+      setSettingsError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleSaveConnectorSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setConnectorFeedback(null);
-    if (connSecretKey.trim() && connSecretValue.trim()) {
-      await onSaveSecret(connSecretKey.trim(), connSecretValue.trim());
-      setConnSecretValue("");
+    try {
+      if (connSecretKey.trim() && connSecretValue.trim()) {
+        await onSaveSecret(connSecretKey.trim(), connSecretValue.trim());
+        setConnSecretValue("");
+      }
+      await onSaveConnector({
+        id: connId.trim(),
+        connector_type: connType,
+        name: connName.trim(),
+        config_json: connConfigJson,
+        enabled: true,
+        auto_dispatch: connAutoDispatch,
+      });
+      setConnectorFeedback(
+        t("history.connectorSaved", { name: connName.trim() })
+      );
+    } catch (err) {
+      setConnectorFeedback(err instanceof Error ? err.message : String(err));
     }
-    await onSaveConnector({
-      id: connId.trim(),
-      connector_type: connType,
-      name: connName.trim(),
-      config_json: connConfigJson,
-      enabled: true,
-      auto_dispatch: connAutoDispatch,
-    });
-    setConnectorFeedback(`Saved connector '${connName.trim()}'.`);
   };
 
   const handleTestConnector = async (connectorId: string) => {
@@ -427,7 +554,9 @@ export function HistorySettingsView({
           auto_dispatch: false,
         });
         setSlackWebhookUrl("");
-        setConnectorFeedback("Slack connected and webhook saved in macOS Keychain.");
+        setConnectorFeedback(
+          t("history.connectorConnected", { name: "Slack" })
+        );
       } else if (cardId === "teams") {
         const url = teamsWebhookUrl.trim();
         if (!url) {
@@ -444,7 +573,9 @@ export function HistorySettingsView({
           auto_dispatch: false,
         });
         setTeamsWebhookUrl("");
-        setConnectorFeedback("Microsoft Teams connected and webhook saved in macOS Keychain.");
+        setConnectorFeedback(
+          t("history.connectorConnected", { name: "Microsoft Teams" })
+        );
       } else if (cardId === "gmail") {
         const email = gmailEmail.trim();
         const password = gmailAppPassword.trim();
@@ -470,7 +601,9 @@ export function HistorySettingsView({
           auto_dispatch: false,
         });
         setGmailAppPassword("");
-        setConnectorFeedback(`Gmail (${email}) connected and password saved in macOS Keychain.`);
+        setConnectorFeedback(
+          t("history.connectorConnectedEmail", { name: "Gmail", email })
+        );
       } else {
         const email = outlookEmail.trim();
         const password = outlookAppPassword.trim();
@@ -496,16 +629,25 @@ export function HistorySettingsView({
           auto_dispatch: false,
         });
         setOutlookAppPassword("");
-        setConnectorFeedback(`Outlook (${email}) connected and password saved in macOS Keychain.`);
+        setConnectorFeedback(
+          t("history.connectorConnectedEmail", { name: "Outlook", email })
+        );
       }
+    } catch (err) {
+      setConnectorFeedback(err instanceof Error ? err.message : String(err));
     } finally {
       setVisualBusyId(null);
     }
   };
 
   const handleTestAudio = async () => {
-    const report = await onTestAudio();
-    setAudioReport(report);
+    setSettingsError(null);
+    try {
+      const report = await onTestAudio();
+      setAudioReport(report);
+    } catch (err) {
+      setSettingsError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleTestLlm = async () => {
@@ -562,7 +704,7 @@ export function HistorySettingsView({
             <button
               type="button"
               onClick={onOpenTour}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#0A66FF]/35 bg-[#0A66FF]/10 px-3 py-1.5 text-xs font-medium text-[#0A66FF] hover:bg-[#0A66FF]/15 dark:text-sky-300"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-brand/35 bg-brand/10 px-3 py-1.5 text-xs font-medium text-brand hover:bg-brand/15 dark:text-sky-300"
             >
               <Compass className="h-3.5 w-3.5" aria-hidden="true" />
               {t("history.replayTour")}
@@ -580,7 +722,7 @@ export function HistorySettingsView({
       </div>
 
       {showSection("history") && (
-        <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+        <section className="rounded-3xl border border-line bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
               {t("history.meetingHistoryTitle")}
@@ -600,6 +742,12 @@ export function HistorySettingsView({
               />
             </div>
           </div>
+
+          {searchError && (
+            <p className="mt-2 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-300">
+              {searchError}
+            </p>
+          )}
 
           <ul className="mt-4 divide-y divide-stone-100 dark:divide-zinc-800">
             {displayedMeetings.length === 0 ? (
@@ -624,9 +772,7 @@ export function HistorySettingsView({
                         </p>
                       )}
                     </div>
-                    <span className="shrink-0 rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-medium text-stone-700 dark:bg-zinc-800 dark:text-zinc-300">
-                      {t(`status.${meeting.status}`)}
-                    </span>
+                    <StatusBadge status={meeting.status} variant="plain" />
                   </button>
                   {onDeleteMeeting && (
                     confirmDeleteMeetingId === meeting.id ? (
@@ -665,7 +811,7 @@ export function HistorySettingsView({
       )}
 
       {showSection("ai") && (
-        <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+        <section className="rounded-3xl border border-line bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-stone-900 dark:text-zinc-100">
@@ -801,7 +947,7 @@ export function HistorySettingsView({
                 </div>
                 <div className="h-1.5 w-full overflow-hidden rounded-full bg-stone-200 dark:bg-zinc-800">
                   <div
-                    className="h-full bg-gradient-to-r from-[#0A66FF] to-teal-500 transition-all duration-300"
+                    className="h-full bg-gradient-to-r from-brand to-teal-500 transition-all duration-300"
                     style={{ width: `${runtimeProgress.percent}%` }}
                   />
                 </div>
@@ -839,18 +985,20 @@ export function HistorySettingsView({
           )}
 
           {audioReport && (
-            <p
-              data-testid="audio-diagnostic-feedback"
-              className="mt-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-700 dark:text-emerald-200"
+            <div
+              data-testid="audio-diagnostic-report"
+              className="mt-3 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs text-stone-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
             >
-              {audioReport.message}
-            </p>
+              <p className="font-medium text-stone-900 dark:text-zinc-100">
+                {audioReport.message}
+              </p>
+            </div>
           )}
 
           {permissionsStatus && (
             <div
               data-testid="macos-permissions-card"
-              className="mt-4 rounded-xl border border-stone-200 bg-stone-50/70 p-4 dark:border-zinc-800 dark:bg-zinc-950/60"
+              className="mt-4 rounded-xl border border-line bg-stone-50/70 p-4 dark:border-zinc-800 dark:bg-zinc-950/60"
             >
               <p className="text-xs font-semibold text-stone-900 dark:text-zinc-100">
                 {t("history.permissionsCardTitle")}
@@ -872,45 +1020,42 @@ export function HistorySettingsView({
                   return (
                     <div
                       key={permKey}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-[11px] dark:border-zinc-800 dark:bg-zinc-900"
+                      className="rounded-lg border border-stone-200 bg-white text-[11px] dark:border-zinc-800 dark:bg-zinc-900"
                     >
-                      <div className="min-w-0">
-                        <p className="truncate font-medium text-stone-800 dark:text-zinc-200">
-                          {label}
-                        </p>
-                        <span
-                          className={
-                            granted
-                              ? "text-[10px] font-semibold text-emerald-600 dark:text-emerald-400"
-                              : "text-[10px] text-amber-600 dark:text-amber-400"
-                          }
-                        >
-                          {granted ? t("onboarding.permGranted") : t("onboarding.permPending")}
-                        </span>
+                      <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+                        <div className="min-w-0">
+                          <p className="truncate font-medium text-stone-800 dark:text-zinc-200">
+                            {label}
+                          </p>
+                          <span
+                            className={
+                              granted
+                                ? "text-[10px] font-semibold text-emerald-600 dark:text-emerald-400"
+                                : "text-[10px] text-amber-600 dark:text-amber-400"
+                            }
+                          >
+                            {granted ? t("onboarding.permGranted") : t("onboarding.permPending")}
+                          </span>
+                        </div>
+                        {!granted && onRequestPermission && (
+                          <button
+                            type="button"
+                            onClick={() => void onRequestPermission(permKey)}
+                            className="shrink-0 rounded-md bg-brand/10 px-2 py-1 text-[10px] font-semibold text-brand hover:bg-brand/20 dark:text-sky-300"
+                          >
+                            {t("onboarding.permGrantOnce")}
+                          </button>
+                        )}
                       </div>
-                      {!granted && onRequestPermission && (
-                        <button
-                          type="button"
-                          onClick={() => void onRequestPermission(permKey)}
-                          className="shrink-0 rounded-md bg-[#0A66FF]/10 px-2 py-1 text-[10px] font-semibold text-[#0A66FF] hover:bg-[#0A66FF]/20 dark:text-sky-300"
-                        >
-                          {t("onboarding.permGrantOnce")}
-                        </button>
+                      {permKey === "screen_recording" && (
+                        <p className="border-t border-stone-100 px-2.5 py-1.5 text-[10px] leading-snug text-stone-500 dark:border-zinc-800 dark:text-zinc-400">
+                          {t("onboarding.screenRecordingRestartHint")}
+                        </p>
                       )}
                     </div>
                   );
                 })}
               </div>
-            </div>
-          )}
-          {audioReport && (
-            <div
-              data-testid="audio-diagnostic-report"
-              className="mt-3 rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs text-stone-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
-            >
-              <p className="font-medium text-stone-900 dark:text-zinc-100">
-                {audioReport.message}
-              </p>
             </div>
           )}
 
@@ -1016,7 +1161,7 @@ export function HistorySettingsView({
               </select>
             </div>
 
-            <details className="sm:col-span-2 rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+            <details className="sm:col-span-2 rounded-2xl border border-line bg-paper p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
               <summary className="cursor-pointer select-none text-xs font-semibold text-stone-800 dark:text-zinc-200">
                 {t("history.advancedAiToggle")}{" "}
                 <span className="ml-1 font-normal text-stone-500 dark:text-zinc-400">
@@ -1072,8 +1217,8 @@ export function HistorySettingsView({
                     }
                     className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   >
-                    <option value="large-v3-turbo-q5">High Accuracy (Recommended)</option>
-                    <option value="small-q5">Fast & Lightweight</option>
+                    <option value="large-v3-turbo-q5">{t("history.sttModelHighAccuracy")}</option>
+                    <option value="small-q5">{t("history.sttModelFast")}</option>
                   </select>
                 </div>
 
@@ -1096,11 +1241,11 @@ export function HistorySettingsView({
                     className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   >
                     <option value="bundled_local">{t("history.sttBundledLocal")}</option>
-                    <option value="whisper_cpp">whisper.cpp</option>
-                    <option value="mlx_whisper">mlx-whisper (Apple Silicon)</option>
-                    <option value="groq_whisper">Groq Whisper Turbo (Cloud)</option>
-                    <option value="openai_whisper">OpenAI Whisper (Cloud)</option>
-                    <option value="mock">Deterministic Mock STT</option>
+                    <option value="whisper_cpp">{t("history.sttWhisperCpp")}</option>
+                    <option value="mlx_whisper">{t("history.sttMlxWhisper")}</option>
+                    <option value="groq_whisper">{t("history.sttGroqWhisper")}</option>
+                    <option value="openai_whisper">{t("history.sttOpenAiWhisper")}</option>
+                    <option value="mock">{t("history.sttMock")}</option>
                   </select>
                 </div>
 
@@ -1122,10 +1267,10 @@ export function HistorySettingsView({
                     }
                     className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   >
-                    <option value="ollama">Local Ollama</option>
-                    <option value="openrouter">OpenRouter (Free / Cloud)</option>
-                    <option value="llama_server">Local Built-in AI</option>
-                    <option value="remote">Custom OpenAI-Compatible API</option>
+                    <option value="ollama">{t("history.llmLocalOllama")}</option>
+                    <option value="openrouter">{t("history.llmOpenRouter")}</option>
+                    <option value="llama_server">{t("history.llmLocalBuiltIn")}</option>
+                    <option value="remote">{t("history.llmCustomOpenAi")}</option>
                   </select>
                 </div>
 
@@ -1371,6 +1516,15 @@ export function HistorySettingsView({
             </p>
           )}
 
+          {settingsError && (
+            <p
+              role="alert"
+              className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-300"
+            >
+              {settingsError}
+            </p>
+          )}
+
           {onFactoryReset && (
             <div className="mt-5 rounded-xl border border-rose-500/30 bg-rose-500/5 p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1425,13 +1579,13 @@ export function HistorySettingsView({
       )}
 
       {showSection("connectors") && (
-        <section className="space-y-6 rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+        <section className="space-y-6 rounded-3xl border border-line bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-[#0A66FF]/10 text-[#0A66FF]">
+            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-brand/10 text-brand">
               <Plug className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-[#181613] dark:text-zinc-100">
+              <h2 className="text-base font-semibold text-ink dark:text-zinc-100">
                 {t("history.connectorsTitle")}
               </h2>
               <p className="text-xs text-stone-500 dark:text-zinc-400">
@@ -1447,338 +1601,151 @@ export function HistorySettingsView({
             </p>
             <div className="grid gap-4 md:grid-cols-2">
               {/* Slack Visual Card */}
-              {(() => {
-                const slackConnected = connectors.some(
+              <ConnectorCard
+                title="Slack"
+                ctaName="Slack"
+                description={t("history.slackDesc")}
+                icon={Hash}
+                brandClassName="bg-[#4A154B]"
+                hoverBorderClassName="hover:border-[#4A154B]/40"
+                connected={connectors.some(
                   (c) =>
                     c.enabled &&
                     (c.connector_type === "slack_webhook" ||
                       c.id === "conn-slack-team")
-                );
-                return (
-                  <div className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 transition hover:border-[#4A154B]/40 dark:border-zinc-800 dark:bg-zinc-950/60">
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5">
-                          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#4A154B] text-white shadow-xs">
-                            <Hash className="h-4 w-4" aria-hidden="true" />
-                          </span>
-                          <div>
-                            <h3 className="text-sm font-semibold text-[#181613] dark:text-zinc-100">
-                              Slack
-                            </h3>
-                            <p className="text-[11px] text-stone-500 dark:text-zinc-400">
-                              {t("history.slackDesc")}
-                            </p>
-                          </div>
-                        </div>
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                            slackConnected
-                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                              : "bg-stone-200/80 text-stone-600 dark:bg-zinc-800 dark:text-zinc-400"
-                          }`}
-                        >
-                          {slackConnected && <Check className="h-3 w-3" aria-hidden="true" />}
-                          {slackConnected
-                            ? t("history.connectedBadge")
-                            : t("history.notConnectedBadge")}
-                        </span>
-                      </div>
-
-                      <div className="mt-4">
-                        <label
-                          htmlFor="visual-slack-webhook"
-                          className="block text-[11px] font-medium text-stone-600 dark:text-zinc-300"
-                        >
-                          Slack {t("history.webhookUrlLabel")}
-                        </label>
-                        <input
-                          id="visual-slack-webhook"
-                          type="url"
-                          value={slackWebhookUrl}
-                          onChange={(e) => setSlackWebhookUrl(e.target.value)}
-                          placeholder="https://hooks.slack.com/services/..."
-                          className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-2 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                        />
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      data-testid="visual-connect-slack"
-                      disabled={visualBusyId === "slack"}
-                      onClick={() => void handleVisualConnect("slack")}
-                      className="mt-4 inline-flex w-fit items-center gap-1.5 rounded-full bg-[#181613] px-4 py-2 text-xs font-semibold text-white transition hover:bg-stone-800 disabled:opacity-50 dark:bg-[#0A66FF] dark:hover:bg-blue-600"
-                    >
-                      {slackConnected
-                        ? t("history.updateConnectionButton")
-                        : t("history.connectButton")}{" "}
-                      Slack
-                    </button>
-                  </div>
-                );
-              })()}
+                )}
+                fields={[
+                  {
+                    id: "visual-slack-webhook",
+                    type: "url",
+                    label: `Slack ${t("history.webhookUrlLabel")}`,
+                    value: slackWebhookUrl,
+                    onChange: setSlackWebhookUrl,
+                    placeholder: "https://hooks.slack.com/services/...",
+                  },
+                ]}
+                connectTestId="visual-connect-slack"
+                busy={visualBusyId === "slack"}
+                onConnect={() => void handleVisualConnect("slack")}
+              />
 
               {/* Microsoft Teams Visual Card */}
-              {(() => {
-                const teamsConnected = connectors.some(
+              <ConnectorCard
+                title="Microsoft Teams"
+                ctaName="Teams"
+                description={t("history.teamsDesc")}
+                icon={MessageSquare}
+                brandClassName="bg-[#5B5FC7]"
+                hoverBorderClassName="hover:border-[#5B5FC7]/40"
+                connected={connectors.some(
                   (c) =>
                     c.enabled &&
                     (c.connector_type === "teams_webhook" ||
                       c.id === "conn-teams-channel")
-                );
-                return (
-                  <div className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 transition hover:border-[#5B5FC7]/40 dark:border-zinc-800 dark:bg-zinc-950/60">
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5">
-                          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#5B5FC7] text-white shadow-xs">
-                            <MessageSquare className="h-4 w-4" aria-hidden="true" />
-                          </span>
-                          <div>
-                            <h3 className="text-sm font-semibold text-[#181613] dark:text-zinc-100">
-                              Microsoft Teams
-                            </h3>
-                            <p className="text-[11px] text-stone-500 dark:text-zinc-400">
-                              {t("history.teamsDesc")}
-                            </p>
-                          </div>
-                        </div>
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                            teamsConnected
-                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                              : "bg-stone-200/80 text-stone-600 dark:bg-zinc-800 dark:text-zinc-400"
-                          }`}
-                        >
-                          {teamsConnected && <Check className="h-3 w-3" aria-hidden="true" />}
-                          {teamsConnected
-                            ? t("history.connectedBadge")
-                            : t("history.notConnectedBadge")}
-                        </span>
-                      </div>
-
-                      <div className="mt-4">
-                        <label
-                          htmlFor="visual-teams-webhook"
-                          className="block text-[11px] font-medium text-stone-600 dark:text-zinc-300"
-                        >
-                          Teams {t("history.webhookUrlLabel")}
-                        </label>
-                        <input
-                          id="visual-teams-webhook"
-                          type="url"
-                          value={teamsWebhookUrl}
-                          onChange={(e) => setTeamsWebhookUrl(e.target.value)}
-                          placeholder="https://outlook.office.com/webhook/..."
-                          className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-2 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                        />
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      data-testid="visual-connect-teams"
-                      disabled={visualBusyId === "teams"}
-                      onClick={() => void handleVisualConnect("teams")}
-                      className="mt-4 inline-flex w-fit items-center gap-1.5 rounded-full bg-[#181613] px-4 py-2 text-xs font-semibold text-white transition hover:bg-stone-800 disabled:opacity-50 dark:bg-[#0A66FF] dark:hover:bg-blue-600"
-                    >
-                      {teamsConnected
-                        ? t("history.updateConnectionButton")
-                        : t("history.connectButton")}{" "}
-                      Teams
-                    </button>
-                  </div>
-                );
-              })()}
+                )}
+                fields={[
+                  {
+                    id: "visual-teams-webhook",
+                    type: "url",
+                    label: `Teams ${t("history.webhookUrlLabel")}`,
+                    value: teamsWebhookUrl,
+                    onChange: setTeamsWebhookUrl,
+                    placeholder: "https://outlook.office.com/webhook/...",
+                  },
+                ]}
+                connectTestId="visual-connect-teams"
+                busy={visualBusyId === "teams"}
+                onConnect={() => void handleVisualConnect("teams")}
+              />
 
               {/* Gmail Visual Card */}
-              {(() => {
-                const gmailConnected = connectors.some(
+              <ConnectorCard
+                title="Gmail"
+                ctaName="Gmail"
+                description={t("history.gmailDesc")}
+                icon={Mail}
+                brandClassName="bg-[#EA4335]"
+                hoverBorderClassName="hover:border-[#EA4335]/40"
+                connected={connectors.some(
                   (c) =>
                     c.enabled &&
                     (c.id === "conn-gmail-smtp" ||
                       (c.connector_type === "smtp" &&
                         c.name.toLowerCase().includes("gmail")))
-                );
-                return (
-                  <div className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 transition hover:border-[#EA4335]/40 dark:border-zinc-800 dark:bg-zinc-950/60">
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5">
-                          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#EA4335] text-white shadow-xs">
-                            <Mail className="h-4 w-4" aria-hidden="true" />
-                          </span>
-                          <div>
-                            <h3 className="text-sm font-semibold text-[#181613] dark:text-zinc-100">
-                              Gmail
-                            </h3>
-                            <p className="text-[11px] text-stone-500 dark:text-zinc-400">
-                              {t("history.gmailDesc")}
-                            </p>
-                          </div>
-                        </div>
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                            gmailConnected
-                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                              : "bg-stone-200/80 text-stone-600 dark:bg-zinc-800 dark:text-zinc-400"
-                          }`}
-                        >
-                          {gmailConnected && <Check className="h-3 w-3" aria-hidden="true" />}
-                          {gmailConnected
-                            ? t("history.connectedBadge")
-                            : t("history.notConnectedBadge")}
-                        </span>
-                      </div>
-
-                      <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
-                        <div>
-                          <label
-                            htmlFor="visual-gmail-email"
-                            className="block text-[11px] font-medium text-stone-600 dark:text-zinc-300"
-                          >
-                            Gmail {t("history.emailLabel")}
-                          </label>
-                          <input
-                            id="visual-gmail-email"
-                            type="email"
-                            value={gmailEmail}
-                            onChange={(e) => setGmailEmail(e.target.value)}
-                            placeholder="you@gmail.com"
-                            className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-2 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                          />
-                        </div>
-                        <div>
-                          <label
-                            htmlFor="visual-gmail-password"
-                            className="block text-[11px] font-medium text-stone-600 dark:text-zinc-300"
-                          >
-                            Gmail {t("history.appPasswordLabel")}
-                          </label>
-                          <input
-                            id="visual-gmail-password"
-                            type="password"
-                            value={gmailAppPassword}
-                            onChange={(e) => setGmailAppPassword(e.target.value)}
-                            placeholder="xxxx xxxx xxxx xxxx"
-                            className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-2 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      data-testid="visual-connect-gmail"
-                      disabled={visualBusyId === "gmail"}
-                      onClick={() => void handleVisualConnect("gmail")}
-                      className="mt-4 inline-flex w-fit items-center gap-1.5 rounded-full bg-[#181613] px-4 py-2 text-xs font-semibold text-white transition hover:bg-stone-800 disabled:opacity-50 dark:bg-[#0A66FF] dark:hover:bg-blue-600"
-                    >
-                      {gmailConnected
-                        ? t("history.updateConnectionButton")
-                        : t("history.connectButton")}{" "}
-                      Gmail
-                    </button>
-                  </div>
-                );
-              })()}
+                )}
+                fields={[
+                  {
+                    id: "visual-gmail-email",
+                    type: "email",
+                    label: `Gmail ${t("history.emailLabel")}`,
+                    value: gmailEmail,
+                    onChange: setGmailEmail,
+                    placeholder: "you@gmail.com",
+                  },
+                  {
+                    id: "visual-gmail-password",
+                    type: "password",
+                    label: `Gmail ${t("history.appPasswordLabel")}`,
+                    value: gmailAppPassword,
+                    onChange: setGmailAppPassword,
+                    placeholder: "xxxx xxxx xxxx xxxx",
+                  },
+                ]}
+                connectTestId="visual-connect-gmail"
+                busy={visualBusyId === "gmail"}
+                onConnect={() => void handleVisualConnect("gmail")}
+              />
 
               {/* Outlook Visual Card */}
-              {(() => {
-                const outlookConnected = connectors.some(
+              <ConnectorCard
+                title="Outlook"
+                ctaName="Outlook"
+                description={t("history.outlookDesc")}
+                icon={Mail}
+                brandClassName="bg-[#0078D4]"
+                hoverBorderClassName="hover:border-[#0078D4]/40"
+                connected={connectors.some(
                   (c) =>
                     c.enabled &&
                     (c.id === "conn-outlook-smtp" ||
                       (c.connector_type === "smtp" &&
                         c.name.toLowerCase().includes("outlook")))
-                );
-                return (
-                  <div className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 transition hover:border-[#0078D4]/40 dark:border-zinc-800 dark:bg-zinc-950/60">
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5">
-                          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0078D4] text-white shadow-xs">
-                            <Mail className="h-4 w-4" aria-hidden="true" />
-                          </span>
-                          <div>
-                            <h3 className="text-sm font-semibold text-[#181613] dark:text-zinc-100">
-                              Outlook
-                            </h3>
-                            <p className="text-[11px] text-stone-500 dark:text-zinc-400">
-                              {t("history.outlookDesc")}
-                            </p>
-                          </div>
-                        </div>
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                            outlookConnected
-                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                              : "bg-stone-200/80 text-stone-600 dark:bg-zinc-800 dark:text-zinc-400"
-                          }`}
-                        >
-                          {outlookConnected && <Check className="h-3 w-3" aria-hidden="true" />}
-                          {outlookConnected
-                            ? t("history.connectedBadge")
-                            : t("history.notConnectedBadge")}
-                        </span>
-                      </div>
-
-                      <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
-                        <div>
-                          <label
-                            htmlFor="visual-outlook-email"
-                            className="block text-[11px] font-medium text-stone-600 dark:text-zinc-300"
-                          >
-                            Outlook {t("history.emailLabel")}
-                          </label>
-                          <input
-                            id="visual-outlook-email"
-                            type="email"
-                            value={outlookEmail}
-                            onChange={(e) => setOutlookEmail(e.target.value)}
-                            placeholder="you@company.com"
-                            className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-2 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                          />
-                        </div>
-                        <div>
-                          <label
-                            htmlFor="visual-outlook-password"
-                            className="block text-[11px] font-medium text-stone-600 dark:text-zinc-300"
-                          >
-                            Outlook {t("history.appPasswordLabel")}
-                          </label>
-                          <input
-                            id="visual-outlook-password"
-                            type="password"
-                            value={outlookAppPassword}
-                            onChange={(e) => setOutlookAppPassword(e.target.value)}
-                            placeholder="App password"
-                            className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-2 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      data-testid="visual-connect-outlook"
-                      disabled={visualBusyId === "outlook"}
-                      onClick={() => void handleVisualConnect("outlook")}
-                      className="mt-4 inline-flex w-fit items-center gap-1.5 rounded-full bg-[#181613] px-4 py-2 text-xs font-semibold text-white transition hover:bg-stone-800 disabled:opacity-50 dark:bg-[#0A66FF] dark:hover:bg-blue-600"
-                    >
-                      {outlookConnected
-                        ? t("history.updateConnectionButton")
-                        : t("history.connectButton")}{" "}
-                      Outlook
-                    </button>
-                  </div>
-                );
-              })()}
+                )}
+                fields={[
+                  {
+                    id: "visual-outlook-email",
+                    type: "email",
+                    label: `Outlook ${t("history.emailLabel")}`,
+                    value: outlookEmail,
+                    onChange: setOutlookEmail,
+                    placeholder: "you@company.com",
+                  },
+                  {
+                    id: "visual-outlook-password",
+                    type: "password",
+                    label: `Outlook ${t("history.appPasswordLabel")}`,
+                    value: outlookAppPassword,
+                    onChange: setOutlookAppPassword,
+                    placeholder: "App password",
+                  },
+                ]}
+                connectTestId="visual-connect-outlook"
+                busy={visualBusyId === "outlook"}
+                onConnect={() => void handleVisualConnect("outlook")}
+              />
             </div>
           </div>
 
-          <details className="rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+          {connectorFeedback && (
+            <p
+              data-testid="connector-feedback"
+              className="rounded-lg bg-stone-100 px-3 py-2 text-xs text-stone-700 dark:bg-zinc-800 dark:text-zinc-200"
+            >
+              {connectorFeedback}
+            </p>
+          )}
+
+          <details className="rounded-2xl border border-line bg-paper p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
             <summary className="cursor-pointer select-none text-xs font-semibold text-stone-800 dark:text-zinc-200">
               {t("history.customConnectorsToggle")}
             </summary>
@@ -1802,27 +1769,42 @@ export function HistorySettingsView({
                     >
                       {t("history.testConnection")}
                     </button>
-                    <button
-                      type="button"
-                      aria-label={`Delete ${c.name}`}
-                      onClick={() => void onDeleteConnector(c.id)}
-                      className="rounded-lg border border-stone-200 p-1.5 text-stone-500 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-red-500/10 dark:hover:text-red-400"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
+                    {confirmDeleteConnectorId === c.id ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          data-testid={`confirm-delete-connector-${c.id}`}
+                          onClick={() => {
+                            setConfirmDeleteConnectorId(null);
+                            void onDeleteConnector(c.id);
+                          }}
+                          className="rounded-lg bg-rose-600 px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-500"
+                        >
+                          {t("common.confirmDelete")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteConnectorId(null)}
+                          className="rounded-lg border border-stone-200 px-2 py-1.5 text-[11px] font-medium text-stone-600 hover:bg-stone-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                        >
+                          {t("common.cancel")}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={t("history.deleteConnectorAria", { name: c.name })}
+                        data-testid={`delete-connector-${c.id}`}
+                        onClick={() => setConfirmDeleteConnectorId(c.id)}
+                        className="rounded-lg border border-stone-200 p-1.5 text-stone-500 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-red-500/10 dark:hover:text-red-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 </li>
               ))}
             </ul>
-
-            {connectorFeedback && (
-              <p
-                data-testid="connector-feedback"
-                className="mt-3 rounded-lg bg-stone-100 px-3 py-2 text-xs text-stone-700 dark:bg-zinc-800 dark:text-zinc-200"
-              >
-                {connectorFeedback}
-              </p>
-            )}
 
             <div className="mt-4 border-t border-stone-100 pt-4 dark:border-zinc-800">
               <p className="text-[11px] font-semibold tracking-wide text-stone-500 uppercase dark:text-zinc-400">

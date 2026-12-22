@@ -1,0 +1,119 @@
+{
+  "now": "2026-10-07T09:00:00+02:00",
+  "weekday": "Wednesday",
+  "cases": [
+    {
+      "id": "en-sales",
+      "lang": "en",
+      "notes": "- Decided: offer Northwind a 3-month pilot\n- I send the security packet by Friday",
+      "segments": [
+        ["me", "Thanks for joining. Can you tell me what is blocking the rollout?"],
+        ["others", "Mostly security. Our team needs your security packet before they approve anything."],
+        ["me", "Understood. I will send it over by Friday."],
+        ["others", "Good. Then we agree to start with a three month pilot."],
+        ["others", "I will share the list of pilot users early next week."],
+        ["me", "Perfect. Let's meet next Monday at ten to review it."]
+      ],
+      "decisions": [["pilot"]],
+      "actions": [
+        {"keys": [["security"]], "owner": "me"},
+        {"keys": [["user", "list"]], "owner": "other"}
+      ],
+      "event_starts": "2026-10-12T10:00"
+    },
+    {
+      "id": "en-sprint",
+      "lang": "en",
+      "notes": "",
+      "segments": [
+        ["me", "The crash on startup is still the top problem."],
+        ["others", "I can fix it today, it is a null settings file."],
+        ["me", "Great. We will drop the Windows build from this release."],
+        ["others", "Agreed, Windows moves to the next one."],
+        ["me", "I will write the release notes tomorrow."],
+        ["others", "And someone should update the onboarding screenshots, no idea who yet."]
+      ],
+      "decisions": [["windows"]],
+      "actions": [
+        {"keys": [["crash", "settings", "startup"]], "owner": "other"},
+        {"keys": [["release notes"]], "owner": "me"},
+        {"keys": [["screenshot"]], "owner": "unassigned"}
+      ]
+    },
+    {
+      "id": "en-noise",
+      "lang": "en",
+      "notes": "",
+      "segments": [
+        ["me", "Testing, testing, one two three."],
+        ["others", "I can hear you. Did you watch the match yesterday?"],
+        ["me", "I did, what a game. The weather was awful though."],
+        ["others", "It really was. Anyway, nothing new on my side."],
+        ["me", "Same here. Talk soon."]
+      ],
+      "decisions": [],
+      "actions": []
+    },
+    {
+      "id": "es-presupuesto",
+      "lang": "es",
+      "notes": "- Preparar presupuesto para Acme\n- El cliente no quiere pagar por adelantado",
+      "segments": [
+        ["others", "Necesitamos un presupuesto para cuarenta licencias."],
+        ["me", "Os lo mando el viernes por correo."],
+        ["others", "Una cosa, no podemos pagar nada por adelantado."],
+        ["me", "De acuerdo, entonces facturamos mensualmente."],
+        ["others", "Perfecto. Yo confirmo el número final de usuarios la semana que viene."],
+        ["me", "Nos vemos el lunes que viene a las doce para cerrarlo."]
+      ],
+      "decisions": [["mensual"]],
+      "actions": [
+        {"keys": [["presupuesto"]], "owner": "me"},
+        {"keys": [["usuarios", "licencias"]], "owner": "other"}
+      ],
+      "event_starts": "2026-10-12T12:00"
+    },
+    {
+      "id": "es-producto",
+      "lang": "es",
+      "notes": "",
+      "segments": [
+        ["me", "La exportación a PDF sigue fallando con documentos grandes."],
+        ["others", "La arreglo yo esta semana."],
+        ["me", "Vale. Y decidimos retrasar el lanzamiento a noviembre."],
+        ["others", "Sí, mejor. Alguien tendría que avisar a los clientes del piloto."],
+        ["me", "Aviso yo mañana a los clientes."]
+      ],
+      "decisions": [["noviembre"]],
+      "actions": [
+        {"keys": [["pdf", "exportaci"]], "owner": "other"},
+        {"keys": [["cliente"]], "owner": "me"}
+      ]
+    },
+    {
+      "id": "es-ruido",
+      "lang": "es",
+      "notes": "",
+      "segments": [
+        ["me", "Probando, probando, uno dos tres."],
+        ["others", "Te oigo bien. Qué calor hace hoy."],
+        ["me", "Muchísimo. Bueno, por mi parte no hay novedades."],
+        ["others", "Por la mía tampoco. Hablamos."]
+      ],
+      "decisions": [],
+      "actions": []
+    },
+    {
+      "id": "en-long-30min",
+      "lang": "en",
+      "notes": "- Track the migration decision",
+      "filler_turns": 300,
+      "segments": [
+        ["me", "Final point. We decided to migrate the database to Postgres."],
+        ["others", "Yes. I will prepare the migration plan by Friday."]
+      ],
+      "decisions": [["postgres"]],
+      "actions": [{"keys": [["migration"]], "owner": "other"}]
+    }
+  ]
+}

@@ -177,7 +177,6 @@ def check_phase_v03_p2() -> tuple[bool, dict[str, object]]:
         "v03_p2",
         "v03_p2_",
         [
-            "src/components/AuthGate.tsx",
             "src/components/Sidebar.tsx",
             "src/components/AdminConsoleView.tsx",
             "src/components/OnboardingModal.tsx",
@@ -309,7 +308,6 @@ def main() -> int:
         ok, report = check_phase_v02_p3()
     elif args.check == "v03_p1":
         ok, report = check_phase_rust("v03_p1_", [
-            "src-tauri/src/auth/mod.rs",
             "src-tauri/src/simulator/mod.rs",
             "src-tauri/src/commands.rs",
         ])

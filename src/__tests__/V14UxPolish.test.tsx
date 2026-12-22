@@ -149,9 +149,8 @@ describe("Helpy v1.4 Zero-Leak Notes, Streaming Dictation, Full Deletion & Theme
     }
   });
 
-  it("lets first-run users choose Light or Dark theme on AuthGate & Onboarding Step 1 and keeps macOS Contacts sync strictly opt-in", async () => {
+  it("lets first-run users choose Light or Dark theme on Onboarding Step 1 and keeps macOS Contacts sync strictly opt-in", async () => {
     const client = createInMemoryHelpyClient({
-      initialAuthSession: null,
       onboardingCompleted: false,
       tourCompleted: true,
       seedDemoData: false,
@@ -161,23 +160,6 @@ describe("Helpy v1.4 Zero-Leak Notes, Streaming Dictation, Full Deletion & Theme
     const saveSettingsSpy = vi.spyOn(client, "saveSettings");
 
     render(<App client={client} />);
-
-    // Pre-auth toggle works cleanly on AuthGate
-    const authThemeBtn = await waitFor(() => screen.getByTestId("auth-theme-toggle"));
-    fireEvent.click(authThemeBtn);
-    await waitFor(() => {
-      expect(window.localStorage.getItem("helpy_theme")).toBe("light");
-    });
-
-    // Switch to Account Sign In -> Onboarding Step 1 presents visual Light / Dark / System picker
-    fireEvent.click(screen.getByRole("tab", { name: /Account Sign In/i }));
-    fireEvent.change(screen.getByLabelText(/Email or Username/i), {
-      target: { value: "admin@helpy.ai" },
-    });
-    fireEvent.change(screen.getByLabelText(/Password/i), {
-      target: { value: "admin" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^Sign In$/i }));
 
     const darkPickerBtn = await waitFor(() =>
       screen.getByTestId("onboarding-theme-dark")

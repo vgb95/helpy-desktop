@@ -39,13 +39,13 @@ export function HelpyMascot({
       {showGlow && (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute -inset-2 rounded-full bg-[#0A66FF]/20 blur-md"
+          className="pointer-events-none absolute -inset-2 rounded-full bg-brand/20 blur-md"
         />
       )}
       {showPulseRing && (
         <span
           aria-hidden="true"
-          className="helpy-animate-pulse-ring pointer-events-none absolute -inset-1 rounded-full border border-[#0A66FF]/50"
+          className="helpy-animate-pulse-ring pointer-events-none absolute -inset-1 rounded-full border border-brand/50"
         />
       )}
       <img

@@ -2,15 +2,16 @@
 mod macos {
     use std::ffi::CStr;
     use std::os::raw::{c_char, c_int, c_void};
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     use std::sync::mpsc::{self, Sender};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, Once};
     use std::thread::{self, JoinHandle};
+    use std::time::{Duration, Instant};
 
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{Sample, SampleFormat};
 
-    use crate::audio::wav::{downmix_to_mono, resample_linear};
+    use crate::audio::wav::{downmix_to_mono_into, resample_linear_into};
     use crate::audio::{
         compute_rms, AudioCapturer, AudioFrame, AudioLevels, FRAME_DURATION_MS,
         SAMPLES_PER_FRAME, TARGET_SAMPLE_RATE_HZ,
@@ -18,8 +19,16 @@ mod macos {
     use crate::domain::Speaker;
     use crate::error::{HelpyError, HelpyResult};
 
-    type SckAudioCallback =
-        unsafe extern "C" fn(samples: *const f32, len: usize, user_data: *mut c_void);
+    type SckAudioCallback = unsafe extern "C" fn(
+        samples: *const f32,
+        len: usize,
+        sample_rate: f64,
+        user_data: *mut c_void,
+    );
+
+    /// If ScreenCaptureKit reports running but delivers no audio buffer for this long,
+    /// the system channel is reported inactive instead of pretending to capture.
+    const SCK_AUDIO_WATCHDOG_TIMEOUT_MS: u64 = 5_000;
 
     extern "C" {
         fn helpy_sck_start(
@@ -93,22 +102,124 @@ mod macos {
         }
     }
 
+    /// Reusable conversion buffers for the microphone callback so the realtime
+    /// audio thread does not allocate on every buffer.
+    struct MicProcessor {
+        channels: usize,
+        source_rate: u32,
+        raw: Vec<f32>,
+        mono: Vec<f32>,
+        resampled: Vec<f32>,
+    }
+
+    impl MicProcessor {
+        fn new(channels: usize, source_rate: u32) -> Self {
+            Self {
+                channels,
+                source_rate,
+                raw: Vec::new(),
+                mono: Vec::new(),
+                resampled: Vec::new(),
+            }
+        }
+
+        fn process_f32(&mut self, data: &[f32]) -> &[f32] {
+            downmix_to_mono_into(data, self.channels, &mut self.mono);
+            resample_linear_into(
+                &self.mono,
+                self.source_rate,
+                TARGET_SAMPLE_RATE_HZ,
+                &mut self.resampled,
+            );
+            &self.resampled
+        }
+
+        fn process_i16(&mut self, data: &[i16]) -> &[f32] {
+            self.raw.clear();
+            self.raw.extend(data.iter().map(|&s| s.to_sample::<f32>()));
+            self.process_raw()
+        }
+
+        fn process_u16(&mut self, data: &[u16]) -> &[f32] {
+            self.raw.clear();
+            self.raw.extend(data.iter().map(|&s| s.to_sample::<f32>()));
+            self.process_raw()
+        }
+
+        fn process_raw(&mut self) -> &[f32] {
+            downmix_to_mono_into(&self.raw, self.channels, &mut self.mono);
+            resample_linear_into(
+                &self.mono,
+                self.source_rate,
+                TARGET_SAMPLE_RATE_HZ,
+                &mut self.resampled,
+            );
+            &self.resampled
+        }
+    }
+
+    /// State owned by one ScreenCaptureKit audio callback context.
+    struct SckState {
+        accumulator: FrameAccumulator,
+        /// Reused resampling buffer so the audio callback does not allocate per buffer.
+        scratch: Vec<f32>,
+    }
+
     struct SckCallbackContext {
-        accumulator: Mutex<FrameAccumulator>,
+        state: Mutex<SckState>,
+        frames: Arc<AtomicU64>,
+    }
+
+    /// Tracks whether the system stream is actually delivering audio buffers.
+    struct SckWatchdog {
+        last_frames: u64,
+        last_activity: Instant,
+    }
+
+    /// True when no ScreenCaptureKit audio buffer arrived for `SCK_AUDIO_WATCHDOG_TIMEOUT_MS`.
+    fn sck_audio_watchdog_stalled(idle: Duration) -> bool {
+        idle > Duration::from_millis(SCK_AUDIO_WATCHDOG_TIMEOUT_MS)
+    }
+
+    fn sck_source_sample_rate(sample_rate: f64) -> u32 {
+        if sample_rate.is_finite() && sample_rate > 0.0 {
+            return sample_rate.round() as u32;
+        }
+        static WARNED: Once = Once::new();
+        WARNED.call_once(|| {
+            tracing::warn!(
+                sample_rate,
+                "ScreenCaptureKit reported an invalid sample rate; assuming 16 kHz"
+            );
+        });
+        TARGET_SAMPLE_RATE_HZ
     }
 
     unsafe extern "C" fn sck_audio_trampoline(
         samples: *const f32,
         len: usize,
+        sample_rate: f64,
         user_data: *mut c_void,
     ) {
         if samples.is_null() || len == 0 || user_data.is_null() {
             return;
         }
         let ctx = &*(user_data as *const SckCallbackContext);
+        ctx.frames.fetch_add(1, Ordering::AcqRel);
+
+        let source_rate = sck_source_sample_rate(sample_rate);
         let slice = std::slice::from_raw_parts(samples, len);
-        if let Ok(mut acc) = ctx.accumulator.lock() {
-            acc.push_mono_16khz(slice);
+        if let Ok(mut state) = ctx.state.lock() {
+            let SckState {
+                accumulator,
+                scratch,
+            } = &mut *state;
+            if source_rate == TARGET_SAMPLE_RATE_HZ {
+                accumulator.push_mono_16khz(slice);
+            } else {
+                resample_linear_into(slice, source_rate, TARGET_SAMPLE_RATE_HZ, scratch);
+                accumulator.push_mono_16khz(scratch);
+            }
         }
     }
 
@@ -119,6 +230,12 @@ mod macos {
         running: Arc<AtomicBool>,
         mic_rms_bits: Arc<AtomicU32>,
         system_rms_bits: Arc<AtomicU32>,
+        /// ScreenCaptureKit started successfully and has not been stopped.
+        sck_started: Arc<AtomicBool>,
+        /// Why system audio is unavailable, kept so callers can surface it.
+        system_audio_error: Option<String>,
+        sck_frames: Arc<AtomicU64>,
+        sck_watchdog: Mutex<SckWatchdog>,
         mic_stop_tx: Option<Sender<()>>,
         mic_thread: Option<JoinHandle<()>>,
         sck_ctx_ptr: Option<*mut SckCallbackContext>,
@@ -150,9 +267,54 @@ mod macos {
                 running: Arc::new(AtomicBool::new(false)),
                 mic_rms_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
                 system_rms_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+                sck_started: Arc::new(AtomicBool::new(false)),
+                system_audio_error: None,
+                sck_frames: Arc::new(AtomicU64::new(0)),
+                sck_watchdog: Mutex::new(SckWatchdog {
+                    last_frames: 0,
+                    last_activity: Instant::now(),
+                }),
                 mic_stop_tx: None,
                 mic_thread: None,
                 sck_ctx_ptr: None,
+            }
+        }
+
+        /// Number of ScreenCaptureKit audio buffers received since start (watchdog input).
+        pub fn system_audio_frames(&self) -> u64 {
+            self.sck_frames.load(Ordering::Acquire)
+        }
+
+        /// Reason the system audio channel is unavailable, if ScreenCaptureKit failed.
+        pub fn system_audio_error(&self) -> Option<&str> {
+            self.system_audio_error.as_deref()
+        }
+
+        /// Computes whether the system channel is genuinely capturing right now.
+        fn system_audio_active_now(&self) -> bool {
+            if !self.capture_system_audio || !self.sck_started.load(Ordering::Acquire) {
+                return false;
+            }
+            let running = unsafe { helpy_sck_is_running() };
+            let frames = self.sck_frames.load(Ordering::Acquire);
+            let stalled = match self.sck_watchdog.lock() {
+                Ok(mut watchdog) => {
+                    if watchdog.last_frames != frames {
+                        watchdog.last_frames = frames;
+                        watchdog.last_activity = Instant::now();
+                    }
+                    sck_audio_watchdog_stalled(watchdog.last_activity.elapsed())
+                }
+                Err(_) => false,
+            };
+            running && !stalled
+        }
+
+        fn reset_sck_watchdog(&self) {
+            self.sck_frames.store(0, Ordering::Release);
+            if let Ok(mut watchdog) = self.sck_watchdog.lock() {
+                watchdog.last_frames = 0;
+                watchdog.last_activity = Instant::now();
             }
         }
 
@@ -188,6 +350,13 @@ mod macos {
                     let channels = usize::from(supported.channels().max(1));
                     let sample_rate = supported.sample_rate().0;
                     let sample_format = supported.sample_format();
+                    tracing::info!(
+                        device = %device.name().unwrap_or_else(|_| "unknown".to_string()),
+                        sample_rate,
+                        channels,
+                        format = ?sample_format,
+                        "opened microphone input device"
+                    );
                     let stream_config: cpal::StreamConfig = supported.into();
 
                     let acc = Arc::new(Mutex::new(FrameAccumulator::new(
@@ -203,14 +372,13 @@ mod macos {
                     let stream_res = match sample_format {
                         SampleFormat::F32 => {
                             let acc_c = Arc::clone(&acc);
+                            let mut proc = MicProcessor::new(channels, sample_rate);
                             device.build_input_stream(
                                 &stream_config,
                                 move |data: &[f32], _| {
-                                    let mono = downmix_to_mono(data, channels);
-                                    let resampled =
-                                        resample_linear(&mono, sample_rate, TARGET_SAMPLE_RATE_HZ);
+                                    let processed = proc.process_f32(data);
                                     if let Ok(mut guard) = acc_c.lock() {
-                                        guard.push_mono_16khz(&resampled);
+                                        guard.push_mono_16khz(processed);
                                     }
                                 },
                                 err_fn,
@@ -219,16 +387,13 @@ mod macos {
                         }
                         SampleFormat::I16 => {
                             let acc_c = Arc::clone(&acc);
+                            let mut proc = MicProcessor::new(channels, sample_rate);
                             device.build_input_stream(
                                 &stream_config,
                                 move |data: &[i16], _| {
-                                    let floats: Vec<f32> =
-                                        data.iter().map(|&s| s.to_sample::<f32>()).collect();
-                                    let mono = downmix_to_mono(&floats, channels);
-                                    let resampled =
-                                        resample_linear(&mono, sample_rate, TARGET_SAMPLE_RATE_HZ);
+                                    let processed = proc.process_i16(data);
                                     if let Ok(mut guard) = acc_c.lock() {
-                                        guard.push_mono_16khz(&resampled);
+                                        guard.push_mono_16khz(processed);
                                     }
                                 },
                                 err_fn,
@@ -237,16 +402,13 @@ mod macos {
                         }
                         SampleFormat::U16 => {
                             let acc_c = Arc::clone(&acc);
+                            let mut proc = MicProcessor::new(channels, sample_rate);
                             device.build_input_stream(
                                 &stream_config,
                                 move |data: &[u16], _| {
-                                    let floats: Vec<f32> =
-                                        data.iter().map(|&s| s.to_sample::<f32>()).collect();
-                                    let mono = downmix_to_mono(&floats, channels);
-                                    let resampled =
-                                        resample_linear(&mono, sample_rate, TARGET_SAMPLE_RATE_HZ);
+                                    let processed = proc.process_u16(data);
                                     if let Ok(mut guard) = acc_c.lock() {
-                                        guard.push_mono_16khz(&resampled);
+                                        guard.push_mono_16khz(processed);
                                     }
                                 },
                                 err_fn,
@@ -316,16 +478,23 @@ mod macos {
 
             if !self.capture_system_audio {
                 self.sck_ctx_ptr = None;
+                self.sck_started.store(false, Ordering::Release);
+                self.system_audio_error = None;
                 self.running.store(true, Ordering::Release);
                 return Ok(());
             }
 
+            self.reset_sck_watchdog();
             let sck_ctx = Box::new(SckCallbackContext {
-                accumulator: Mutex::new(FrameAccumulator::new(
-                    Speaker::Others,
-                    Arc::clone(&self.system_rms_bits),
-                    frame_tx,
-                )),
+                state: Mutex::new(SckState {
+                    accumulator: FrameAccumulator::new(
+                        Speaker::Others,
+                        Arc::clone(&self.system_rms_bits),
+                        frame_tx,
+                    ),
+                    scratch: Vec::new(),
+                }),
+                frames: Arc::clone(&self.sck_frames),
             });
             let ctx_ptr = Box::into_raw(sck_ctx);
 
@@ -356,26 +525,34 @@ mod macos {
                     "ScreenCaptureKit system audio unavailable; continuing with live microphone capture"
                 );
                 self.sck_ctx_ptr = None;
+                self.sck_started.store(false, Ordering::Release);
+                self.system_audio_error = Some(msg);
                 self.running.store(true, Ordering::Release);
                 return Ok(());
             }
 
             self.sck_ctx_ptr = Some(ctx_ptr);
+            self.sck_started.store(true, Ordering::Release);
+            self.system_audio_error = None;
+            // Anchor the watchdog at the moment capture actually succeeded.
+            self.reset_sck_watchdog();
             self.running.store(true, Ordering::Release);
             Ok(())
         }
 
         fn stop(&mut self) -> HelpyResult<()> {
+            // The Objective-C shim drains the ScreenCaptureKit audio queue before
+            // returning, so no callback can still dereference `sck_ctx_ptr` after this.
             unsafe {
-                if helpy_sck_is_running() || self.sck_ctx_ptr.is_some() {
-                    helpy_sck_stop();
-                }
+                helpy_sck_stop();
             }
             if let Some(ptr) = self.sck_ctx_ptr.take() {
                 unsafe {
                     drop(Box::from_raw(ptr));
                 }
             }
+            self.sck_started.store(false, Ordering::Release);
+            self.reset_sck_watchdog();
 
             if let Some(stop_tx) = self.mic_stop_tx.take() {
                 let _ = stop_tx.send(());
@@ -395,6 +572,7 @@ mod macos {
             AudioLevels {
                 mic_rms: f32::from_bits(self.mic_rms_bits.load(Ordering::Acquire)),
                 system_rms: f32::from_bits(self.system_rms_bits.load(Ordering::Acquire)),
+                system_audio_active: self.system_audio_active_now(),
             }
         }
 
@@ -406,6 +584,54 @@ mod macos {
     impl Drop for MacOsAudioCapturer {
         fn drop(&mut self) {
             let _ = self.stop();
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn frame_accumulator_emits_480_sample_frames_with_30ms_timestamps() {
+            let (tx, rx) = mpsc::channel();
+            let rms = Arc::new(AtomicU32::new(0));
+            let mut acc = FrameAccumulator::new(Speaker::Me, Arc::clone(&rms), tx);
+            acc.push_mono_16khz(&[0.5f32; 960]);
+
+            let first = rx.recv().expect("first frame");
+            let second = rx.recv().expect("second frame");
+            assert_eq!(first.samples.len(), SAMPLES_PER_FRAME);
+            assert_eq!(second.samples.len(), SAMPLES_PER_FRAME);
+            assert_eq!(first.timestamp_ms, 0);
+            assert_eq!(second.timestamp_ms, FRAME_DURATION_MS);
+            assert!((f32::from_bits(rms.load(Ordering::Acquire)) - 0.5).abs() < 1e-6);
+        }
+
+        #[test]
+        fn watchdog_flags_a_running_stream_only_after_the_timeout_without_buffers() {
+            assert!(!sck_audio_watchdog_stalled(Duration::ZERO));
+            assert!(!sck_audio_watchdog_stalled(Duration::from_millis(
+                SCK_AUDIO_WATCHDOG_TIMEOUT_MS
+            )));
+            assert!(sck_audio_watchdog_stalled(Duration::from_millis(
+                SCK_AUDIO_WATCHDOG_TIMEOUT_MS + 1
+            )));
+        }
+
+        #[test]
+        fn mic_processor_downmixes_and_resamples_to_16khz_mono() {
+            let mut proc = MicProcessor::new(2, 48_000);
+            // 2400 stereo frames of L=+0.5 / R=-0.5 average to silence.
+            let stereo: Vec<f32> = (0..4_800)
+                .map(|i| if i % 2 == 0 { 0.5 } else { -0.5 })
+                .collect();
+            let out = proc.process_f32(&stereo);
+            assert_eq!(out.len(), 800); // 2400 frames * 16000 / 48000
+            assert!(out.iter().all(|s| s.abs() < 1e-6));
+
+            // A shorter second buffer must not leak stale samples from the first one.
+            let out = proc.process_f32(&stereo[..480]);
+            assert_eq!(out.len(), 80);
         }
     }
 }

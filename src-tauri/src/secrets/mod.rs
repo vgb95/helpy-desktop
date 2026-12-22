@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::RwLock;
 
+use keyring::credential::CredentialPersistence;
 use keyring::Entry;
 
 use crate::error::{HelpyError, HelpyResult};
@@ -55,6 +56,7 @@ impl OsKeychainStore {
 
     fn entry(&self, key: &str) -> HelpyResult<Entry> {
         validate_secret_key(key)?;
+        ensure_persistent_backend()?;
         Entry::new(&self.service, key).map_err(|err| {
             HelpyError::SecretStore(format!(
                 "failed to open keychain entry: {}",
@@ -177,6 +179,24 @@ pub fn redact_known_secrets(text: &str, secrets: &[&str]) -> String {
         }
     }
     scrub_credential_patterns(&sanitized)
+}
+
+/// Rejects `keyring`'s non-persistent fallbacks (mock / kernel keyring) so secrets are
+/// never silently stored in a backend that forgets them.
+fn ensure_persistent_backend() -> HelpyResult<()> {
+    if is_persistent(keyring::default::default_credential_builder().persistence()) {
+        Ok(())
+    } else {
+        Err(HelpyError::SecretStore(
+            "no persistent OS keychain backend available; refusing to store secrets in a \
+             non-persistent fallback"
+                .to_string(),
+        ))
+    }
+}
+
+fn is_persistent(persistence: CredentialPersistence) -> bool {
+    matches!(persistence, CredentialPersistence::UntilDelete)
 }
 
 fn validate_secret_key(key: &str) -> HelpyResult<()> {
@@ -324,6 +344,14 @@ mod tests {
         assert_eq!(store.get_secret("byok_key").unwrap(), None);
         // Deleting a non-existent entry is idempotent
         store.delete_secret("byok_key").unwrap();
+    }
+
+    #[test]
+    fn only_disk_persistent_keychains_are_accepted() {
+        assert!(is_persistent(CredentialPersistence::UntilDelete));
+        assert!(!is_persistent(CredentialPersistence::EntryOnly));
+        assert!(!is_persistent(CredentialPersistence::ProcessOnly));
+        assert!(!is_persistent(CredentialPersistence::UntilReboot));
     }
 
     #[test]

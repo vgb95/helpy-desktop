@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Send, Sparkles, X } from "lucide-react";
 import { useI18n } from "../i18n";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 import type { CompanionMessage, CompanionMood, CompanionReply, Meeting } from "../types";
 import { HelpyMascot } from "./HelpyMascot";
 
@@ -32,6 +33,13 @@ export function HelpyCompanion({
   const [isThinking, setIsThinking] = useState(false);
   const [mood, setMood] = useState<CompanionMood>("waving");
   const [messages, setMessages] = useState<CompanionMessage[]>([]);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const dialogRef = useDialogFocus({
+    active: isOpen,
+    onClose,
+    initialFocusRef: inputRef,
+  });
 
   const submitQuestion = async (rawQuestion: string) => {
     const trimmed = rawQuestion.trim();
@@ -105,14 +113,14 @@ export function HelpyCompanion({
           data-testid="companion-launcher"
           aria-label={t("companion.askLabel")}
           onClick={onToggleOpen}
-          className="helpy-animate-pop fixed right-5 bottom-5 z-40 inline-flex items-center gap-2.5 rounded-full border border-[#0A66FF]/35 bg-white py-2 pr-4 pl-2.5 text-xs font-semibold text-[#181613] shadow-xl transition hover:-translate-y-0.5 hover:border-[#0A66FF] dark:bg-zinc-900 dark:text-zinc-100"
+          className="helpy-animate-pop motion-reduce:animate-none fixed right-5 bottom-5 z-40 inline-flex items-center gap-2.5 rounded-full border border-brand/35 bg-white py-2 pr-4 pl-2.5 text-xs font-semibold text-ink shadow-xl transition hover:-translate-y-0.5 hover:border-brand dark:bg-zinc-900 dark:text-zinc-100"
         >
           <HelpyMascot mood={launcherMood} size="xs" />
           <span>{t("companion.askLabel")}</span>
           <span
             aria-hidden="true"
             className={`h-2 w-2 rounded-full ${
-              isRecording ? "animate-pulse bg-rose-500" : "bg-[#0A66FF]"
+              isRecording ? "animate-pulse bg-rose-500" : "bg-brand"
             }`}
           />
         </button>
@@ -121,14 +129,16 @@ export function HelpyCompanion({
       {/* Interactive Helpy Companion drawer */}
       {isOpen && (
         <section
+          ref={dialogRef}
+          tabIndex={-1}
           role="dialog"
-          aria-modal="false"
+          aria-modal="true"
           aria-label={t("companion.dialogLabel")}
           data-testid="companion-drawer"
-          className="helpy-animate-fade-up fixed right-5 bottom-5 z-40 flex max-h-[80vh] w-[calc(100vw-2.5rem)] max-w-md flex-col overflow-hidden rounded-3xl border border-[#E8E6E1] bg-white text-[#181613] shadow-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+          className="helpy-animate-fade-up motion-reduce:animate-none fixed right-5 bottom-5 z-40 flex max-h-[80vh] w-[calc(100vw-2.5rem)] max-w-md flex-col overflow-hidden rounded-3xl border border-line bg-white text-ink shadow-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
         >
           {/* Header */}
-          <div className="flex items-center justify-between gap-3 border-b border-stone-200 bg-gradient-to-r from-[#0A66FF]/10 via-transparent to-emerald-500/10 px-4 py-3 dark:border-zinc-800">
+          <div className="flex items-center justify-between gap-3 border-b border-stone-200 bg-gradient-to-r from-brand/10 via-transparent to-emerald-500/10 px-4 py-3 dark:border-zinc-800">
             <div className="flex items-center gap-3">
               <HelpyMascot
                 mood={isThinking ? "thinking" : isRecording ? "listening" : mood}
@@ -140,7 +150,7 @@ export function HelpyCompanion({
                   <h2 className="text-sm font-bold tracking-tight">
                     {t("companion.title")}
                   </h2>
-                  <span className="rounded-full bg-[#0A66FF]/15 px-2 py-0.5 text-[10px] font-semibold text-[#0A66FF] dark:text-sky-300">
+                  <span className="rounded-full bg-brand/15 px-2 py-0.5 text-[10px] font-semibold text-brand dark:text-sky-300">
                     {t("companion.aiBadge")}
                   </span>
                 </div>
@@ -170,16 +180,20 @@ export function HelpyCompanion({
                 type="button"
                 disabled={isThinking}
                 onClick={() => void submitQuestion(promptText)}
-                className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-medium text-stone-700 transition hover:border-[#0A66FF]/50 hover:text-[#0A66FF] disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:text-sky-300"
+                className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-medium text-stone-700 transition hover:border-brand/50 hover:text-brand disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:text-sky-300"
               >
-                <Sparkles className="h-2.5 w-2.5 text-[#0A66FF]" aria-hidden="true" />
+                <Sparkles className="h-2.5 w-2.5 text-brand" aria-hidden="true" />
                 {promptText}
               </button>
             ))}
           </div>
 
           {/* Chat Thread */}
-          <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3 text-xs">
+          <div
+            role="log"
+            aria-live="polite"
+            className="flex-1 space-y-3 overflow-y-auto px-4 py-3 text-xs"
+          >
             {messages.length === 0 ? (
               <div className="rounded-2xl border border-stone-200 bg-stone-50/80 p-3.5 text-stone-600 dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-300">
                 <p className="font-semibold text-stone-900 dark:text-zinc-100">
@@ -191,14 +205,14 @@ export function HelpyCompanion({
               messages.map((msg) => (
                 <div
                   key={msg.id}
-                  className={`helpy-animate-pop flex flex-col gap-1.5 ${
+                  className={`helpy-animate-pop motion-reduce:animate-none flex flex-col gap-1.5 ${
                     msg.role === "user" ? "items-end" : "items-start"
                   }`}
                 >
                   <div
                     className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 whitespace-pre-wrap leading-relaxed ${
                       msg.role === "user"
-                        ? "bg-[#0A66FF] text-white"
+                        ? "bg-brand text-white"
                         : "border border-stone-200 bg-stone-50 text-stone-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200"
                     }`}
                   >
@@ -250,18 +264,19 @@ export function HelpyCompanion({
             className="flex items-center gap-2 border-t border-stone-200 bg-stone-50/70 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-950/70"
           >
             <input
+              ref={inputRef}
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder={t("companion.inputPlaceholder")}
               aria-label={t("companion.inputAria")}
-              className="flex-1 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              className="flex-1 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:border-brand focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
             <button
               type="submit"
               disabled={!input.trim() || isThinking}
               aria-label={t("companion.sendLabel")}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[#0A66FF] text-white shadow-xs hover:bg-blue-600 disabled:opacity-40"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-brand text-white shadow-xs hover:bg-blue-600 disabled:opacity-40"
             >
               <Send className="h-3.5 w-3.5" aria-hidden="true" />
             </button>

@@ -16,17 +16,25 @@ use crate::error::{HelpyError, HelpyResult};
 
 /// Downmixes interleaved multi-channel PCM samples into a mono slice by averaging channels.
 pub fn downmix_to_mono(interleaved: &[f32], channels: usize) -> Vec<f32> {
+    let mut mono = Vec::new();
+    downmix_to_mono_into(interleaved, channels, &mut mono);
+    mono
+}
+
+/// Same as [`downmix_to_mono`] but writes into a caller-owned buffer so realtime
+/// callbacks can reuse their scratch allocation instead of allocating per buffer.
+pub fn downmix_to_mono_into(interleaved: &[f32], channels: usize, mono: &mut Vec<f32>) {
+    mono.clear();
     if channels <= 1 {
-        return interleaved.to_vec();
+        mono.extend_from_slice(interleaved);
+        return;
     }
-    let frames = interleaved.len() / channels;
-    let mut mono = Vec::with_capacity(frames);
     let scale = 1.0 / channels as f32;
+    mono.reserve(interleaved.len() / channels);
     for chunk in interleaved.chunks_exact(channels) {
         let sum: f32 = chunk.iter().copied().sum();
         mono.push(sum * scale);
     }
-    mono
 }
 
 /// Resamples mono PCM audio from `from_rate` to `to_rate`.
@@ -35,14 +43,29 @@ pub fn downmix_to_mono(interleaved: &[f32], channels: usize) -> Vec<f32> {
 /// anti-aliasing filter so high-frequency content (e.g. Spanish sibilants) does not
 /// alias into the speech band. When upsampling, uses linear interpolation.
 pub fn resample_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
+    let mut out = Vec::new();
+    resample_linear_into(samples, from_rate, to_rate, &mut out);
+    out
+}
+
+/// Same as [`resample_linear`] but writes into a caller-owned buffer so realtime
+/// callbacks can reuse their scratch allocation instead of allocating per buffer.
+pub fn resample_linear_into(
+    samples: &[f32],
+    from_rate: u32,
+    to_rate: u32,
+    out: &mut Vec<f32>,
+) {
+    out.clear();
     if samples.is_empty() || from_rate == 0 || to_rate == 0 {
-        return Vec::new();
+        return;
     }
     if from_rate == to_rate {
-        return samples.to_vec();
+        out.extend_from_slice(samples);
+        return;
     }
     let out_len = ((samples.len() as u64) * u64::from(to_rate) / u64::from(from_rate)).max(1) as usize;
-    let mut out = Vec::with_capacity(out_len);
+    out.reserve(out_len);
     let ratio = f64::from(from_rate) / f64::from(to_rate);
     let last_idx = samples.len() - 1;
 
@@ -83,7 +106,7 @@ pub fn resample_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32
                 out.push(samples[idx]);
             }
         }
-        return out;
+        return;
     }
 
     for i in 0..out_len {
@@ -94,7 +117,6 @@ pub fn resample_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32
         let s1 = if idx < last_idx { samples[idx + 1] } else { s0 };
         out.push(s0 + (s1 - s0) * frac);
     }
-    out
 }
 
 /// Reads a WAV file from disk, normalizes samples to `f32`, downmixes to mono, and resamples to 16 kHz.
@@ -320,6 +342,7 @@ impl AudioCapturer for WavFileAudioCapturer {
         AudioLevels {
             mic_rms: f32::from_bits(self.mic_rms_bits.load(Ordering::Acquire)),
             system_rms: f32::from_bits(self.system_rms_bits.load(Ordering::Acquire)),
+            system_audio_active: true,
         }
     }
 
@@ -380,5 +403,33 @@ mod tests {
         assert_eq!(mono.len(), 2);
         assert!((mono[0] - 0.1).abs() < 1e-6);
         assert!((mono[1] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reusable_downmix_buffer_matches_allocating_variant_and_drops_stale_tail() {
+        let stereo: Vec<f32> = (0..64).map(|i| (i as f32) * 0.01 - 0.3).collect();
+        let mut scratch = vec![9.0f32; 128];
+        downmix_to_mono_into(&stereo, 2, &mut scratch);
+        assert_eq!(scratch, downmix_to_mono(&stereo, 2));
+
+        // A shorter second call must fully replace the previous contents.
+        downmix_to_mono_into(&stereo[..8], 2, &mut scratch);
+        assert_eq!(scratch, downmix_to_mono(&stereo[..8], 2));
+    }
+
+    #[test]
+    fn reusable_resample_buffer_matches_allocating_variant_for_up_and_down_sampling() {
+        let signal: Vec<f32> = (0..480)
+            .map(|i| 0.5 * (2.0 * PI * 440.0 * (i as f32) / 48_000.0).sin())
+            .collect();
+        let mut scratch = Vec::new();
+        for (from, to) in [(48_000u32, 16_000u32), (16_000, 48_000), (44_100, 16_000)] {
+            resample_linear_into(&signal, from, to, &mut scratch);
+            assert_eq!(scratch, resample_linear(&signal, from, to));
+        }
+
+        // Empty input clears the reused buffer instead of keeping stale samples.
+        resample_linear_into(&[], 48_000, 16_000, &mut scratch);
+        assert!(scratch.is_empty());
     }
 }

@@ -365,7 +365,7 @@ function SmartEmailCard({
   return (
     <article
       data-testid={`smart-email-card-${index}`}
-      className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 transition dark:border-zinc-800 dark:bg-zinc-950/60"
+      className="flex flex-col justify-between rounded-2xl border border-line bg-paper p-5 transition dark:border-zinc-800 dark:bg-zinc-950/60"
     >
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -404,7 +404,7 @@ function SmartEmailCard({
               value={toEmail}
               onChange={(e) => handleEmailInputChange(e.target.value)}
               placeholder={t("smartActions.toEmailPlaceholder")}
-              className="w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-1.5 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              className="w-full rounded-xl border border-line bg-white px-3 py-1.5 text-xs text-ink focus:border-brand focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
             {toEmail.trim() && (
               <button
@@ -412,12 +412,12 @@ function SmartEmailCard({
                 aria-label={t("smartActions.saveContact")}
                 disabled={savingContact}
                 onClick={() => void handleSaveContact()}
-                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[#E8E6E1] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#181613] hover:bg-stone-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-line bg-white px-2.5 py-1.5 text-[11px] font-medium text-ink hover:bg-stone-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
                 {contactSaved ? (
                   <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
                 ) : (
-                  <UserPlus className="h-3.5 w-3.5 text-[#0A66FF]" aria-hidden="true" />
+                  <UserPlus className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
                 )}
                 <span className="hidden sm:inline">
                   {contactSaved
@@ -432,9 +432,9 @@ function SmartEmailCard({
                 data-testid={`smart-email-sync-contacts-${index}`}
                 disabled={syncingContacts}
                 onClick={() => void handleSyncMacContacts()}
-                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[#E8E6E1] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#181613] hover:bg-stone-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-line bg-white px-2.5 py-1.5 text-[11px] font-medium text-ink hover:bg-stone-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
-                <Users className="h-3.5 w-3.5 text-[#0A66FF]" aria-hidden="true" />
+                <Users className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
                 <span className="hidden sm:inline">
                   {syncingContacts
                     ? t("smartActions.syncingMacosContacts")
@@ -463,8 +463,8 @@ function SmartEmailCard({
                     onClick={() => handleSelectSuggestion(contact)}
                     className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition ${
                       isSelected
-                        ? "border-[#0A66FF] bg-[#0A66FF]/10 font-semibold text-[#0A66FF] dark:text-sky-300"
-                        : "border-[#E8E6E1] bg-white text-[#181613] hover:border-[#0A66FF]/50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                        ? "border-brand bg-brand/10 font-semibold text-brand dark:text-sky-300"
+                        : "border-line bg-white text-ink hover:border-brand/50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
                     }`}
                   >
                     <span>
@@ -494,7 +494,7 @@ function SmartEmailCard({
             type="text"
             value={subject}
             onChange={(e) => setSubject(e.target.value)}
-            className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-1.5 text-xs font-medium text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+            className="mt-1 w-full rounded-xl border border-line bg-white px-3 py-1.5 text-xs font-medium text-ink focus:border-brand focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
           />
         </div>
 
@@ -512,7 +512,7 @@ function SmartEmailCard({
             rows={4}
             value={body}
             onChange={(e) => setBody(e.target.value)}
-            className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white p-3 text-xs leading-relaxed text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+            className="mt-1 w-full rounded-xl border border-line bg-white p-3 text-xs leading-relaxed text-ink focus:border-brand focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
           />
         </div>
       </div>
@@ -531,7 +531,7 @@ function SmartEmailCard({
               type="button"
               disabled={busyTarget === targetId}
               onClick={() => void handleExecute(targetId)}
-              className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#181613] transition hover:border-[#0A66FF]/50 hover:text-[#0A66FF] disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:text-sky-300"
+              className="inline-flex items-center gap-1 rounded-full border border-line bg-white px-3 py-1.5 text-[11px] font-semibold text-ink transition hover:border-brand/50 hover:text-brand disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:text-sky-300"
             >
               <Send className="h-3 w-3" aria-hidden="true" />
               {t(labelKey)}
@@ -543,7 +543,7 @@ function SmartEmailCard({
               type="button"
               disabled={busyTarget === "smtp"}
               onClick={() => void handleExecute("smtp")}
-              className="inline-flex items-center gap-1 rounded-full border border-[#0A66FF]/30 bg-[#0A66FF]/10 px-3 py-1.5 text-[11px] font-semibold text-[#0A66FF] transition hover:bg-[#0A66FF]/15 disabled:opacity-50 dark:text-sky-300"
+              className="inline-flex items-center gap-1 rounded-full border border-brand/30 bg-brand/10 px-3 py-1.5 text-[11px] font-semibold text-brand transition hover:bg-brand/15 disabled:opacity-50 dark:text-sky-300"
             >
               <Send className="h-3 w-3" aria-hidden="true" />
               {t("smartActions.smtp")}
@@ -554,7 +554,7 @@ function SmartEmailCard({
             type="button"
             disabled={busyTarget === "copy"}
             onClick={() => void handleExecute("copy")}
-            className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-white px-3 py-1.5 text-[11px] font-medium text-stone-600 transition hover:bg-stone-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="inline-flex items-center gap-1 rounded-full border border-line bg-white px-3 py-1.5 text-[11px] font-medium text-stone-600 transition hover:bg-stone-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             {copied ? (
               <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
@@ -722,18 +722,18 @@ function SmartCalendarCard({
   return (
     <article
       data-testid={`smart-calendar-card-${index}`}
-      className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 transition dark:border-zinc-800 dark:bg-zinc-950/60"
+      className="flex flex-col justify-between rounded-2xl border border-line bg-paper p-5 transition dark:border-zinc-800 dark:bg-zinc-950/60"
     >
       <div className="space-y-3">
         <div className="flex items-start gap-3">
           <div
             data-testid={`smart-calendar-tile-${index}`}
-            className="flex w-14 shrink-0 flex-col items-center overflow-hidden rounded-xl border border-[#E8E6E1] bg-white text-center shadow-2xs dark:border-zinc-700 dark:bg-zinc-900"
+            className="flex w-14 shrink-0 flex-col items-center overflow-hidden rounded-xl border border-line bg-white text-center shadow-2xs dark:border-zinc-700 dark:bg-zinc-900"
           >
-            <span className="w-full bg-[#0A66FF] py-0.5 text-[10px] font-bold tracking-wider text-white uppercase">
+            <span className="w-full bg-brand py-0.5 text-[10px] font-bold tracking-wider text-white uppercase">
               {startParts.month}
             </span>
-            <span className="pt-1 text-lg leading-none font-bold text-[#181613] dark:text-zinc-100">
+            <span className="pt-1 text-lg leading-none font-bold text-ink dark:text-zinc-100">
               {startParts.day}
             </span>
             <span className="pb-1.5 font-mono text-[10px] font-medium text-stone-500 dark:text-zinc-400">
@@ -760,7 +760,7 @@ function SmartCalendarCard({
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              className="w-full rounded-xl border border-line bg-white px-3 py-1.5 text-xs font-semibold text-ink focus:border-brand focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
           </div>
         </div>
@@ -782,7 +782,7 @@ function SmartCalendarCard({
               onChange={(e) =>
                 setStartIso(buildIsoFromLocalInput(e.target.value, startIso))
               }
-              className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              className="mt-1 w-full rounded-xl border border-line bg-white px-2.5 py-1.5 font-mono text-[11px] text-ink focus:border-brand focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
           </div>
 
@@ -802,7 +802,7 @@ function SmartCalendarCard({
               onChange={(e) =>
                 setEndIso(buildIsoFromLocalInput(e.target.value, endIso))
               }
-              className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              className="mt-1 w-full rounded-xl border border-line bg-white px-2.5 py-1.5 font-mono text-[11px] text-ink focus:border-brand focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
           </div>
         </div>
@@ -824,7 +824,7 @@ function SmartCalendarCard({
               value={location}
               onChange={(e) => setLocation(e.target.value)}
               placeholder={t("smartActions.locationPlaceholder")}
-              className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-1.5 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              className="mt-1 w-full rounded-xl border border-line bg-white px-3 py-1.5 text-xs text-ink focus:border-brand focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
           </div>
 
@@ -845,7 +845,7 @@ function SmartCalendarCard({
               value={attendeeEmailsText}
               onChange={(e) => setAttendeeEmailsText(e.target.value)}
               placeholder={t("smartActions.attendeeEmailsPlaceholder")}
-              className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white px-3 py-1.5 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              className="mt-1 w-full rounded-xl border border-line bg-white px-3 py-1.5 text-xs text-ink focus:border-brand focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             />
           </div>
         </div>
@@ -860,7 +860,7 @@ function SmartCalendarCard({
                 key={`${contact.email}-${cIdx}`}
                 type="button"
                 onClick={() => handleAddAttendeeSuggestion(contact)}
-                className="rounded-full border border-[#E8E6E1] bg-white px-2 py-0.5 text-[11px] text-[#181613] hover:border-[#0A66FF]/50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                className="rounded-full border border-line bg-white px-2 py-0.5 text-[11px] text-ink hover:border-brand/50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
               >
                 + {contact.display_name} ({contact.email})
               </button>
@@ -882,7 +882,7 @@ function SmartCalendarCard({
             rows={2}
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
-            className="mt-1 w-full rounded-xl border border-[#E8E6E1] bg-white p-2.5 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+            className="mt-1 w-full rounded-xl border border-line bg-white p-2.5 text-xs text-ink focus:border-brand focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
           />
         </div>
       </div>
@@ -901,7 +901,7 @@ function SmartCalendarCard({
               type="button"
               disabled={busyTarget === targetId}
               onClick={() => void handleExecute(targetId)}
-              className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#181613] transition hover:border-[#0A66FF]/50 hover:text-[#0A66FF] disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:text-sky-300"
+              className="inline-flex items-center gap-1 rounded-full border border-line bg-white px-3 py-1.5 text-[11px] font-semibold text-ink transition hover:border-brand/50 hover:text-brand disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:text-sky-300"
             >
               <Calendar className="h-3 w-3" aria-hidden="true" />
               {t(labelKey)}
@@ -912,7 +912,7 @@ function SmartCalendarCard({
             type="button"
             disabled={busyTarget === "ics"}
             onClick={() => void handleExecute("ics")}
-            className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-white px-3 py-1.5 text-[11px] font-medium text-stone-700 transition hover:bg-stone-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="inline-flex items-center gap-1 rounded-full border border-line bg-white px-3 py-1.5 text-[11px] font-medium text-stone-700 transition hover:bg-stone-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             <Download className="h-3 w-3" aria-hidden="true" />
             {t("smartActions.exportIcs")}
@@ -966,6 +966,7 @@ function SmartMessageCard({
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [receipt, setReceipt] = useState<ActionCardExecutionReceipt | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setRecipient(draft.recipient);
@@ -989,6 +990,7 @@ function SmartMessageCard({
       return;
     }
     setBusy(true);
+    setErrorMsg(null);
     try {
       const res = await onExecuteActionCard({
         meetingId,
@@ -997,6 +999,8 @@ function SmartMessageCard({
         body: message,
       });
       setReceipt(res);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -1012,7 +1016,7 @@ function SmartMessageCard({
   return (
     <article
       data-testid={`smart-message-card-${index}`}
-      className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-4 dark:border-zinc-800 dark:bg-zinc-950/70"
+      className="flex flex-col justify-between rounded-2xl border border-line bg-paper p-4 dark:border-zinc-800 dark:bg-zinc-950/70"
     >
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1020,7 +1024,7 @@ function SmartMessageCard({
             <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
               <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
-            <span className="text-xs font-semibold text-[#181613] dark:text-zinc-100">
+            <span className="text-xs font-semibold text-ink dark:text-zinc-100">
               {channelLabel} · {recipient || draft.recipient}
             </span>
           </div>
@@ -1035,7 +1039,7 @@ function SmartMessageCard({
           aria-label={t("smartActions.bodyLabel")}
           value={message}
           onChange={(e) => setMessage(e.target.value)}
-          className="w-full rounded-xl border border-[#E8E6E1] bg-white p-2.5 text-xs text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+          className="w-full rounded-xl border border-line bg-white p-2.5 text-xs text-ink focus:border-brand focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
         />
       </div>
 
@@ -1052,7 +1056,7 @@ function SmartMessageCard({
                   : "whatsapp"
               )
             }
-            className="inline-flex items-center gap-1 rounded-full bg-[#0A66FF] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-blue-600 disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-full bg-brand px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-blue-600 disabled:opacity-50"
           >
             <Send className="h-3 w-3" aria-hidden="true" />
             {draft.channel === "slack"
@@ -1064,7 +1068,7 @@ function SmartMessageCard({
           <button
             type="button"
             onClick={() => void handleCopy()}
-            className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-white px-3 py-1.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+            className="inline-flex items-center gap-1 rounded-full border border-line bg-white px-3 py-1.5 text-[11px] font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
           >
             <Copy className="h-3 w-3" aria-hidden="true" />
             {copied ? t("smartActions.copied") : t("smartActions.copyMessage")}
@@ -1076,6 +1080,11 @@ function SmartMessageCard({
             className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-200"
           >
             {receipt.summary}
+          </p>
+        )}
+        {errorMsg && (
+          <p className="rounded-xl bg-red-500/10 px-3 py-2 text-[11px] text-red-600 dark:text-red-300">
+            {errorMsg}
           </p>
         )}
       </div>
@@ -1111,7 +1120,7 @@ function SmartProposalCard({
   return (
     <article
       data-testid={`smart-proposal-card-${index}`}
-      className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-4 dark:border-zinc-800 dark:bg-zinc-950/70"
+      className="flex flex-col justify-between rounded-2xl border border-line bg-paper p-4 dark:border-zinc-800 dark:bg-zinc-950/70"
     >
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1120,7 +1129,7 @@ function SmartProposalCard({
               <FileText className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
             <div>
-              <h5 className="text-xs font-semibold text-[#181613] dark:text-zinc-100">
+              <h5 className="text-xs font-semibold text-ink dark:text-zinc-100">
                 {draft.title}
               </h5>
               <p className="text-[11px] text-stone-500 dark:text-zinc-400">
@@ -1153,7 +1162,7 @@ function SmartProposalCard({
           aria-label={draft.title}
           value={body}
           onChange={(e) => setBody(e.target.value)}
-          className="w-full rounded-xl border border-[#E8E6E1] bg-white p-2.5 font-mono text-[11px] text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+          className="w-full rounded-xl border border-line bg-white p-2.5 font-mono text-[11px] text-ink focus:border-brand focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
         />
       </div>
 
@@ -1162,7 +1171,7 @@ function SmartProposalCard({
           type="button"
           data-testid={`smart-proposal-copy-${index}`}
           onClick={() => void handleCopy()}
-          className="inline-flex items-center gap-1 rounded-full bg-[#181613] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-stone-800 dark:bg-indigo-600 dark:hover:bg-indigo-500"
+          className="inline-flex items-center gap-1 rounded-full bg-ink px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-stone-800 dark:bg-indigo-600 dark:hover:bg-indigo-500"
         >
           {copied ? (
             <Check className="h-3 w-3" aria-hidden="true" />
@@ -1191,6 +1200,7 @@ function SmartReminderCard({
   const [title, setTitle] = useState(task.title);
   const [busyTarget, setBusyTarget] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<ActionCardExecutionReceipt | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setTitle(task.title);
@@ -1202,6 +1212,7 @@ function SmartReminderCard({
       return;
     }
     setBusyTarget(target);
+    setErrorMsg(null);
     try {
       const res = await onExecuteReminderAction({
         meeting_id: meetingId,
@@ -1212,6 +1223,8 @@ function SmartReminderCard({
         notes: task.notes ?? null,
       });
       setReceipt(res);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyTarget(null);
     }
@@ -1220,7 +1233,7 @@ function SmartReminderCard({
   return (
     <article
       data-testid={`smart-reminder-card-${index}`}
-      className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-4 dark:border-zinc-800 dark:bg-zinc-950/70"
+      className="flex flex-col justify-between rounded-2xl border border-line bg-paper p-4 dark:border-zinc-800 dark:bg-zinc-950/70"
     >
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1228,7 +1241,7 @@ function SmartReminderCard({
             <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-300">
               <Bell className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
-            <span className="text-xs font-semibold text-[#181613] dark:text-zinc-100">
+            <span className="text-xs font-semibold text-ink dark:text-zinc-100">
               {task.priority.toLowerCase() === "high"
                 ? t("smartActions.priorityHigh")
                 : task.priority.toLowerCase() === "low"
@@ -1247,7 +1260,7 @@ function SmartReminderCard({
           aria-label={task.title}
           value={title}
           onChange={(e) => setTitle(e.target.value)}
-          className="w-full rounded-xl border border-[#E8E6E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#181613] focus:border-[#0A66FF] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+          className="w-full rounded-xl border border-line bg-white px-2.5 py-1.5 text-xs font-medium text-ink focus:border-brand focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
         />
         {task.notes && (
           <p className="text-[11px] text-stone-500 dark:text-zinc-400">{task.notes}</p>
@@ -1270,7 +1283,7 @@ function SmartReminderCard({
               data-testid={`smart-reminder-exec-${index}-${targetId}`}
               disabled={busyTarget === targetId}
               onClick={() => void handleTrigger(targetId)}
-              className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#181613] transition hover:border-[#0A66FF]/50 hover:text-[#0A66FF] disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:text-sky-300"
+              className="inline-flex items-center gap-1 rounded-full border border-line bg-white px-2.5 py-1 text-[11px] font-semibold text-ink transition hover:border-brand/50 hover:text-brand disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:text-sky-300"
             >
               {t(key)}
             </button>
@@ -1282,6 +1295,11 @@ function SmartReminderCard({
             className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-200"
           >
             {receipt.summary}
+          </p>
+        )}
+        {errorMsg && (
+          <p className="rounded-xl bg-red-500/10 px-3 py-2 text-[11px] text-red-600 dark:text-red-300">
+            {errorMsg}
           </p>
         )}
       </div>
@@ -1310,18 +1328,18 @@ export function SmartActionCards({
   return (
     <section
       data-testid="smart-action-cards"
-      className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80"
+      className="rounded-3xl border border-line bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-[#0A66FF]/10 text-[#0A66FF] dark:text-sky-300">
+          <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-brand/10 text-brand dark:text-sky-300">
             <Sparkles className="h-4 w-4" aria-hidden="true" />
           </div>
           <div>
-            <h3 className="text-sm font-semibold text-[#181613] dark:text-zinc-100">
+            <h3 className="text-sm font-semibold text-ink dark:text-zinc-100">
               {t("smartActions.sectionTitle")}
             </h3>
-            <p className="text-xs text-[#6f6c66] dark:text-zinc-400">
+            <p className="text-xs text-muted dark:text-zinc-400">
               {t("smartActions.sectionSubtitle")}
             </p>
           </div>
@@ -1330,9 +1348,9 @@ export function SmartActionCards({
 
       <div
         data-testid="smart-actions-capabilities"
-        className="mt-3 flex flex-wrap items-center gap-1.5 text-[10px] text-[#6f6c66] dark:text-zinc-400"
+        className="mt-3 flex flex-wrap items-center gap-1.5 text-[10px] text-muted dark:text-zinc-400"
       >
-        <span className="font-semibold text-[#57544f] dark:text-zinc-300">
+        <span className="font-semibold text-subtle dark:text-zinc-300">
           {t("smartActions.capabilitiesHint")}
         </span>
         {(
@@ -1346,7 +1364,7 @@ export function SmartActionCards({
         ).map((capKey) => (
           <span
             key={capKey}
-            className="rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-2 py-0.5 font-medium dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-300"
+            className="rounded-full border border-line bg-paper px-2 py-0.5 font-medium dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-zinc-300"
           >
             {t(capKey)}
           </span>

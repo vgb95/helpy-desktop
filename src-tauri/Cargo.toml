@@ -3,6 +3,7 @@ name = "helpy"
 version = "1.0.0"
 description = "Local-first privacy-by-default desktop meeting assistant"
 authors = ["Helpy Contributors"]
+license = "MIT"
 edition = "2021"
 
 [lib]
@@ -21,7 +22,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "blocking"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1", "tokio1-native-tls"] }
-keyring = { version = "3", features = ["apple-native"] }
+keyring = "3"
 cpal = "0.15"
 hound = "3.5"
 hmac = "0.12"
@@ -35,3 +36,13 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tract-onnx = "0.21"
 tempfile = "3"
+
+# One real, persistent OS keychain per platform (never keyring's mock fallback).
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }

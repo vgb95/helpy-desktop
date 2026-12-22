@@ -37,7 +37,9 @@ import type {
 } from "../types";
 import { HelpyMascot } from "./HelpyMascot";
 import { SmartActionCards } from "./SmartActionCards";
+import { StatusBadge } from "./StatusBadge";
 import { formatHumanDuration } from "../utils/format";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 
 const ACTION_CARD_TARGETS = [
   { id: "slack", labelKey: "insights.execSlack" },
@@ -183,6 +185,7 @@ export function PostMeetingView({
 
   const [projectInput, setProjectInput] = useState("");
   const [projectStatus, setProjectStatus] = useState<string | null>(null);
+  const [projectError, setProjectError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [actionReceipt, setActionReceipt] = useState<ActionCardExecutionReceipt | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -193,6 +196,10 @@ export function PostMeetingView({
   const [forceResend, setForceResend] = useState(false);
   const [modalStatus, setModalStatus] = useState<string | null>(null);
   const [modalBusy, setModalBusy] = useState(false);
+  const dispatchDialogRef = useDialogFocus({
+    active: modalConnector !== null,
+    onClose: () => setModalConnector(null),
+  });
 
   useEffect(() => {
     setInsightsDraft(parsedInsights);
@@ -221,7 +228,7 @@ export function PostMeetingView({
 
   if (!meeting) {
     return (
-      <section className="flex flex-col items-center justify-center gap-3 rounded-3xl border border-[#E8E6E1] bg-white p-10 text-center shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+      <section className="flex flex-col items-center justify-center gap-3 rounded-3xl border border-line bg-white p-10 text-center shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
         <HelpyMascot mood="happy" size="md" showGlow />
         <p className="max-w-md text-sm text-stone-600 dark:text-zinc-400">
           {t("insights.emptySelect")}
@@ -281,9 +288,15 @@ export function PostMeetingView({
     if (!onSetMeetingProject) {
       return;
     }
-    const savedName = await onSetMeetingProject(meeting.id, projectInput);
-    setProjectInput(savedName);
-    setProjectStatus(`${t("insights.projectSaved")}: ${savedName}`);
+    setProjectError(null);
+    try {
+      const savedName = await onSetMeetingProject(meeting.id, projectInput);
+      setProjectInput(savedName);
+      setProjectStatus(`${t("insights.projectSaved")}: ${savedName}`);
+    } catch (err) {
+      setProjectStatus(null);
+      setProjectError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleRunActionCard = async (
@@ -327,9 +340,18 @@ export function PostMeetingView({
     nextInsights: MeetingInsights,
     nextChecks: boolean[]
   ) => {
+    const previousInsights = insightsDraft;
+    const previousChecks = checksDraft;
     setInsightsDraft(nextInsights);
     setChecksDraft(nextChecks);
-    await onUpdateInsights(meeting.id, nextInsights, nextChecks);
+    setActionError(null);
+    try {
+      await onUpdateInsights(meeting.id, nextInsights, nextChecks);
+    } catch (err) {
+      setInsightsDraft(previousInsights);
+      setChecksDraft(previousChecks);
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleToggleCheck = async (index: number) => {
@@ -483,20 +505,20 @@ export function PostMeetingView({
         <div className="flex items-center justify-between gap-3">
           <div
             data-testid="session-view-switcher"
-            className="inline-flex items-center gap-0.5 rounded-full border border-[#E8E6E1] bg-white p-0.5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900"
+            className="inline-flex items-center gap-0.5 rounded-full border border-line bg-white p-0.5 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900"
           >
             <button
               type="button"
               aria-pressed="false"
               onClick={onBackToNotes}
-              className="rounded-full px-3 py-1 text-xs font-medium text-[#6f6c66] hover:text-[#181613] dark:text-zinc-400 dark:hover:text-zinc-100"
+              className="rounded-full px-3 py-1 text-xs font-medium text-muted hover:text-ink dark:text-zinc-400 dark:hover:text-zinc-100"
             >
               {t("meeting.viewNotes")}
             </button>
             <button
               type="button"
               aria-pressed="true"
-              className="rounded-full bg-[#181613] px-3 py-1 text-xs font-semibold text-white dark:bg-indigo-600"
+              className="rounded-full bg-ink px-3 py-1 text-xs font-semibold text-white dark:bg-indigo-600"
             >
               {t("meeting.viewSummary")}
             </button>
@@ -533,7 +555,7 @@ export function PostMeetingView({
       )}
 
       {!isSoloNote && (
-        <section className="grid gap-4 rounded-3xl border border-[#E8E6E1] bg-white p-5 shadow-xs sm:grid-cols-3 dark:border-zinc-800 dark:bg-zinc-900/80">
+        <section className="grid gap-4 rounded-3xl border border-line bg-white p-5 shadow-xs sm:grid-cols-3 dark:border-zinc-800 dark:bg-zinc-900/80">
           <div className="flex items-center gap-2.5">
             <Clock className="h-4 w-4 text-indigo-400" aria-hidden="true" />
             <div>
@@ -575,12 +597,12 @@ export function PostMeetingView({
       )}
 
       {!insightsDraft ? (
-        <section className="rounded-3xl border border-[#E8E6E1] bg-white p-8 text-center shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/80">
-          <Sparkles className="mx-auto mb-2 h-6 w-6 text-[#0A66FF]" aria-hidden="true" />
-          <h2 className="text-base font-semibold text-[#181613] dark:text-zinc-100">
+        <section className="rounded-3xl border border-line bg-white p-8 text-center shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/80">
+          <Sparkles className="mx-auto mb-2 h-6 w-6 text-brand" aria-hidden="true" />
+          <h2 className="text-base font-semibold text-ink dark:text-zinc-100">
             {t("insights.noInsightsTitle")}
           </h2>
-          <p className="mx-auto mt-1 max-w-md text-sm text-[#6f6c66] dark:text-zinc-400">
+          <p className="mx-auto mt-1 max-w-md text-sm text-muted dark:text-zinc-400">
             {t("insights.noInsightsBody")}
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
@@ -593,7 +615,7 @@ export function PostMeetingView({
                   (!meeting.manual_notes.trim() && safeSegments.length === 0)
                 }
                 onClick={() => onGenerateNoteInsights(meeting.id)}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#0A66FF] px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-blue-600 disabled:opacity-45"
+                className="inline-flex items-center gap-1.5 rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-blue-600 disabled:opacity-45"
               >
                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                 {isAiGenerating
@@ -605,7 +627,7 @@ export function PostMeetingView({
               <button
                 type="button"
                 onClick={onBackToNotes}
-                className="rounded-full border border-[#E8E6E1] bg-[#FAF9F6] px-4 py-2 text-xs font-semibold text-[#181613] transition hover:bg-[#EFECE6] dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                className="rounded-full border border-line bg-paper px-4 py-2 text-xs font-semibold text-ink transition hover:bg-[#EFECE6] hover:text-ink dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
               >
                 {t("insights.backToNotes")}
               </button>
@@ -614,14 +636,14 @@ export function PostMeetingView({
         </section>
       ) : (
         <>
-          <section className="rounded-3xl border border-[#e5e5e3] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+          <section className="rounded-3xl border border-line bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="text-xl font-bold tracking-tight text-[#181613] dark:text-zinc-100">
+                <h2 className="text-xl font-bold tracking-tight text-ink dark:text-zinc-100">
                   {insightsDraft.title}
                 </h2>
                 {!isSoloNote && durationSec > 0 && (
-                  <p className="mt-0.5 text-xs font-medium text-[#6f6c66] dark:text-zinc-400">
+                  <p className="mt-0.5 text-xs font-medium text-muted dark:text-zinc-400">
                     {formatHumanDuration(durationSec)}
                   </p>
                 )}
@@ -750,6 +772,12 @@ export function PostMeetingView({
               </p>
             )}
 
+            {projectError && (
+              <p className="mt-2 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-500">
+                {projectError}
+              </p>
+            )}
+
             {shareReceipt && (
               <div
                 data-testid="share-link-banner"
@@ -801,7 +829,7 @@ export function PostMeetingView({
                       type="button"
                       data-testid="upgrade-local-ai-button"
                       onClick={onOpenOnboarding}
-                      className="inline-flex items-center gap-1 rounded-full border border-[#0A66FF]/35 bg-[#0A66FF]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#0A66FF] transition hover:bg-[#0A66FF]/15 dark:text-sky-300"
+                      className="inline-flex items-center gap-1 rounded-full border border-brand/35 bg-brand/10 px-2.5 py-0.5 text-[11px] font-semibold text-brand transition hover:bg-brand/15 dark:text-sky-300"
                     >
                       <Sparkles className="h-3 w-3" aria-hidden="true" />
                       {t("insights.upgradeLocalAi")}
@@ -888,7 +916,7 @@ export function PostMeetingView({
                   return (
                     <article
                       key={match.meeting_id}
-                      className="rounded-xl border border-stone-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60"
+                      className="rounded-xl border border-line bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <h4 className="text-xs font-semibold text-stone-900 dark:text-zinc-100">
@@ -921,7 +949,7 @@ export function PostMeetingView({
             </section>
           )}
 
-          <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+          <section className="rounded-3xl border border-line bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
                 {t("insights.actionItems")}
@@ -1066,8 +1094,8 @@ export function PostMeetingView({
             Boolean(actionReceipt) ||
             Boolean(actionError) ||
             !hasAnySmartAction) && (
-          <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
-            <h3 className="text-sm font-semibold text-[#181613] dark:text-zinc-100">
+          <section className="rounded-3xl border border-line bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+            <h3 className="text-sm font-semibold text-ink dark:text-zinc-100">
               {t("insights.actionInbox")}
             </h3>
             {actionReceipt && (
@@ -1113,7 +1141,7 @@ export function PostMeetingView({
                   return (
                     <article
                       key={`${suggestion.title}-${idx}`}
-                      className="flex flex-col justify-between rounded-2xl border border-[#E8E6E1] bg-[#FAF9F6] p-5 dark:border-zinc-800 dark:bg-zinc-950/60"
+                      className="flex flex-col justify-between rounded-2xl border border-line bg-paper p-5 dark:border-zinc-800 dark:bg-zinc-950/60"
                     >
                       <div>
                         <span
@@ -1126,10 +1154,10 @@ export function PostMeetingView({
                           )}
                           {t(meta.labelKey)}
                         </span>
-                        <h4 className="mt-2.5 text-sm font-semibold text-[#181613] dark:text-zinc-100">
+                        <h4 className="mt-2.5 text-sm font-semibold text-ink dark:text-zinc-100">
                           {suggestion.title}
                         </h4>
-                        <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-[#57544f] dark:text-zinc-300">
+                        <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-subtle dark:text-zinc-300">
                           {suggestion.suggested_content}
                         </p>
                       </div>
@@ -1138,7 +1166,7 @@ export function PostMeetingView({
                         <button
                           type="button"
                           onClick={() => void handleDraftSuggestion(suggestion)}
-                          className="inline-flex w-fit items-center gap-1.5 rounded-full border border-[#E8E6E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#181613] transition hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                          className="inline-flex w-fit items-center gap-1.5 rounded-full border border-line bg-white px-3 py-1.5 text-xs font-semibold text-ink transition hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                         >
                           <Send className="h-3 w-3" aria-hidden="true" />
                           {t("insights.draftDispatch")}
@@ -1164,7 +1192,7 @@ export function PostMeetingView({
                                     "medium"
                                   )
                                 }
-                                className="rounded-full border border-[#E8E6E1] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#181613] transition hover:border-[#0A66FF]/40 hover:text-[#0A66FF] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                                className="rounded-full border border-line bg-white px-2.5 py-1.5 text-[11px] font-semibold text-ink transition hover:border-brand/40 hover:text-brand dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
                               >
                                 {t(labelKey)}
                               </button>
@@ -1180,7 +1208,7 @@ export function PostMeetingView({
                               suggestion.suggested_content
                             )
                           }
-                          className="inline-flex items-center gap-1 rounded-full border border-[#E8E6E1] bg-white px-2.5 py-1.5 text-[11px] font-medium text-stone-600 transition hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                          className="inline-flex items-center gap-1 rounded-full border border-line bg-white px-2.5 py-1.5 text-[11px] font-medium text-stone-600 transition hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
                         >
                           {isCopied ? (
                             <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
@@ -1211,7 +1239,7 @@ export function PostMeetingView({
           </section>
           )}
 
-          <section className="rounded-3xl border border-[#E8E6E1] bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
+          <section className="rounded-3xl border border-line bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/80">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
@@ -1257,21 +1285,7 @@ export function PostMeetingView({
                       <span className="font-medium text-stone-800 dark:text-zinc-200">
                         {connectorNameById.get(log.connector_id) ?? log.connector_id}
                       </span>
-                      <span
-                        className={`rounded-full px-2 py-0.5 font-medium ${
-                          log.status === "SENT"
-                            ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300"
-                            : log.status === "FAILED"
-                              ? "bg-red-100 text-red-800 dark:bg-red-500/20 dark:text-red-300"
-                              : "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
-                        }`}
-                      >
-                        {log.status === "SENT"
-                          ? t("status.COMPLETED")
-                          : log.status === "FAILED"
-                            ? t("status.FAILED")
-                            : t("insights.pending")}
-                      </span>
+                      <StatusBadge status={log.status} variant="plain" />
                     </li>
                   ))}
                 </ul>
@@ -1283,12 +1297,13 @@ export function PostMeetingView({
 
       {modalConnector && (
         <div
+          ref={dispatchDialogRef}
           role="dialog"
           aria-modal="true"
-          aria-label={`Dispatch Preview for ${modalConnector.name}`}
+          aria-label={t("insights.dispatchPreviewAria", { name: modalConnector.name })}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
         >
-          <div className="w-full max-w-2xl rounded-2xl border border-stone-200 bg-white p-5 text-stone-900 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
+          <div className="w-full max-w-2xl rounded-2xl border border-line bg-white p-5 text-stone-900 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
             <div className="flex items-center justify-between border-b border-stone-100 pb-3 dark:border-zinc-800">
               <div>
                 <h3 className="text-base font-semibold">

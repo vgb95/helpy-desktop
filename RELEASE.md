@@ -3,7 +3,7 @@
 ## Release Scope & Artifacts
 - **Desktop Client (`Helpy.app` / `.dmg`)**: Tauri v2 macOS desktop bundle (`ai.helpy.desktop`, version `0.4.0`) incorporating the zero-setup Local Runtime Manager (`helpy-compact-local` / `helpy-pro-local` pack architecture), SQLite WAL persistence, Keychain secret isolation, and bilingual (`en` / `es`) UI v4.
 - **Enterprise Offline Runtime Pack (`scripts/bundle_local_runtime.py`)**: Deterministic local model staging & SHA-256 manifest verification so EU and ZDR-strict organizations deploy without external Ollama installation or terminal setup.
-- **Companion Web App (`helpy-webapp`)**: Maintained in its own repository (`/Users/valentin/Code/Helpy-WebApp`) serving `/health`, paid pricing catalog, EU/ZDR Tier-1 Edge Telemetry ingest (`422` PII guard), team overview aggregation, and `/s/:id` shareable recaps.
+- **Companion Web App (`helpy-webapp`)**: Maintained in its own repository serving `/health`, EU/ZDR Tier-1 Edge Telemetry ingest (`422` PII guard), team overview aggregation, and `/s/:id` shareable recaps.
 
 ## Pre-Release Verification Checklist
 1. **Static & Integrity**: `python3 scripts/check_ci.py integrity` and `python3 scripts/check_ci.py compile` pass with zero secrets in code, logs, or SQLite.

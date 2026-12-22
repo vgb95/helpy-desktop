@@ -22,6 +22,7 @@ import type {
 } from "../types";
 import { HelpyMascot } from "./HelpyMascot";
 import { OnboardingStepper } from "./OnboardingStepper";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 
 interface OnboardingModalProps {
   isOpen: boolean;
@@ -30,6 +31,7 @@ interface OnboardingModalProps {
   runtimeStatus: LocalRuntimeStatus | null;
   runtimeProgress?: RuntimeProgressEvent | null;
   onClose: () => void;
+  onDismiss?: () => void;
   onSaveSettings: (next: AppSettings) => Promise<void>;
   onSaveSecret: (key: string, value: string) => Promise<void>;
   onProvisionLocalRuntime: (packId?: string | null) => Promise<LocalRuntimeStatus>;
@@ -49,6 +51,7 @@ export function OnboardingModal({
   runtimeStatus,
   runtimeProgress,
   onClose,
+  onDismiss,
   onSaveSettings,
   onSaveSecret,
   onProvisionLocalRuntime,
@@ -88,6 +91,10 @@ export function OnboardingModal({
   const [vadModelPath, setVadModelPath] = useState(settings.vad_model_path ?? "");
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const dialogRef = useDialogFocus({
+    active: isOpen,
+    onClose: onDismiss ?? onClose,
+  });
 
   useEffect(() => {
     setProvisionStatus(runtimeStatus);
@@ -110,7 +117,7 @@ export function OnboardingModal({
     void onSaveSettings({
       ...settings,
       theme: nextTheme,
-    });
+    }).catch(() => undefined);
   };
 
   if (!isOpen) {
@@ -255,12 +262,13 @@ export function OnboardingModal({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={t("onboarding.dialogLabel")}
-      className="helpy-workspace-glow fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#FAF9F6]/95 p-4 backdrop-blur-md sm:p-8 dark:bg-zinc-950/95"
+      className="helpy-workspace-glow fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-paper/95 p-4 backdrop-blur-md sm:p-8 dark:bg-zinc-950/95"
     >
-      <div className="helpy-animate-fade-up w-full max-w-3xl rounded-3xl border border-[#E8E6E1] bg-white p-6 text-[#181613] shadow-2xl sm:p-8 dark:border-zinc-800 dark:bg-zinc-900/95 dark:text-zinc-100">
+      <div className="helpy-animate-fade-up w-full max-w-3xl rounded-3xl border border-line bg-white p-6 text-ink shadow-2xl sm:p-8 dark:border-zinc-800 dark:bg-zinc-900/95 dark:text-zinc-100">
         <div className="mb-4">
           <OnboardingStepper currentStage={2} />
         </div>
@@ -278,7 +286,7 @@ export function OnboardingModal({
                 <h2 className="text-lg font-bold tracking-tight">
                   {t("onboarding.title")}
                 </h2>
-                <span className="rounded-full bg-[#0A66FF]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#0A66FF] dark:text-sky-300">
+                <span className="rounded-full bg-brand/15 px-2.5 py-0.5 text-[11px] font-semibold text-brand dark:text-sky-300">
                   {t("onboarding.stepOf", { step })}
                 </span>
               </div>
@@ -323,7 +331,7 @@ export function OnboardingModal({
             <button
               type="button"
               aria-label={t("onboarding.closeLabel")}
-              onClick={onClose}
+              onClick={onDismiss ?? onClose}
               className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
             >
               <X className="h-4 w-4" aria-hidden="true" />
@@ -331,7 +339,7 @@ export function OnboardingModal({
           </div>
         </div>
 
-        <div className="mt-4 rounded-2xl border border-[#0A66FF]/20 bg-[#0A66FF]/8 px-4 py-2.5 text-xs text-stone-700 dark:text-zinc-300">
+        <div className="mt-4 rounded-2xl border border-brand/20 bg-brand/8 px-4 py-2.5 text-xs text-stone-700 dark:text-zinc-300">
           {t("onboarding.welcomeGreeting")}
         </div>
 
@@ -357,7 +365,7 @@ export function OnboardingModal({
                       id: "light" as ThemeOption,
                       label: t("onboarding.appearanceLight"),
                       Icon: Sun,
-                      previewBg: "bg-[#FAF9F6] border-[#E8E6E1] text-[#181613]",
+                      previewBg: "bg-paper border-line text-ink",
                     },
                     {
                       id: "dark" as ThemeOption,
@@ -369,7 +377,7 @@ export function OnboardingModal({
                       id: "system" as ThemeOption,
                       label: t("onboarding.appearanceSystem"),
                       Icon: Monitor,
-                      previewBg: "bg-gradient-to-r from-[#FAF9F6] to-zinc-900 border-stone-300 text-stone-800",
+                      previewBg: "bg-gradient-to-r from-paper to-zinc-900 border-stone-300 text-stone-800",
                     },
                   ]
                 ).map(({ id, label, Icon, previewBg }) => {
@@ -383,8 +391,8 @@ export function OnboardingModal({
                       onClick={() => handleSelectTheme(id)}
                       className={`flex items-center gap-2 rounded-xl border p-2.5 text-left text-xs font-semibold transition ${
                         active
-                          ? "border-[#0A66FF] bg-[#0A66FF]/10 text-[#0A66FF] ring-1 ring-[#0A66FF] dark:text-sky-300"
-                          : "border-stone-200 bg-white text-stone-700 hover:border-stone-300 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
+                          ? "border-brand bg-brand/10 text-brand ring-1 ring-brand dark:text-sky-300"
+                          : "border-line bg-white text-stone-700 hover:border-stone-300 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
                       }`}
                     >
                       <span
@@ -410,7 +418,7 @@ export function OnboardingModal({
               className={`flex w-full items-start gap-4 rounded-2xl border p-4 text-left transition ${
                 selectedChoice === "bundled"
                   ? "border-teal-500 bg-teal-500/10 ring-1 ring-teal-500"
-                  : "border-stone-200 bg-stone-50 hover:border-stone-300 dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700"
+                  : "border-line bg-stone-50 hover:border-stone-300 dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700"
               }`}
             >
               <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-500/15 text-teal-500">
@@ -444,7 +452,7 @@ export function OnboardingModal({
               className={`flex w-full items-start gap-4 rounded-2xl border p-4 text-left transition ${
                 selectedChoice === "cloud"
                   ? "border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500"
-                  : "border-stone-200 bg-stone-50 hover:border-stone-300 dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700"
+                  : "border-line bg-stone-50 hover:border-stone-300 dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700"
               }`}
             >
               <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-500">
@@ -471,7 +479,7 @@ export function OnboardingModal({
               className={`flex w-full items-start gap-4 rounded-2xl border p-4 text-left transition ${
                 selectedChoice === "local"
                   ? "border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500"
-                  : "border-stone-200 bg-stone-50 hover:border-stone-300 dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700"
+                  : "border-line bg-stone-50 hover:border-stone-300 dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700"
               }`}
             >
               <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-stone-500/15 text-stone-500 dark:text-zinc-300">
@@ -495,7 +503,7 @@ export function OnboardingModal({
             <div className="mt-6 flex items-center justify-end gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={onDismiss ?? onClose}
                 className="rounded-xl border border-stone-300 px-4 py-2 text-xs font-medium text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
               >
                 {t("onboarding.skipForNow")}
@@ -592,7 +600,7 @@ export function OnboardingModal({
                         onClick={() => void handleTestAudio()}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-semibold text-stone-800 hover:bg-stone-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                       >
-                        <Mic className="h-3.5 w-3.5 text-[#0A66FF]" aria-hidden="true" />
+                        <Mic className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
                         {audioCheckBusy
                           ? t("onboarding.testingMicAudio")
                           : t("onboarding.testMicAudio")}
@@ -623,7 +631,7 @@ export function OnboardingModal({
                     </div>
                     <div className="h-2 w-full overflow-hidden rounded-full bg-stone-200 dark:bg-zinc-800">
                       <div
-                        className="h-full bg-gradient-to-r from-[#0A66FF] to-teal-500 transition-all duration-300"
+                        className="h-full bg-gradient-to-r from-brand to-teal-500 transition-all duration-300"
                         style={{
                           width: `${
                             activeRuntime?.bundle_ready
@@ -848,30 +856,37 @@ export function OnboardingModal({
                     return (
                       <div
                         key={permKey}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-900"
+                        className="rounded-lg border border-stone-200 bg-white text-[11px] dark:border-zinc-800 dark:bg-zinc-900"
                       >
-                        <div className="min-w-0">
-                          <p className="truncate font-medium text-stone-800 dark:text-zinc-200">
-                            {label}
-                          </p>
-                          <span
-                            className={
-                              granted
-                                ? "text-[10px] font-semibold text-emerald-600 dark:text-emerald-400"
-                                : "text-[10px] text-amber-600 dark:text-amber-400"
-                            }
-                          >
-                            {granted ? t("onboarding.permGranted") : t("onboarding.permPending")}
-                          </span>
+                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-stone-800 dark:text-zinc-200">
+                              {label}
+                            </p>
+                            <span
+                              className={
+                                granted
+                                  ? "text-[10px] font-semibold text-emerald-600 dark:text-emerald-400"
+                                  : "text-[10px] text-amber-600 dark:text-amber-400"
+                              }
+                            >
+                              {granted ? t("onboarding.permGranted") : t("onboarding.permPending")}
+                            </span>
+                          </div>
+                          {!granted && onRequestPermission && (
+                            <button
+                              type="button"
+                              onClick={() => void onRequestPermission(permKey)}
+                              className="shrink-0 rounded-md bg-brand/10 px-2 py-1 text-[10px] font-semibold text-brand hover:bg-brand/20 dark:text-sky-300"
+                            >
+                              {t("onboarding.permGrantOnce")}
+                            </button>
+                          )}
                         </div>
-                        {!granted && onRequestPermission && (
-                          <button
-                            type="button"
-                            onClick={() => void onRequestPermission(permKey)}
-                            className="shrink-0 rounded-md bg-[#0A66FF]/10 px-2 py-1 text-[10px] font-semibold text-[#0A66FF] hover:bg-[#0A66FF]/20 dark:text-sky-300"
-                          >
-                            {t("onboarding.permGrantOnce")}
-                          </button>
+                        {permKey === "screen_recording" && (
+                          <p className="border-t border-stone-100 px-2.5 py-1.5 text-[10px] leading-snug text-stone-500 dark:border-zinc-800 dark:text-zinc-400">
+                            {t("onboarding.screenRecordingRestartHint")}
+                          </p>
                         )}
                       </div>
                     );
